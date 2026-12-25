@@ -12,6 +12,7 @@
 
 #include "cz/ast.h"
 #include "cz/errorhandler.h"
+#include "cz/printhandler.h"
 #include "cz/unnamed.h"
 
 
@@ -56,10 +57,24 @@ struct Reporter
     ErrorHandler* error_handler;
     int errors = 0;
 
+    /// Set to the first error in what is being checked, null if it doesn't stop anything from being generated.
+    std::optional<std::string>* failure = nullptr;
+
+    /// Something can't be generated, because of a error that already is reported.
+    void
+    mark_as_failed(const std::string& description)
+    {
+        if(failure != nullptr && failure->has_value() == false)
+        {
+            *failure = description;
+        }
+    }
+
     void
     error(const Offset& where, const std::string& message)
     {
         errors += 1;
+        mark_as_failed(describe_error(where, message));
         error_handler->on_error(where, message);
     }
 
@@ -173,6 +188,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     std::vector<std::map<std::string, Local>> scopes;
     FunctionInfo* current_function = nullptr;
+    std::optional<u64> current_statement;
     std::optional<Type> expected_type; // input to the expression visitors
     std::size_t next_narrow_id = 0;
     std::size_t next_switch_id = 0;
@@ -332,7 +348,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return was_added;
     }
 
-    void
+    /// returns false if the name is used by something else
+    bool
     declare_symbol
     (
         std::string_view kind, const std::string& name, const Offset& offset, Symbol symbol,
@@ -342,13 +359,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         check_name(name, offset);
         if(add_symbol(name, offset, symbol) == false)
         {
-            return;
+            return false;
         }
 
         if(is_exported)
         {
             export_symbol(name, offset, symbol);
-            return;
+            return true;
         }
 
         exports.not_exported.insert({name, SymbolEntry{symbol, offset}});
@@ -357,6 +374,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             usage_from_symbol.insert({name, add_usage(fmt::format("The {} '{}'", kind, name), offset)});
         }
+        return true;
     }
 
     void
@@ -416,6 +434,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& import: module.imports)
         {
+            if(import.is_failed)
+            {
+                continue;
+            }
             const auto& exported = exports_from_module.at(import.module_name);
             for(const auto& name: import.names)
             {
@@ -452,14 +474,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     // --------------------------------------------------------------------------------------------
     // types
 
-    void
+    /// returns false if the name is used by something else
+    bool
     declare_type(std::string_view kind, const std::string& name, const Offset& offset, Symbol symbol, bool is_exported, bool is_unused)
     {
         if(find_builtin_type(name))
         {
             reporter->error(offset, fmt::format("'{}' is a built in type", name));
         }
-        declare_symbol(kind, name, offset, symbol, is_exported, is_unused);
+        return declare_symbol(kind, name, offset, symbol, is_exported, is_unused);
     }
 
     StructInfo*
@@ -487,14 +510,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             auto* info = add_struct(x.name, x.offset, nullptr);
             declared_structs.emplace_back(info);
-            declare_type("struct", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes));
+            if(declare_type("struct", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes)) == false)
+            {
+                info->generated_name = new_type_name("struct", x.name);
+            }
         }
 
         for(const auto& x: module.unions)
         {
             auto* info = add_union(x.name, x.offset);
             declared_unions.emplace_back(info);
-            declare_type("union", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes));
+            if(declare_type("union", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes)) == false)
+            {
+                info->generated_name = new_type_name("union", x.name);
+            }
         }
     }
 
@@ -610,6 +639,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     resolve_type(const TypeName& type)
     {
+        if(type.kind == TypeNameKind::automatic)
+        {
+            // the parser already reported that it can't be used here
+            reporter->mark_as_failed(describe_error(type.offset, "#auto can't be used here"));
+            return {};
+        }
         assert(type.kind == TypeNameKind::named);
         if(type.scope.empty() == false)
         {
@@ -742,18 +777,25 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         auto is_ok = true;
         if(const auto* const* structure = std::get_if<const StructInfo*>(&type))
         {
-            for(const auto& field: (*structure)->fields)
+            // the infos are owned by this checker, remove what closes a cycle so the type can be generated
+            for(auto& field: const_cast<StructInfo*>(*structure)->fields)
             {
-                if(field.type.kind == TypeKind::structure) { is_ok = sort_type(field.type.structure) && is_ok; }
-                if(field.type.kind == TypeKind::onion) { is_ok = sort_type(field.type.onion) && is_ok; }
+                const auto is_field_ok =
+                    field.type.kind == TypeKind::structure ? sort_type(field.type.structure) :
+                    field.type.kind == TypeKind::onion ? sort_type(field.type.onion) :
+                    true;
+                if(is_field_ok == false)
+                {
+                    field.type = {};
+                    is_ok = false;
+                }
             }
         }
         else
         {
-            for(const auto* variant: std::get<const UnionInfo*>(type)->variants)
-            {
-                is_ok = sort_type(variant) && is_ok;
-            }
+            auto* onion = const_cast<UnionInfo*>(std::get<const UnionInfo*>(type));
+            const auto removed = std::erase_if(onion->variants, [this](const StructInfo* variant) { return sort_type(variant) == false; });
+            is_ok = removed == 0;
         }
 
         if(is_ok == false)
@@ -777,13 +819,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         for(const auto& declaration: module.consts)
         {
             const auto& x = *declaration.variable;
+            std::optional<std::string> error;
+            reporter->failure = &error;
             const auto type = check_initializer(x);
-            result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{module.name, &x, type}));
-            declare_symbol
+            reporter->failure = nullptr;
+
+            result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{module.name, &x, type, std::move(error)}));
+            auto* info = result->consts.back().get();
+            info->is_duplicate = declare_symbol
             (
-                "const", x.name, x.name_offset, result->consts.back().get(),
-                declaration.is_exported, check_attributes(x.attributes)
-            );
+                "const", x.name, x.name_offset, info, declaration.is_exported, check_attributes(x.attributes)
+            ) == false;
         }
     }
 
@@ -881,6 +927,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             auto info = std::make_unique<FunctionInfo>();
             info->module_name = module.name;
             info->declaration = &x;
+            info->error = x.syntax_error;
+            reporter->failure = &info->error;
             info->return_type = resolve_return_type(x);
 
             for(const auto& parameter: x.parameters)
@@ -909,11 +957,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto is_unused = check_attributes(x.attributes, true);
             check_cpp_attribute(x, info.get());
 
-            declare_symbol
+            info->is_duplicate = declare_symbol
             (
                 x.kind == FunctionKind::func ? "func" : "proc", x.name, x.offset, info.get(),
                 x.is_exported, is_unused
-            );
+            ) == false;
+            reporter->failure = nullptr;
             result->functions.emplace_back(std::move(info));
         }
     }
@@ -928,7 +977,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(is_returning_auto(x))
         {
             // decided when the body is checked
-            if(x.body.has_value() == false)
+            if(x.body.has_value() == false && x.syntax_error.has_value() == false)
             {
                 reporter->error(x.return_type->offset, fmt::format("'{}' has no body, so it can't return #auto", x.name));
             }
@@ -994,7 +1043,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             reporter->error(x.offset, fmt::format("The cpp attribute for '{}' has no code", x.name));
         }
-        else if(has_cpp == false && x.body.has_value() == false)
+        else if(has_cpp == false && x.body.has_value() == false && x.syntax_error.has_value() == false)
         {
             reporter->error(x.offset, fmt::format("'{}' needs a body, or a cpp attribute with code", x.name));
         }
@@ -1022,6 +1071,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         function_status[info] = CheckStatus::checking;
 
         auto* const old_function = std::exchange(current_function, info);
+        const auto old_statement = std::exchange(current_statement, std::nullopt);
+        auto* const old_failure = std::exchange(reporter->failure, &info->error);
         const auto* const old_unused_value = std::exchange(unused_value, nullptr);
         const auto old_auto_return = std::exchange(auto_return, AutoReturn{});
         std::vector<std::map<std::string, Local>> old_scopes;
@@ -1052,11 +1103,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             if(is_returning_auto(x))
             {
-                const auto has_no_return = auto_return.type.is_error() && auto_return.has_error == false;
+                const auto has_no_return = auto_return.type.is_error() && auto_return.has_error == false && x.syntax_error.has_value() == false;
                 info->return_type = has_no_return ? type_from_kind(TypeKind::nothing) : auto_return.type;
             }
-            if(info->return_type.kind != TypeKind::nothing && always_returns(*x.body) == false)
+            if(info->return_type.kind != TypeKind::nothing && always_returns(*x.body) == false && x.syntax_error.has_value() == false)
             {
+                reporter->failure = &info->missing_return;
                 reporter->error(x.offset, fmt::format("'{}' doesn't always return a value", x.name));
             }
         }
@@ -1067,6 +1119,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         auto_return = old_auto_return;
         unused_value = old_unused_value;
         current_function = old_function;
+        current_statement = old_statement;
+        reporter->failure = old_failure;
         function_status[info] = CheckStatus::checked;
     }
 
@@ -1220,7 +1274,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         expected_type = expected;
         const auto type = expression.accept(this);
         result->expression_types[expression.uid.value] = type;
+        if(type.is_error())
+        {
+            mark_as_dependent(expression);
+        }
         return type;
+    }
+
+    /// The expression uses something with a error, the error could be somewhere else.
+    void
+    mark_as_dependent(const Expression& expression)
+    {
+        reporter->mark_as_failed(describe_error(expression.offset, "This depends on something that has a error"));
     }
 
     /// The expression needs to be of the type, or be a variant of it.
@@ -1228,6 +1293,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     check_convertible(const Expression& expression, const Type& expected)
     {
         const auto type = check(expression, expected);
+        if(expected.is_error())
+        {
+            mark_as_dependent(expression);
+        }
         if(type == expected || type.is_error() || expected.is_error())
         {
             return;
@@ -1547,6 +1616,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(const auto* constant = find_symbol<ConstInfo>(x.name))
         {
             result->variables.insert({x.uid.value, VariableInfo{constant, std::nullopt}});
+            if(constant->error)
+            {
+                reporter->mark_as_failed(*constant->error);
+            }
             return constant->type;
         }
 
@@ -1668,7 +1741,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         result->calls.insert({x.uid.value, function});
         if(current_function != nullptr)
         {
-            current_function->calls.emplace_back(CallSite{function, x.offset});
+            current_function->calls.emplace_back(CallSite{function, x.offset, current_statement});
         }
 
         const auto& name = function->declaration->name;
@@ -1724,6 +1797,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             // a converted value would be a copy, so it has to be the exact type
             const auto type = check(value, parameter.type);
+            if(parameter.type.is_error())
+            {
+                mark_as_dependent(value);
+            }
             if(type.is_error() == false && parameter.type.is_error() == false && type != parameter.type)
             {
                 report_wrong_type(value, type, parameter.type.to_string());
@@ -1790,6 +1867,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_unnamedcall_expression(const UnnamedCallExpression& x) override
     {
+        reporter->mark_as_failed(describe_error(x.offset, "The function to call isn't decided"));
+
         const auto is_expected_known = expected_type && expected_type->is_error() == false;
         auto call = UnnamedCall
         {
@@ -1878,8 +1957,32 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& statement: statements)
         {
-            statement->accept(this);
+            check_statement(*statement);
         }
+    }
+
+    void
+    check_statement(const Statement& statement)
+    {
+        std::optional<std::string> failure;
+        auto* const old_failure = std::exchange(reporter->failure, &failure);
+        const auto old_statement = std::exchange(current_statement, statement.uid.value);
+        statement.accept(this);
+        current_statement = old_statement;
+        reporter->failure = old_failure;
+
+        if(failure)
+        {
+            result->failed_statements.insert({statement.uid.value, std::move(*failure)});
+        }
+    }
+
+    void
+    on_error_statement(const ErrorStatement& x) override
+    {
+        // could have been a return
+        auto_return.has_error = true;
+        reporter->mark_as_failed(x.message);
     }
 
     void
@@ -1913,10 +2016,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     on_if_statement(const IfStatement& x) override
     {
         check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
-        x.then_branch->accept(this);
+        check_statement(*x.then_branch);
         if(x.else_branch)
         {
-            x.else_branch->accept(this);
+            check_statement(*x.else_branch);
         }
     }
 
@@ -1924,7 +2027,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     on_while_statement(const WhileStatement& x) override
     {
         check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
-        x.body->accept(this);
+        check_statement(*x.body);
     }
 
     void
@@ -2066,6 +2169,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             report_wrong_type(*x.subject, type, "a union");
         }
+        if(onion != nullptr && onion->variants.empty())
+        {
+            mark_as_dependent(*x.subject);
+        }
 
         // the subject can be narrowed if it is a variable, otherwise a case needs a binding to use the value
         std::optional<Local> subject;
@@ -2199,7 +2306,7 @@ find_impure_procs(const std::vector<const CheckedModule*>& modules)
 
 /// A func can't call a proc that is implemented in C++, since that is the only way to reach the outside world.
 void
-check_purity(const CheckedProgram& program, const ImpureProcs& impure, Reporter* reporter)
+check_purity(CheckedProgram& program, const ImpureProcs& impure, Reporter* reporter)
 {
     for(const auto& module: program.modules)
     {
@@ -2218,12 +2325,16 @@ check_purity(const CheckedProgram& program, const ImpureProcs& impure, Reporter*
                     continue;
                 }
 
-                reporter->error
+                const auto message = fmt::format
                 (
-                    call.offset,
-                    fmt::format("{} can't call {}, since it affects more than its arguments",
-                        describe_function(*function), describe_function(*call.callee))
+                    "{} can't call {}, since it affects more than its arguments",
+                    describe_function(*function), describe_function(*call.callee)
                 );
+                reporter->error(call.offset, message);
+                if(call.statement)
+                {
+                    module->failed_statements.try_emplace(*call.statement, describe_error(call.offset, message));
+                }
                 while(found->second != nullptr)
                 {
                     reporter->note
@@ -2305,9 +2416,11 @@ check_unnamed_calls
 }
 
 
+/// The reporter knows why if it returns null
 const FunctionInfo*
 find_main(const CheckedModule& module, Reporter* reporter)
 {
+    const FunctionInfo* ret = nullptr;
     for(const auto& function: module.functions)
     {
         if(function->declaration->name != "main")
@@ -2315,17 +2428,26 @@ find_main(const CheckedModule& module, Reporter* reporter)
             continue;
         }
 
+        ret = function.get();
         const auto& offset = function->declaration->offset;
+        if(function->is_duplicate)
+        {
+            // already reported, and the first is something else than a function
+            reporter->mark_as_failed(describe_error(offset, "'main' is already declared"));
+            return nullptr;
+        }
         if(function->parameters.empty() == false)
         {
             reporter->error(offset, "'main' can't have parameters");
+            ret = nullptr;
         }
         const auto& type = function->return_type;
         if(type.is_error() == false && type.kind != TypeKind::nothing && type.is_int() == false)
         {
             reporter->error(offset, "'main' can only return i32, i64 or nothing");
+            ret = nullptr;
         }
-        return function.get();
+        return ret;
     }
 
     reporter->error({module.module->source, 0}, "There is no 'main' function");
@@ -2377,7 +2499,11 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
 
     if(result.modules.empty() == false)
     {
+        std::optional<std::string> error;
+        reporter.failure = &error;
         result.main = find_main(*result.modules.back(), &reporter);
+        reporter.failure = nullptr;
+        result.main_error = error.value_or("");
     }
 
     // things could look unused because of a error

@@ -340,6 +340,7 @@ struct Scanner
     report_error(const Offset& where, const std::string& message)
     {
         result.errors += 1;
+        result.error_list.emplace_back(ReportedError{where, message});
         error_handler->on_error(where, message);
     }
 

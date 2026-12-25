@@ -243,6 +243,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_error_statement(const ErrorStatement&) override
+    {
+        return "(error)";
+    }
+
+    std::string
     on_while_statement(const WhileStatement& x) override
     {
         return parenthesize("while", {x.condition->accept(this), x.body->accept(this)});
@@ -375,6 +381,9 @@ always_returns(const Statement& statement)
     switch(statement.get_type())
     {
     case StatementType::return_statement:
+        return true;
+    case StatementType::error_statement:
+        // it could have been a return, and the program can't continue after it
         return true;
     case StatementType::block_statement:
         return cz::always_returns(static_cast<const BlockStatement&>(statement).statements);

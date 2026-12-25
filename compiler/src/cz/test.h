@@ -6,6 +6,7 @@
 
 #include "cz/checker.h"
 #include "cz/errorhandler.h"
+#include "cz/modules.h"
 #include "cz/printhandler.h"
 
 
@@ -34,11 +35,11 @@ struct CheckOutput
     std::vector<std::string> errors;
     std::vector<std::string> warnings;
     cz::Program program;
-    cz::CheckedProgram checked; // only valid if there are no errors
+    cz::CheckedProgram checked; // only valid if there are no errors, or they are allowed
 };
 
 CheckOutput
-check_files(const Files& files, const cz::SuggestionOptions& options = {});
+check_files(const Files& files, const cz::SuggestionOptions& options = {}, cz::AllowedErrors allowed = cz::AllowedErrors::none);
 
 /// Check a single file and ignore the warnings, it can import print from io
 std::vector<std::string>

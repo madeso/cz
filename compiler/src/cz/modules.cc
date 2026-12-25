@@ -1,6 +1,7 @@
 #include "cz/modules.h"
 
 #include <algorithm>
+#include <cassert>
 #include <map>
 
 #include <fmt/format.h>
@@ -76,7 +77,8 @@ struct Loader
 
         const auto source = std::make_shared<Source>(key, std::move(content));
         auto scanned = scan_tokens(source, error_handler);
-        auto parsed = parse_module(name, std::move(scanned.tokens), error_handler);
+        auto parsed = parse_module(name, std::move(scanned.tokens), error_handler, std::move(scanned.error_list));
+        result.syntax_errors += scanned.errors + parsed.errors;
         result.errors += scanned.errors + parsed.errors;
 
         if(is_identifier(name) == false)
@@ -84,16 +86,17 @@ struct Loader
             report_error({source, 0}, fmt::format("The filename '{}' can't be used as a module name", name));
         }
 
-        for(const auto& import: parsed.module->imports)
+        for(auto& import: parsed.module->imports)
         {
-            load_import(path, import);
+            import.is_failed = load_import(path, import) == false;
         }
 
         status_from_path[key] = Status::loaded;
         result.program.modules.emplace_back(std::move(parsed.module));
     }
 
-    void
+    /// returns false if the module can't be used
+    bool
     load_import(const std::filesystem::path& importing_path, const ImportDeclaration& import)
     {
         const auto filename = import.module_name + ".cz";
@@ -111,8 +114,9 @@ struct Loader
                 if(found->second == Status::loading)
                 {
                     report_error(import.module_offset, fmt::format("Importing '{}' creates a cycle", import.module_name));
+                    return false;
                 }
-                return;
+                return true;
             }
 
             auto content = read_file(path);
@@ -125,15 +129,16 @@ struct Loader
                         import.module_offset,
                         fmt::format("There are two modules named '{}': {} and {}", import.module_name, found->second, key)
                     );
-                    return;
+                    return false;
                 }
 
                 load(path, std::move(*content));
-                return;
+                return true;
             }
         }
 
         report_error(import.module_offset, fmt::format("Unable to find module '{}'", import.module_name));
+        return false;
     }
 
     void
@@ -165,6 +170,19 @@ load_program
     auto loader = Loader{std_dir, read_file, error_handler, {}, {}, {}};
     loader.load(main_path.lexically_normal(), std::move(main_source));
     return std::move(loader.result);
+}
+
+
+bool
+can_continue(const LoadResult& loaded, AllowedErrors allowed)
+{
+    switch(allowed)
+    {
+    case AllowedErrors::none: return loaded.errors == 0;
+    case AllowedErrors::non_syntax: return loaded.syntax_errors == 0;
+    case AllowedErrors::all: return true;
+    default: assert(false); return false;
+    }
 }
 
 

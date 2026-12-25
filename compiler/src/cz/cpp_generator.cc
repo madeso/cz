@@ -17,10 +17,30 @@ namespace cz { namespace {
 // --------------------------------------------------------------------------------------------
 // names
 
-/// Rename names that mean something else in C++. The checker makes sure that no other name starts with cz_
+/// Replace all characters that can't be in a C++ name, only needed if there are errors.
+std::string
+encode_name(const std::string& name)
+{
+    std::string ret;
+    for(const char c: name)
+    {
+        const auto is_ok = ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || c == '_';
+        ret += is_ok ? std::string(1, c) : fmt::format("_x{:02x}_", static_cast<unsigned char>(c));
+    }
+    return ret;
+}
+
+
+/// Rename names that mean something else in C++, no other generated name starts with cz_user_
 std::string
 cpp_name(const std::string& name)
 {
+    // these are errors, but the program could still be generated
+    if(name.starts_with("cz_") || name.starts_with("#"))
+    {
+        return "cz_user_" + encode_name(name);
+    }
+
     static const std::unordered_set<std::string> reserved =
     {
         "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case", "catch",
@@ -46,7 +66,7 @@ cpp_name(const std::string& name)
 std::string
 namespace_name(const std::string& module_name)
 {
-    return "cz_" + module_name;
+    return "cz_" + encode_name(module_name);
 }
 
 
@@ -61,7 +81,7 @@ global_name(const std::string& module_name, const std::string& name)
 std::string
 variant_namespace(const UnionInfo& onion)
 {
-    return "cz_variants_" + (onion.generated_name.empty() ? onion.name : onion.generated_name);
+    return "cz_variants_" + encode_name(onion.generated_name.empty() ? onion.name : onion.generated_name);
 }
 
 
@@ -84,6 +104,7 @@ type_name(const Type& type)
 {
     switch(type.kind)
     {
+    case TypeKind::error:     return "std::monostate"; // never has a value that is used
     case TypeKind::nothing:   return "void";
     case TypeKind::i32:       return "std::int32_t";
     case TypeKind::i64:       return "std::int64_t";
@@ -99,7 +120,7 @@ type_name(const Type& type)
                 : fmt::format("{}::{}", namespace_name(x.module_name), struct_name(x));
         }
     case TypeKind::onion:     return fmt::format("{}::{}", namespace_name(type.onion->module_name), union_name(*type.onion));
-    default:                  assert(false && "types with errors can't be generated"); return "???";
+    default:                  assert(false); return "???";
     }
 }
 
@@ -110,7 +131,7 @@ std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", i
 
 
 std::string
-string_literal(const std::string& value)
+c_string_literal(const std::string& value)
 {
     std::string ret = "\"";
     for(const char c: value)
@@ -122,7 +143,14 @@ string_literal(const std::string& value)
         else if(code < 0x20 || code >= 0x7f) { ret += fmt::format("\\{:03o}", code); }
         else { ret += c; }
     }
-    ret += "\"";
+    return ret + "\"";
+}
+
+
+std::string
+string_literal(const std::string& value)
+{
+    const auto ret = c_string_literal(value);
 
     // a \0 would end the string without the size
     return value.find('\0') == std::string::npos
@@ -189,6 +217,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     const std::string& name;
     Output out;
     bool can_capture = false; // is the current expression inside of a function?
+    bool has_errors = false; // is there something that fails in the source?
 
     explicit ModuleGenerator(const CheckedModule& m)
         : module(m)
@@ -217,7 +246,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             std::vector<std::string> imports;
             for(const auto& import: module.module->imports)
             {
-                if(std::find(imports.begin(), imports.end(), import.module_name) == imports.end())
+                if(import.is_failed == false && std::find(imports.begin(), imports.end(), import.module_name) == imports.end())
                 {
                     imports.emplace_back(import.module_name);
                     out.line(fmt::format("#include \"{}.hpp\"", import.module_name));
@@ -237,6 +266,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
         for(const auto& x: module.consts)
         {
+            if(x->error || x->is_duplicate)
+            {
+                continue;
+            }
             out.line(fmt::format
             (
                 "inline const {} {} = {};",
@@ -250,7 +283,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
         for(const auto& x: module.functions)
         {
-            out.line(generate_function_head(*x, false) + ";");
+            if(x->is_duplicate == false)
+            {
+                out.line(generate_function_head(*x, false) + ";");
+            }
         }
 
         out.end();
@@ -290,6 +326,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto comma = index + 1 < x.variants.size() ? "," : "";
             out.line(fmt::format("    {}{}", type_name(type_from_struct(x.variants[index])), comma));
         }
+        if(x.variants.empty())
+        {
+            out.line("    std::monostate");
+        }
         out.line(">;");
     }
 
@@ -302,12 +342,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto type = type_name(parameter.type);
             parameters.emplace_back(fmt::format
             (
-                "{}{} {}",
+                "{}{}{}",
                 is_definition ? "[[maybe_unused]] " : "",
                 parameter.is_mut ? type + "&" :
                 parameter.type.is_passed_by_value() ? type :
                 "const " + type + "&",
-                cpp_name(parameter.name)
+                // the names could be the error
+                x.error ? "" : " " + cpp_name(parameter.name)
             ));
         }
         return fmt::format("{} {}({})", type_name(x.return_type), cpp_name(x.declaration->name), fmt::join(parameters, ", "));
@@ -316,12 +357,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     // --------------------------------------------------------------------------------------------
     // source
 
-    /// main is null if it isn't in this module
+    /// program is null if this isn't the main module
     std::string
-    generate_source(const FunctionInfo* main)
+    generate_source(const CheckedProgram* program)
     {
         out = {};
         can_capture = true;
+        has_errors = false;
         out.line(fmt::format("// generated from {}.cz", name));
         out.line(fmt::format("#include \"{}.hpp\"", name));
         out.line();
@@ -331,6 +373,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         std::vector<std::string> includes;
         for(const auto& function: module.functions)
         {
+            if(function->error || function->is_duplicate)
+            {
+                continue;
+            }
             for(const auto& include: function->cpp_includes)
             {
                 if(std::find(includes.begin(), includes.end(), include) == includes.end())
@@ -342,11 +388,17 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         out.line();
 
+        const auto before_namespace = out.text.size();
         out.line(fmt::format("namespace {}", namespace_name(name)));
         out.begin();
+        const auto start = out.text.size();
         auto is_first = true;
         for(const auto& x: module.functions)
         {
+            if(x->is_duplicate)
+            {
+                continue;
+            }
             if(is_first == false)
             {
                 out.line();
@@ -355,25 +407,38 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
             out.line(generate_function_head(*x, true));
             out.begin();
-            if(x->cpp_code)
+            if(x->error)
+            {
+                generate_error(*x->error);
+            }
+            else if(x->cpp_code)
             {
                 out.line(*x->cpp_code);
             }
             else
             {
                 generate_statements(*x->declaration->body);
+                if(x->missing_return)
+                {
+                    generate_error(*x->missing_return);
+                }
             }
             out.end();
         }
         out.end();
 
-        if(main != nullptr)
+        if(program != nullptr)
         {
+            const auto* main = program->main;
             const auto call = global_name(name, "main") + "()";
             out.line();
             out.line("int main()");
             out.begin();
-            if(main->return_type.kind == TypeKind::nothing)
+            if(main == nullptr)
+            {
+                generate_error(program->main_error);
+            }
+            else if(main->return_type.is_int() == false)
             {
                 out.line(call + ";");
                 out.line("return 0;");
@@ -385,7 +450,42 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.end();
         }
 
+        if(has_errors)
+        {
+            out.text.insert(start, generate_error_function() + (module.functions.empty() ? "" : "\n"));
+            out.text.insert
+            (
+                before_namespace,
+                "#include <cstdio>\n"
+                "#ifdef _MSC_VER\n"
+                "#pragma warning(disable: 4702) // unreachable code\n"
+                "#endif\n"
+                "\n"
+            );
+        }
         return std::move(out.text);
+    }
+
+    /// Stop the program, since the code has a error.
+    void
+    generate_error(const std::string& description)
+    {
+        has_errors = true;
+        out.line(fmt::format("{}::cz_compile_error({});", namespace_name(name), c_string_literal(description)));
+    }
+
+    static std::string
+    generate_error_function()
+    {
+        Output ret;
+        ret.indent = 1;
+        ret.line("[[noreturn]] static void cz_compile_error(const char* message)");
+        ret.begin();
+        ret.line("std::fflush(stdout);");
+        ret.line("std::fprintf(stderr, \"Stopped at code with a compile error:\\n%s\\n\", message);");
+        ret.line("std::exit(EXIT_FAILURE);");
+        ret.end();
+        return std::move(ret.text);
     }
 
     // --------------------------------------------------------------------------------------------
@@ -396,8 +496,32 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     {
         for(const auto& statement: statements)
         {
-            statement->accept(this);
+            if(generate_statement(*statement) == false)
+            {
+                // The rest can't be reached, and could use a variable that doesn't exist.
+                return;
+            }
         }
+    }
+
+    /// returns false if the statement has a error
+    bool
+    generate_statement(const Statement& statement)
+    {
+        const auto found = module.failed_statements.find(statement.uid.value);
+        if(found != module.failed_statements.end())
+        {
+            generate_error(found->second);
+            return false;
+        }
+        statement.accept(this);
+        return true;
+    }
+
+    void
+    on_error_statement(const ErrorStatement&) override
+    {
+        assert(false && "should be a failed statement");
     }
 
     /// always adds braces
@@ -411,7 +535,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         else
         {
             out.begin();
-            statement.accept(this);
+            generate_statement(statement);
             out.end();
         }
     }
@@ -660,7 +784,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_unnamedcall_expression(const UnnamedCallExpression&) override
     {
-        assert(false && "unnamed calls are errors");
+        assert(false && "should be in a failed statement");
         return "";
     }
 
@@ -688,15 +812,13 @@ namespace cz
 std::vector<GeneratedFile>
 generate_cpp(const CheckedProgram& program)
 {
-    assert(program.errors == 0);
-
     std::vector<GeneratedFile> ret;
     for(const auto& module: program.modules)
     {
         const auto is_main = module == program.modules.back();
         auto generator = ModuleGenerator{*module};
         ret.emplace_back(GeneratedFile{module->module->name + ".hpp", generator.generate_header()});
-        ret.emplace_back(GeneratedFile{module->module->name + ".cpp", generator.generate_source(is_main ? program.main : nullptr)});
+        ret.emplace_back(GeneratedFile{module->module->name + ".cpp", generator.generate_source(is_main ? &program : nullptr)});
     }
     return ret;
 }

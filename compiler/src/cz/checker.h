@@ -28,6 +28,7 @@ struct CallSite
 {
     const FunctionInfo* callee;
     Offset offset;
+    std::optional<u64> statement; // where the call is
 };
 
 struct FunctionInfo
@@ -42,6 +43,11 @@ struct FunctionInfo
     std::optional<std::string> cpp_code;
 
     std::vector<CallSite> calls;
+
+    // Only if there are errors. The messages are for when the program is running.
+    std::optional<std::string> error; // the function can't be called
+    std::optional<std::string> missing_return; // the end of the function can be reached
+    bool is_duplicate = false; // the name is used by something else
 };
 
 struct ConstInfo
@@ -49,6 +55,8 @@ struct ConstInfo
     std::string module_name;
     const VarStatement* declaration;
     Type type;
+    std::optional<std::string> error; // it has no value
+    bool is_duplicate = false;
 };
 
 struct VariableInfo
@@ -101,6 +109,8 @@ struct CheckedModule
 
     std::unordered_map<u64, Type> variable_types;
     std::unordered_map<u64, SwitchInfo> switches;
+
+    std::unordered_map<u64, std::string> failed_statements; // that have a error, but not in a statement inside of it
 };
 
 struct CheckedProgram
@@ -108,6 +118,7 @@ struct CheckedProgram
     int errors = 0;
     std::vector<std::unique_ptr<CheckedModule>> modules; // same order as in the program
     const FunctionInfo* main = nullptr;
+    std::string main_error; // if main is null
 };
 
 /// How to find functions for unnamed calls
@@ -119,6 +130,7 @@ struct SuggestionOptions
     bool narrow_pipelines = true; // use the next step in a pipeline to find out what type is needed
 };
 
+/// If there are errors, then everything that is affected by one is marked so the program still can be generated.
 /// Unused things are reported as warnings, but only if there are no errors.
 CheckedProgram
 check_program(const Program& program, ErrorHandler* error_handler, const SuggestionOptions& options = {});

@@ -43,6 +43,87 @@ namespace
 }
 
 
+TEST_CASE("generate code with errors", "[generator]")
+{
+    const auto generate_source = [](const std::string& source, cz::AllowedErrors allowed = cz::AllowedErrors::non_syntax)
+    {
+        const auto out = check_files({{"main.cz", source}}, {}, allowed);
+        CHECK(out.errors.empty() == false);
+        const auto files = cz::generate_cpp(out.checked);
+        return find_file(files, "main.hpp") + find_file(files, "main.cpp");
+    };
+    /// returns the content of main
+    const auto generate_main = [&](const std::string& body, cz::AllowedErrors allowed = cz::AllowedErrors::non_syntax)
+    {
+        const auto source = generate_source("func f(a: i32): i32 { return a; } func main() {\n" + body + "}", allowed);
+        const std::string before = "void main()\n    {\n";
+        const auto start = source.find(before) + before.size();
+        return source.substr(start, source.find("\n    }\n", start) - start);
+    };
+    const auto contains = [](const std::string& source, const std::string& text)
+    {
+        CAPTURE(source);
+        CHECK(source.find(text) != std::string::npos);
+    };
+
+    // stops at the statement, and what is after it is never reached
+    CHECK(StringEq(generate_main("f(1); f(true); f(2);"),
+        "        cz_main::f(1);\n"
+        "        cz_main::cz_compile_error(\"main.cz:2:9: Expected i32 but found bool\");"));
+
+    // only the innermost statement
+    CHECK(StringEq(generate_main("if(f(1) == 1) { a; } else f(2); f(3);"),
+        "        if((cz_main::f(1) == 1))\n"
+        "        {\n"
+        "            cz_main::cz_compile_error(\"main.cz:2:17: There is no variable named 'a'\");\n"
+        "        }\n"
+        "        else\n"
+        "        {\n"
+        "            cz_main::f(2);\n"
+        "        }\n"
+        "        cz_main::f(3);"));
+    CHECK(StringEq(generate_main("if(1) f(1);"), "        cz_main::cz_compile_error(\"main.cz:2:4: Expected bool but found i64\");"));
+
+    // code that is skipped by the parser
+    const auto all = cz::AllowedErrors::all;
+    CHECK(StringEq(generate_main("f(1); let a = ; f(2);", all),
+        "        cz_main::f(1);\n"
+        "        cz_main::cz_compile_error(\"main.cz:2:15: Expected expression but found ';'\");"));
+    // and by the scanner, even if the rest can be parsed
+    CHECK(StringEq(generate_main("f(1); f(2 @); f(3);", all),
+        "        cz_main::f(1);\n"
+        "        cz_main::cz_compile_error(\"main.cz:2:11: Unexpected character\");"));
+    CHECK(StringEq(generate_main("if(f(1) == 1) { f(99999999999999999999); } f(3);", all),
+        "        if((cz_main::f(1) == 1))\n"
+        "        {\n"
+        "            cz_main::cz_compile_error(\"main.cz:2:19: Number is too large\");\n"
+        "        }\n"
+        "        cz_main::f(3);"));
+
+    // functions
+    contains(generate_source("func f(a: int): int { if(a == 1) return 1; } func main() { f(1); }"),
+        "        }\n        cz_main::cz_compile_error(\"main.cz:1:6: 'f' doesn't always return a value\");\n");
+    contains(generate_source("func f(a: Unknown, a: int): int { return 1; } func main() {}"),
+        "    std::int64_t f([[maybe_unused]] const std::monostate&, [[maybe_unused]] std::int64_t)\n    {\n"
+        "        cz_main::cz_compile_error(\"main.cz:1:11: There is no type named 'Unknown'\");\n");
+    contains(generate_source("func f() { let a = 1; func main() { f(); }", all),
+        "    void f()\n    {\n        cz_main::cz_compile_error(\"main.cz:1:23: Expected '}' after block but found 'func'\");\n");
+    contains(generate_source("func f() {}"), "int main()\n{\n    cz_main::cz_compile_error(\"main.cz:1:1: There is no 'main' function\");\n");
+
+    // the error is where the value is used, but describes the cause
+    contains(generate_source("const a = 1 + true; const b = a; func main() { let c = b; }"),
+        "    void main()\n    {\n        cz_main::cz_compile_error(\"main.cz:1:13: '+' needs the same type on both sides, but found i64 and bool\");\n");
+    contains(generate_source("struct S { a: S; b: int; } func main() { let s = S{a: 1, b: 2}; }"),
+        "    struct S\n    {\n        std::monostate a;\n        std::int64_t b;\n");
+
+    // only syntax errors need all
+    CHECK(check_files({{"main.cz", "func main() { let a = ; }"}}, {}, cz::AllowedErrors::non_syntax).checked.modules.empty());
+    CHECK(check_files({{"main.cz", "func main() { a(); }"}}).checked.errors == 1);
+    contains(generate_source("from missing import a; func main() { a(); }"),
+        "        cz_main::cz_compile_error(\"main.cz:1:38: There is no function named 'a'\");\n");
+}
+
+
 TEST_CASE("generate a hpp and cpp for each module", "[generator]")
 {
     const auto files = generate

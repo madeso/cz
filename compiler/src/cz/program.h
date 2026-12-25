@@ -25,6 +25,7 @@ struct ImportDeclaration
     std::string module_name;
     Offset module_offset;
     std::vector<ImportedName> names;
+    bool is_failed = false; // the module couldn't be loaded, and that is already reported
 };
 
 struct StructDeclaration
@@ -86,6 +87,8 @@ struct FunctionDeclaration
     // declared anywhere in the body, can be used in all of it
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
+
+    std::optional<std::string> syntax_error; // the function can't be used, but it is known that it exists
 };
 
 /// The content of a single file.

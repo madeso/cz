@@ -30,5 +30,9 @@ struct PrintHandler : ErrorHandler
 std::string
 location_to_string(const Offset& offset);
 
+/// A error on a single line, to show when the program is running.
+std::string
+describe_error(const Offset& offset, const std::string& message);
+
 
 }

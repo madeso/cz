@@ -4,8 +4,13 @@
 #
 # MODULES lists every module the program imports, directly or not. Cmake has to
 # know which files are generated before the transpiler has run.
+#
+# ALLOW_ERRORS is the same as --allow-errors for the compiler: none, non-syntax or all.
 function(cz_add_executable name main_file)
-    cmake_parse_arguments(PARSE_ARGV 2 ARG "" "" "MODULES")
+    cmake_parse_arguments(PARSE_ARGV 2 ARG "" "ALLOW_ERRORS" "MODULES")
+    if(NOT ARG_ALLOW_ERRORS)
+        set(ARG_ALLOW_ERRORS none)
+    endif()
 
     cmake_path(ABSOLUTE_PATH main_file)
     cmake_path(GET main_file PARENT_PATH source_dir)
@@ -32,7 +37,7 @@ function(cz_add_executable name main_file)
         OUTPUT ${stamp}
         BYPRODUCTS ${generated}
         DEPENDS cz_compiler ${depends}
-        COMMAND cz_compiler --std ${std_dir} -o ${out_dir} ${main_file}
+        COMMAND cz_compiler --allow-errors ${ARG_ALLOW_ERRORS} --std ${std_dir} -o ${out_dir} ${main_file}
         COMMAND ${CMAKE_COMMAND} -E touch ${stamp}
         COMMENT "Transpiling ${name}"
         VERBATIM

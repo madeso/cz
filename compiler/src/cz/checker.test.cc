@@ -353,6 +353,31 @@ TEST_CASE("checker unions in functions", "[checker]")
 }
 
 
+TEST_CASE("checker continues after errors that are allowed", "[checker]")
+{
+    const auto check = [](const Files& files) { return check_files(files, {}, cz::AllowedErrors::all).errors; };
+
+    // modules that can't be used
+    CHECK(StringEq(check
+    ({
+        {"main.cz", "from a import f; func main() { f(); .(1); }"},
+        {"a.cz", "from main import main; export func f() {}"}
+    }),
+    {
+        "a.cz:1:6 Importing 'main' creates a cycle",
+        "main.cz:1:37 The function to call isn't decided",
+        "main.cz:1:37 note: no function matches, it could be declared as: proc new_function(arg1: i64)"
+    }));
+
+    // the type of a function with a syntax error isn't known, so there are no more errors about it
+    CHECK(StringEq(check({{"main.cz", "func f(): #auto { let a = ; } func g(a: #auto): int { return a; } func main() { let a: int = f(); let b: int = g(1); }"}}),
+    {
+        "main.cz:1:27 Expected expression but found ';'",
+        "main.cz:1:41 #auto can only be used for variables and return types"
+    }));
+}
+
+
 TEST_CASE("checker auto return types", "[checker]")
 {
     // the functions can be in any order

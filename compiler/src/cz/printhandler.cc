@@ -81,4 +81,11 @@ location_to_string(const Offset& offset)
 }
 
 
+std::string
+describe_error(const Offset& offset, const std::string& message)
+{
+    return fmt::format("{}: {}", location_to_string(offset), message);
+}
+
+
 }

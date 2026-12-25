@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -25,10 +26,55 @@ namespace
 
 struct PrintErrors : cz::PrintHandler
 {
+    bool is_allowed = false;
+
+    void
+    on_errors(const cz::Offset& offset, const std::vector<std::string>& messages) override
+    {
+        if(is_allowed == false)
+        {
+            PrintHandler::on_errors(offset, messages);
+            return;
+        }
+
+        // build systems look for errors in the output, and would stop even if the exit code is ok
+        std::vector<std::string> warnings;
+        for(const auto& message: messages)
+        {
+            warnings.emplace_back("(allowed error) " + message);
+        }
+        PrintHandler::on_warnings(offset, warnings);
+    }
+
     void
     on_line(std::string_view line) override
     {
         std::cerr << line << "\n";
+    }
+};
+
+
+/// Saves everything, since it isn't known if the errors are allowed until everything is parsed
+struct SavedErrors : cz::ErrorHandler
+{
+    std::vector<std::function<void(cz::ErrorHandler*)>> saved;
+
+    void
+    on_errors(const cz::Offset& offset, const std::vector<std::string>& messages) override
+    {
+        saved.emplace_back([=](cz::ErrorHandler* to) { to->on_errors(offset, messages); });
+    }
+
+    void
+    on_warnings(const cz::Offset& offset, const std::vector<std::string>& messages) override
+    {
+        saved.emplace_back([=](cz::ErrorHandler* to) { to->on_warnings(offset, messages); });
+    }
+
+    void
+    on_notes(const cz::Offset& offset, const std::vector<std::string>& messages) override
+    {
+        saved.emplace_back([=](cz::ErrorHandler* to) { to->on_notes(offset, messages); });
     }
 };
 
@@ -44,6 +90,7 @@ struct Arguments
     std::filesystem::path std_dir = CZ_STD_DIR;
     std::optional<std::filesystem::path> output_dir;
     cz::SuggestionOptions suggestions;
+    cz::AllowedErrors allowed_errors = cz::AllowedErrors::none;
     std::filesystem::path file;
 };
 
@@ -62,6 +109,12 @@ print_usage(std::ostream& stream)
         << "  -t         only print the tokens in the file\n"
         << "  -a         only print the syntax tree of the file\n"
         << "  -h         print this help\n"
+        << "\n"
+        << "  --allow-errors none|non-syntax|all\n"
+        << "             generate the program even if there are errors, it stops if it reaches code with a error\n"
+        << "               none        never (default)\n"
+        << "               non-syntax  only if everything can be parsed, for example with type errors\n"
+        << "               all         also if there are syntax errors, the compiler guesses where the broken code ends\n"
         << "\n"
         << "SUGGESTIONS for unnamed calls, .(a, b) and .name(a, b). Use --no-suggest-... to turn off:\n"
         << "  --suggest-impure        functions that can't be called from a func, and what to change to make it possible (default on)\n"
@@ -96,6 +149,15 @@ parse_arguments(const std::vector<std::string>& args)
             }
             if(arg == "-o") { ret.output_dir = args[index]; }
             else { ret.std_dir = args[index]; }
+        }
+        else if(arg == "--allow-errors")
+        {
+            index += 1;
+            const auto value = index < args.size() ? args[index] : "";
+            if(value == "none") { ret.allowed_errors = cz::AllowedErrors::none; }
+            else if(value == "non-syntax") { ret.allowed_errors = cz::AllowedErrors::non_syntax; }
+            else if(value == "all") { ret.allowed_errors = cz::AllowedErrors::all; }
+            else { return fail("--allow-errors needs to be followed by none, non-syntax or all"); }
         }
         else if(arg == "--suggest-impure") { ret.suggestions.impure = true; }
         else if(arg == "--no-suggest-impure") { ret.suggestions.impure = false; }
@@ -192,8 +254,15 @@ run(const Arguments& arguments)
 
     const auto main_file = std::filesystem::absolute(arguments.file);
     const auto std_dir = std::filesystem::absolute(arguments.std_dir);
-    auto loaded = cz::load_program(main_file, std::move(*content), std_dir, cz::read_file, &errors);
-    if(loaded.errors > 0)
+    SavedErrors load_errors;
+    auto loaded = cz::load_program(main_file, std::move(*content), std_dir, cz::read_file, &load_errors);
+    const auto can_continue = cz::can_continue(loaded, arguments.allowed_errors);
+    errors.is_allowed = can_continue && arguments.allowed_errors != cz::AllowedErrors::none;
+    for(const auto& replay: load_errors.saved)
+    {
+        replay(&errors);
+    }
+    if(can_continue == false)
     {
         return exit_codes::bad_input;
     }
@@ -211,9 +280,14 @@ run(const Arguments& arguments)
     }
 
     const auto checked = cz::check_program(loaded.program, &errors, arguments.suggestions);
-    if(checked.errors > 0)
+    const auto error_count = loaded.errors + checked.errors;
+    if(error_count > 0 && errors.is_allowed == false)
     {
         return exit_codes::bad_input;
+    }
+    if(error_count > 0)
+    {
+        std::cerr << "WARNING: " << error_count << " error(s) were allowed, the program stops if it reaches one of them\n";
     }
 
     const auto files = cz::generate_cpp(checked);

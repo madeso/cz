@@ -6,6 +6,7 @@
 #include <fmt/format.h>
 
 #include "cz/errorhandler.h"
+#include "cz/printhandler.h"
 
 
 namespace cz { namespace {
@@ -40,6 +41,8 @@ struct Parser
     ErrorHandler* error_handler;
     std::size_t current = 0;
     int error_count = 0;
+    std::vector<ReportedError> scan_errors; // that aren't a part of something we have parsed yet
+    std::string last_error;
 
     u64 next_statement_uid = 0;
     u64 next_expression_uid = 0;
@@ -48,9 +51,10 @@ struct Parser
     // --------------------------------------------------------------------------------------------
     // constructor
 
-    explicit Parser(std::vector<Token> t, ErrorHandler* eh)
+    explicit Parser(std::vector<Token> t, ErrorHandler* eh, std::vector<ReportedError> scan)
         : tokens(std::move(t))
         , error_handler(eh)
+        , scan_errors(std::move(scan))
     {
         assert(tokens.empty() == false && tokens.back().type == TokenType::EOF);
     }
@@ -91,9 +95,13 @@ struct Parser
     void
     parse_declaration(Module* module)
     {
+        // errors between declarations don't affect anything
+        std::erase_if(scan_errors, [this](const ReportedError& x) { return x.where.start < peek().offset.start; });
+
         if(match({TokenType::FROM}))
         {
             module->imports.emplace_back(parse_import());
+            take_scan_error();
             return;
         }
 
@@ -102,15 +110,15 @@ struct Parser
 
         if(match({TokenType::STRUCT}))
         {
-            module->structs.emplace_back(parse_struct(std::move(attributes), is_exported));
+            add_if_ok(&module->structs, parse_struct(std::move(attributes), is_exported));
         }
         else if(match({TokenType::ENUM}))
         {
-            module->unions.emplace_back(parse_union(std::move(attributes), is_exported));
+            add_if_ok(&module->unions, parse_union(std::move(attributes), is_exported));
         }
         else if(match({TokenType::CONST}))
         {
-            module->consts.emplace_back(ConstDeclaration
+            add_if_ok(&module->consts, ConstDeclaration
             {
                 is_exported, parse_var_declaration(std::move(attributes), VariableKind::const_variable)
             });
@@ -127,6 +135,38 @@ struct Parser
         {
             throw error(peek().offset, fmt::format("Expected a declaration but found {}", token_to_string(peek())));
         }
+    }
+
+    /// We don't know what it should have been if there is a error in it
+    template<typename T>
+    void
+    add_if_ok(std::vector<T>* declarations, T declaration)
+    {
+        if(take_scan_error().has_value() == false)
+        {
+            declarations->emplace_back(std::move(declaration));
+        }
+    }
+
+    /// Returns the first scan error in what is parsed so far, and forgets all of them.
+    std::optional<std::string>
+    take_scan_error()
+    {
+        const auto end = previous().offset.end;
+        std::optional<std::string> ret;
+        std::erase_if(scan_errors, [&](const ReportedError& x)
+        {
+            if(x.where.start >= end)
+            {
+                return false;
+            }
+            if(ret.has_value() == false)
+            {
+                ret = describe_error(x.where, x.message);
+            }
+            return true;
+        });
+        return ret;
     }
 
     ImportDeclaration
@@ -340,7 +380,7 @@ struct Parser
         const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected {} name", kind_name));
         auto ret = FunctionDeclaration
         {
-            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}
+            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, std::nullopt
         };
 
         consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {} name", kind_name));
@@ -365,15 +405,32 @@ struct Parser
             ret.return_type = parse_type(TypeUse::return_type);
         }
 
+        ret.syntax_error = take_scan_error();
         if(match({TokenType::SEMICOLON}) == false)
         {
-            consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
             // there could be some left after a error
             local_structs.clear();
             local_unions.clear();
-            ret.body = parse_block_to_statements();
+            try
+            {
+                consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
+                ret.body = parse_block_to_statements();
+            }
+            catch(const ParseError&)
+            {
+                // the head is ok, so the function can still be called
+                ret.body.emplace();
+                ret.syntax_error = last_error;
+                synchronize_to_declaration();
+            }
             ret.structs = std::move(local_structs);
             ret.unions = std::move(local_unions);
+        }
+
+        // errors that aren't in a statement
+        if(auto scan_error = take_scan_error(); scan_error && ret.syntax_error.has_value() == false)
+        {
+            ret.syntax_error = std::move(scan_error);
         }
 
         return ret;
@@ -549,14 +606,22 @@ struct Parser
         {
             try
             {
-                if(auto statement = parse_statement_or_declaration())
+                auto statement = parse_statement_or_declaration();
+                if(auto scan_error = take_scan_error())
+                {
+                    statement = std::make_shared<ErrorStatement>(previous_offset(), new_stmt(), std::move(*scan_error));
+                }
+                if(statement != nullptr)
                 {
                     statements.emplace_back(std::move(statement));
                 }
             }
             catch(const ParseError&)
             {
+                auto message = last_error;
                 synchronize_to_statement();
+                message = take_scan_error().value_or(message);
+                statements.emplace_back(std::make_shared<ErrorStatement>(previous_offset(), new_stmt(), std::move(message)));
             }
         }
         return statements;
@@ -953,6 +1018,7 @@ struct Parser
     error(const Offset& offset, const std::string& message)
     {
         error_count += 1;
+        last_error = describe_error(offset, message);
         error_handler->on_error(offset, message);
         return ParseError{};
     }
@@ -1047,9 +1113,9 @@ namespace cz
 
 
 ParseResult
-parse_module(const std::string& name, std::vector<Token> tokens, ErrorHandler* error_handler)
+parse_module(const std::string& name, std::vector<Token> tokens, ErrorHandler* error_handler, std::vector<ReportedError> scan_errors)
 {
-    auto parser = Parser{std::move(tokens), error_handler};
+    auto parser = Parser{std::move(tokens), error_handler, std::move(scan_errors)};
     auto module = parser.parse_module(name);
     return {parser.error_count, std::move(module)};
 }

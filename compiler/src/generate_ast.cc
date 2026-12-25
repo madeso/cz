@@ -394,6 +394,13 @@ write_code
                 }
             },
             {
+                // something that couldn't be parsed
+                "Error",
+                {
+                    {"std::string", "message"}
+                }
+            },
+            {
                 "While",
                 {
                     {"Expression", "condition"},

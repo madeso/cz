@@ -9,6 +9,14 @@
 namespace cz
 {
 
+/// A error that already is reported
+struct ReportedError
+{
+    Offset where;
+    std::string message;
+};
+
+
 struct ErrorHandler
 {
     virtual ~ErrorHandler() = default;

@@ -8,6 +8,7 @@ function(add_sample folder)
         COMMAND ${CMAKE_COMMAND}
             -DPROGRAM=$<TARGET_FILE:${name}>
             -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/${folder}/expected.txt
+            -DEXPECTED_ERROR=${CMAKE_CURRENT_SOURCE_DIR}/${folder}/expected_error.txt
             -P ${PROJECT_SOURCE_DIR}/data/cmake/CheckOutput.cmake
     )
 endfunction()
@@ -18,3 +19,4 @@ add_sample(03_shapes MODULES io convert shapes)
 add_sample(04_modules MODULES io convert geometry vector)
 add_sample(05_pipeline MODULES io convert)
 add_sample(06_anonymous_structs MODULES io convert division)
+add_sample(07_allow_errors MODULES io convert ALLOW_ERRORS all)

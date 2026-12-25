@@ -1,7 +1,15 @@
 # Run PROGRAM and compare what it prints with the content of the file EXPECTED.
-execute_process(COMMAND ${PROGRAM} OUTPUT_VARIABLE actual RESULT_VARIABLE result)
-if(NOT result EQUAL 0)
-    message(FATAL_ERROR "${PROGRAM} failed with ${result}, it printed:\n${actual}")
+# If the file EXPECTED_ERROR exists, then the program should fail and print what is in it to stderr.
+execute_process(COMMAND ${PROGRAM} OUTPUT_VARIABLE actual ERROR_VARIABLE error RESULT_VARIABLE result)
+if(EXISTS ${EXPECTED_ERROR})
+    file(READ ${EXPECTED_ERROR} expected_error)
+    string(STRIP "${expected_error}" expected_error)
+    string(FIND "${error}" "${expected_error}" found)
+    if(result EQUAL 0 OR found EQUAL -1)
+        message(FATAL_ERROR "Expected a failure with:\n${expected_error}\nbut got ${result} and:\n${error}")
+    endif()
+elseif(NOT result EQUAL 0)
+    message(FATAL_ERROR "${PROGRAM} failed with ${result}, it printed:\n${actual}${error}")
 endif()
 
 file(READ ${EXPECTED} expected)

@@ -151,6 +151,11 @@ is_importing(const SearchArea& area, const Module& module, const std::string& ot
 {
     return std::any_of(module.imports.begin(), module.imports.end(), [&](const ImportDeclaration& import)
     {
+        if(import.is_failed)
+        {
+            // could be a cycle
+            return false;
+        }
         if(import.module_name == other)
         {
             return true;

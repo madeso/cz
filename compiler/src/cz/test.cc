@@ -36,7 +36,7 @@ CollectErrors::on_notes(const cz::Offset& offset, const std::vector<std::string>
 
 
 CheckOutput
-check_files(const Files& files, const cz::SuggestionOptions& options)
+check_files(const Files& files, const cz::SuggestionOptions& options, cz::AllowedErrors allowed)
 {
     CollectErrors errors;
     const auto read_file = [&files](const std::filesystem::path& path) -> std::optional<std::string>
@@ -48,7 +48,7 @@ check_files(const Files& files, const cz::SuggestionOptions& options)
     CheckOutput ret;
     auto loaded = cz::load_program("main.cz", files.at("main.cz"), "std", read_file, &errors);
     ret.program = std::move(loaded.program);
-    if(loaded.errors == 0)
+    if(cz::can_continue(loaded, allowed))
     {
         if(options.not_imported)
         {
