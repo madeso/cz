@@ -998,3 +998,88 @@ TEST_CASE("checker pipeline", "[checker]")
     CHECK(StringEq(check_errors("from io import print; func main() { \"\" |> print; }"),
         {"main.cz:1:43 func 'main' can't call proc 'print', since it affects more than its arguments"}));
 }
+
+
+TEST_CASE("checker functions in structs", "[checker]")
+{
+    const std::string foo =
+        "struct Foo { x: int; y: int; "
+        "func sum(): int { return this.x + this.y; } "
+        "func add(a: int): int { return this.sum() + a; } "
+        "proc mut move(by: int) { this.x += by; } "
+        "proc mut copy(o: Foo) { this.x = o.x; } "
+        "func twice(): #auto { return this.add(this.sum()); } }\n";
+    const auto check_foo = [&](const std::string& body)
+    {
+        return check_errors(foo + "struct Bar #extend Foo { z: int; func all(): int { return this.sum() + this.z; } } type Strong = Foo; func make(): Foo { return Foo{x: 1, y: 2}; }\nfunc main() {\n" + body + "\n}");
+    };
+
+    CHECK(StringEq(check_foo("var a = make(); a.move(42); let b: int = a.add(1) + a.twice(); make().sum(); a |> $.add(1); a.copy(make());"), {}));
+    CHECK(StringEq(check_foo("var a = Bar{x: 1, y: 2, z: 3}; a.move(1); a.Foo.move(1); a.all(); let s = make() #as Strong; s.sum();"), {}));
+
+    // this is a argument
+    CHECK(StringEq(check_foo("let a = make(); a.move(1);"), {"main.cz:4:17 Can't modify 'a', it is declared with let"}));
+    CHECK(StringEq(check_foo("make().move(1);"), {"main.cz:4:1 Can't modify this, it isn't a var"}));
+    CHECK(StringEq(check_foo("var a = make(); a.copy(a);"), {"main.cz:4:24 'a' is used by more than one argument, and one of them is mut"}));
+    CHECK(StringEq(check_foo("var a = Bar{x: 1, y: 2, z: 3}; a.copy(a.Foo);"), {"main.cz:4:39 'a' is used by more than one argument, and one of them is mut"}));
+    CHECK(StringEq(check_foo("make().add(); make().add(true);"),
+        {"main.cz:4:1 'add' needs 1 argument(s) but got 0", "main.cz:4:26 Expected i64 but found bool"}));
+
+    CHECK(StringEq(check_foo("make().foo(); make().x(); let a = make().sum; 1.foo(); sum(make());"),
+    {
+        "main.cz:4:8 There is no function named 'foo' in Foo",
+        "main.cz:4:22 'x' isn't a function",
+        "main.cz:4:42 'sum' is a function, add () after it to call it",
+        "main.cz:4:49 There is no function named 'foo' in i64",
+        "main.cz:4:56 There is no function named 'sum'"
+    }));
+
+    // using this
+    CHECK(StringEq(check_errors("struct A { x: int; func f() { this.x = 1; x; f(); } func mut g() {} } func main() { this; }"),
+    {
+        "main.cz:1:62 A func can't modify its arguments, make 'g' a proc to use mut",
+        "main.cz:1:31 Can't change 'this', only a proc with mut before its name can do that",
+        "main.cz:1:43 There is no variable named 'x', write this.x to use the field",
+        "main.cz:1:43 This does nothing, only calls can be used as statements",
+        "main.cz:1:46 There is no function named 'f', write this.f() to call the one in the struct",
+        "main.cz:1:85 'this' can only be used in functions that are declared in a struct",
+        "main.cz:1:85 This does nothing, only calls can be used as statements"
+    }));
+    CHECK(StringEq(check_errors("func f(this: int) {} func main() {}"),
+        {"main.cz:1:8 'this' can't be used as a name, it is the struct that a function is called on"}));
+
+    // names
+    CHECK(StringEq(check_errors("struct A { x: int; func x() {} func f() {} func f() {} func g() {} } struct B #extend A { f: int; func g() {} } func f() {} func main() {}"),
+    {
+        "main.cz:1:49 There is already a function named 'f' in 'A'",
+        "main.cz:1:37 note: declared here",
+        "main.cz:1:25 There is already a field named 'x' in 'A'",
+        "main.cz:1:12 note: declared here",
+        "main.cz:1:104 There is already a function named 'g' in the extended 'A'",
+        "main.cz:1:61 note: declared here",
+        "main.cz:1:91 There is already a function named 'f' in the extended 'A'",
+        "main.cz:1:37 note: declared here"
+    }));
+
+    // purity
+    CHECK(StringEq(check_errors("from io import print; struct A { proc p() { print(\"\"); } } func main() { A{}.p(); }"),
+    {
+        "main.cz:1:74 func 'main' can't call proc 'A.p', since it affects more than its arguments",
+        "main.cz:1:39 note: 'A.p' calls 'print'"
+    }));
+
+    // local structs can use the other types in the function
+    CHECK(StringEq(check_body("struct A { x: int; func f(b: B): #auto { return B{y: this.x + b.y}; } } struct B { y: int; } let b: B = A{x: 1}.f(B{y: 1});"), {}));
+    CHECK(StringEq(check_errors("func f() { struct B {} } struct A { func f(b: B) {} } func main() {}"), {"main.cz:1:47 There is no type named 'B'"}));
+
+    // unused, also when it is used from another module
+    CHECK(StringEq(check_files
+    ({
+        {"main.cz", "from a import make; struct B { func f(a: int) { this.f(a); } proc g() {} [unused] func h() {} } func main() { make().f(); B{}.g(); }"},
+        {"a.cz", "struct A { func f() {} func g() {} } export struct C { func f() {} } export func make(): A { return A{}; }"}
+    }).warnings,
+    {
+        "a.cz:1:29 The func 'A.g' is never used",
+        "main.cz:1:37 The func 'B.f' is never used"
+    }));
+}

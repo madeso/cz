@@ -449,3 +449,19 @@ TEST_CASE("generate names that are reserved in C++", "[generator]")
         "        cz_class = std::int64_t{2};"
     ));
 }
+
+
+TEST_CASE("generate functions in structs", "[generator]")
+{
+    const auto source = find_file(generate
+    ({{
+        "main.cz",
+        "struct A { x: int; proc mut set(x: int) { this.x = x; } func get(): int { return this.x; } } struct B #extend A {}"
+        "func main() { var b = B{x: 1}; b.set(b.get()); }"
+    }}), "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("void cz_method_A_set([[maybe_unused]] cz_main::A& cz_this, [[maybe_unused]] std::int64_t x)") != std::string::npos);
+    CHECK(source.find("std::int64_t cz_method_A_get([[maybe_unused]] const cz_main::A& cz_this)") != std::string::npos);
+    CHECK(source.find("cz_this.x = x;") != std::string::npos);
+    CHECK(source.find("cz_main::cz_method_A_set(b.A, cz_main::cz_method_A_get(b.A));") != std::string::npos);
+}

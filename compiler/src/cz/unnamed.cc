@@ -242,6 +242,16 @@ find_files_to_move(const SearchArea& area, const Module& module)
 }
 
 
+/// A function in a struct needs something to be called on, and then the struct doesn't need to be imported.
+bool
+has_this(const UnnamedCall& call, const std::vector<std::size_t>& parameters, const FunctionInfo& function)
+{
+    const auto found = std::find(parameters.begin(), parameters.end(), std::size_t{0});
+    return found != parameters.end()
+        && call.arguments[static_cast<std::size_t>(found - parameters.begin())].type == function.parameters[0].type;
+}
+
+
 struct Suggestion
 {
     const FunctionInfo* function;
@@ -275,9 +285,10 @@ find_suggestions
 
         for(const auto& function: module->functions)
         {
-            const auto needs_import = unnamed.usable.contains(function.get()) == false;
+            const auto is_member = function->structure != nullptr;
+            const auto needs_import = is_member == false && unnamed.usable.contains(function.get()) == false;
             const auto can_import = function->declaration->is_exported && creates_cycle == false && options.not_imported;
-            const auto is_main = function->declaration->name == "main";
+            const auto is_main = is_member == false && function->declaration->name == "main";
             if(is_main || (needs_import && can_import == false))
             {
                 continue;
@@ -300,6 +311,10 @@ find_suggestions
 
             const auto& first = *usages[0];
             auto parameters = *match_call(first, *function);
+            if(is_member && has_this(first, parameters, *function) == false)
+            {
+                continue;
+            }
             const auto is_reordered = std::is_sorted(parameters.begin(), parameters.end()) == false;
             const auto missing = function->parameters.size() - first.arguments.size();
             ret.emplace_back(Suggestion
@@ -349,7 +364,7 @@ requirements_to_string(const Suggestion& suggestion, const Module& module)
         for(const auto* function: suggestion.functions_to_change)
         {
             const auto where = function->module_name == module.name ? "" : fmt::format(" in '{}'", function->module_name);
-            names.emplace_back(fmt::format("'{}'{}", function->declaration->name, where));
+            names.emplace_back(fmt::format("'{}'{}", function_to_string(*function), where));
         }
         requirements.emplace_back(fmt::format
         (
@@ -379,6 +394,26 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
     {
         const auto& argument = call.arguments[index];
         arguments[suggestion.parameters[index]] = (argument.is_mutable ? "mut " : "") + argument.text;
+    }
+
+    if(function.structure != nullptr)
+    {
+        const auto given = std::find(suggestion.parameters.begin(), suggestion.parameters.end(), std::size_t{0});
+        const auto& text = call.arguments[static_cast<std::size_t>(given - suggestion.parameters.begin())].text;
+        const auto needs_parentheses = text.find("|>") != std::string::npos || text.find("#as") != std::string::npos;
+        const auto object = needs_parentheses ? "(" + text + ")" : text;
+        arguments.erase(arguments.begin());
+        parameters.erase(parameters.begin());
+        return fmt::format
+        (
+            "could be {}.{}({}){}, declared in {} as: {}",
+            object, name, fmt::join(arguments, ", "), requirements_to_string(suggestion, module), type_from_struct(function.structure).to_string(),
+            declaration_to_string
+            (
+                function.declaration->kind == FunctionKind::func, (function.parameters[0].is_mutable ? "mut " : "") + name,
+                parameters, function.return_type
+            )
+        );
     }
 
     return fmt::format

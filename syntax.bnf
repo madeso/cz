@@ -4,7 +4,8 @@ declaration    -> import | attributes* "export"? ( struct | union | typedef | co
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* IDENTIFIER ;
 
-struct         -> "struct" IDENTIFIER ( "#extend" type )? "{" ( field ";" )* "}" ;
+struct         -> "struct" IDENTIFIER ( "#extend" type )? "{" ( field ";" | structFunction )* "}" ;
+structFunction -> attributes* ( "func" | "proc" ) "mut"? IDENTIFIER functionRest ;
 union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> IDENTIFIER ":" ( type | anonymous ) ;
@@ -12,7 +13,8 @@ type           -> IDENTIFIER ( "." IDENTIFIER )? ;
 
 typedef        -> ( "type" | "alias" ) IDENTIFIER "=" ( type | anonymous ) ";" ;
 
-function       -> ( "func" | "proc" ) IDENTIFIER "(" parameters? ")" ( ":" newType )? ( block | ";" ) ;
+function       -> ( "func" | "proc" ) IDENTIFIER functionRest ;
+functionRest   -> "(" parameters? ")" ( ":" newType )? ( block | ";" ) ;
 anonymous      -> "struct" "{" ( field ";" )* "}" ;
 newType        -> type | anonymous | "#auto" ;
 parameters     -> parameter ( "," parameter )* ;

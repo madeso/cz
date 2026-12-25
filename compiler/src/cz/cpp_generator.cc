@@ -125,6 +125,17 @@ type_name(const Type& type)
 }
 
 
+/// Functions in a struct are regular functions. Those with the same generated name have different types for `this`.
+std::string
+function_name(const FunctionInfo& x)
+{
+    const auto& function = x.declaration->name;
+    return x.structure != nullptr
+        ? fmt::format("cz_method_{}_{}", encode_name(x.structure->name), encode_name(function))
+        : cpp_name(function);
+}
+
+
 std::string narrow_name(std::size_t id) { return fmt::format("cz_case_{}", id); }
 std::string pipeline_name(std::size_t id) { return fmt::format("cz_pipe_{}", id); }
 std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", id); }
@@ -355,7 +366,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 x.error || parameter.name == ignored_name ? "" : " " + cpp_name(parameter.name)
             ));
         }
-        return fmt::format("{} {}({})", type_name(x.return_type), cpp_name(x.declaration->name), fmt::join(parameters, ", "));
+        return fmt::format("{} {}({})", type_name(x.return_type), function_name(x), fmt::join(parameters, ", "));
     }
 
     // --------------------------------------------------------------------------------------------
@@ -901,11 +912,18 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     {
         const auto* function = module.calls.at(x.uid.value);
         std::vector<std::string> arguments;
+        if(function->structure != nullptr)
+        {
+            // the function could be in a extended struct
+            const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);
+            const auto type = module.expression_types.at(callee.object->uid.value);
+            arguments.emplace_back(generate(*callee.object) + generate_path(type.structure->find_function(callee.name).path));
+        }
         for(const auto& argument: x.arguments)
         {
             arguments.emplace_back(generate(*argument.value));
         }
-        return fmt::format("{}({})", global_name(function->module_name, function->declaration->name), fmt::join(arguments, ", "));
+        return fmt::format("{}::{}({})", namespace_name(function->module_name), function_name(*function), fmt::join(arguments, ", "));
     }
 };
 

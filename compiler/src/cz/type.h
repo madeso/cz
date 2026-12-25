@@ -13,6 +13,7 @@ namespace cz
 struct StructInfo;
 struct UnionInfo;
 struct TypedefInfo;
+struct FunctionInfo;
 
 enum class TypeKind
 {
@@ -60,6 +61,20 @@ struct FieldInfo
 /// From a field in a struct, to a field in what it extends
 using FieldPath = std::vector<const FieldInfo*>;
 
+/// A function that is declared in a struct
+struct MemberFunction
+{
+    std::string name;
+    const FunctionInfo* function;
+};
+
+/// The path is to the extended struct that has the function, it is empty if it isn't in a extended struct.
+struct FoundFunction
+{
+    FieldPath path;
+    const FunctionInfo* function = nullptr; // null if there is no such function
+};
+
 struct StructInfo
 {
     std::string module_name;
@@ -68,6 +83,7 @@ struct StructInfo
     const UnionInfo* parent; // the union this was declared in, or null
     std::string generated_name; // set if the name can't be used in the generated code, since it is anonymous or local to a function
     std::vector<FieldInfo> fields;
+    std::vector<MemberFunction> functions = {};
 
     bool is_anonymous() const;
 
@@ -79,6 +95,9 @@ struct StructInfo
 
     /// Also looks in extended structs. Returns a empty path if there is no such field.
     FieldPath find_path(const std::string& field_name) const;
+
+    /// Also looks in extended structs.
+    FoundFunction find_function(const std::string& function_name) const;
 
     /// The struct this extends, or null. It could be a error, then we don't know what fields there are.
     const FieldInfo* find_embedded() const;

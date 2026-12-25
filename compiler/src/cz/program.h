@@ -28,6 +28,8 @@ struct ImportDeclaration
     bool is_failed = false; // the module couldn't be loaded, and that is already reported
 };
 
+struct FunctionDeclaration;
+
 struct StructDeclaration
 {
     std::vector<Attribute> attributes;
@@ -35,6 +37,7 @@ struct StructDeclaration
     std::string name;
     Offset offset;
     std::vector<FieldDeclaration> fields;
+    std::vector<FunctionDeclaration> functions = {};
 };
 
 /// `type Name = type;` or `alias Name = type;`
@@ -99,6 +102,8 @@ struct FunctionDeclaration
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
     std::vector<TypedefDeclaration> typedefs;
+
+    bool is_this_mutable = false; // only for functions in a struct, `proc mut name()`
 
     std::optional<std::string> syntax_error; // the function can't be used, but it is known that it exists
 };

@@ -71,6 +71,6 @@ Example foreach loop
 
 Design issues:
 
-- how would scoping work?
-- how would emitting work? lots of ambiguity, how to differentate between compile-time and generation
-- can all macros we want to implement be implemented with this in a typesafe way? with nice errors/warnings?
+- how would scoping work? - same as functions
+- how would emitting work? lots of ambiguity, how to differentate between compile-time and generation - lets test by implementing
+- can all macros we want to implement be implemented with this in a typesafe way? with nice errors/warnings? - lets test with poc

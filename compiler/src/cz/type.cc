@@ -93,6 +93,31 @@ StructInfo::find_path(const std::string& field_name) const
 }
 
 
+FoundFunction
+StructInfo::find_function(const std::string& function_name) const
+{
+    for(const auto& member: functions)
+    {
+        if(member.name == function_name)
+        {
+            return {{}, member.function};
+        }
+    }
+
+    const auto* embedded = find_embedded();
+    if(embedded == nullptr || embedded->type.structure == nullptr)
+    {
+        return {};
+    }
+    auto found = embedded->type.structure->find_function(function_name);
+    if(found.function != nullptr)
+    {
+        found.path.insert(found.path.begin(), embedded);
+    }
+    return found;
+}
+
+
 const FieldInfo*
 StructInfo::find_embedded() const
 {

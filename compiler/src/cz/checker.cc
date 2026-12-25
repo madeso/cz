@@ -91,13 +91,13 @@ std::string
 describe_function(const FunctionInfo& function)
 {
     const auto kind = function.declaration->kind == FunctionKind::func ? "func" : "proc";
-    return fmt::format("{} '{}'", kind, function.declaration->name);
+    return fmt::format("{} '{}'", kind, function_to_string(function));
 }
 
 
 enum class LocalKind
 {
-    var_variable, let_variable, const_variable, parameter, case_binding
+    var_variable, let_variable, const_variable, parameter, case_binding, this_parameter
 };
 
 struct Local
@@ -207,6 +207,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     std::vector<Usage> usages;
     std::map<std::string, std::size_t> usage_from_symbol; // symbols that should be used in this module
+    std::vector<std::pair<const FunctionInfo*, std::size_t>> usage_from_member; // functions in structs, can be used by other modules
 
     std::vector<std::map<std::string, Local>> scopes;
     std::size_t first_visible_scope = 0; // the variables before it can't be used in the current use section
@@ -240,6 +241,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::optional<std::size_t> usage;
     };
     std::map<std::string, LocalType> local_types; // declared in the current function
+    std::unordered_map<const FunctionInfo*, std::map<std::string, LocalType>> local_types_from_member; // for functions in local structs
 
     enum class CheckStatus { checking, checked };
     std::unordered_map<const FunctionInfo*, CheckStatus> function_status;
@@ -326,6 +328,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     void
+    mark_members_as_used(const std::unordered_set<const FunctionInfo*>& called)
+    {
+        for(const auto& [function, usage]: usage_from_member)
+        {
+            if(called.contains(function))
+            {
+                usages[usage].is_used = true;
+            }
+        }
+    }
+
+    void
     report_unused() const
     {
         auto sorted = usages;
@@ -364,6 +378,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(name == ignored_name)
         {
             reporter->error(offset, "'_' can't be used as a name here, it is only for things that are ignored");
+        }
+        if(name == this_name)
+        {
+            reporter->error(offset, "'this' can't be used as a name, it is the struct that a function is called on");
         }
     }
 
@@ -808,12 +826,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto first_union = result->unions.size();
 
         Structs structs;
+        std::vector<std::pair<StructInfo*, const StructDeclaration*>> declared;
         for(const auto& x: function.structs)
         {
             if(can_declare_local_type(x.name, x.offset))
             {
                 auto* info = add_struct(x.name, x.offset, nullptr, new_type_name("struct", x.name));
                 structs.emplace_back(info, &x.fields);
+                declared.emplace_back(info, &x);
                 add_local_type("struct", x.name, x.offset, info, check_attributes(x.attributes));
             }
         }
@@ -849,6 +869,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         for(std::size_t index = first_union; index < result->unions.size(); index += 1)
         {
             sort_type(result->unions[index].get());
+        }
+
+        const auto first_function = result->functions.size();
+        for(const auto& [info, declaration]: declared)
+        {
+            declare_struct_functions(info, *declaration, false);
+        }
+        for(const auto& [info, declaration]: declared)
+        {
+            check_struct_function_names(*info);
+        }
+        for(std::size_t index = first_function; index < result->functions.size(); index += 1)
+        {
+            local_types_from_member.insert({result->functions[index].get(), local_types});
         }
     }
 
@@ -1078,53 +1112,154 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     declare_functions()
     {
+        for(std::size_t index = 0; index < declared_structs.size(); index += 1)
+        {
+            declare_struct_functions(declared_structs[index], module.structs[index], module.structs[index].is_exported);
+        }
+        for(const auto* structure: declared_structs)
+        {
+            check_struct_function_names(*structure);
+        }
+
         for(const auto& x: module.functions)
         {
-            auto info = std::make_unique<FunctionInfo>();
-            info->module_name = module.name;
-            info->declaration = &x;
-            info->error = x.syntax_error;
-            reporter->failure = &info->error;
-            info->return_type = resolve_return_type(x);
-
-            for(const auto& parameter: x.parameters)
-            {
-                if(parameter.is_mutable && x.kind == FunctionKind::func)
-                {
-                    reporter->error
-                    (
-                        parameter.offset,
-                        fmt::format("A func can't modify its arguments, make '{}' a proc to use mut", x.name)
-                    );
-                }
-                if(parameter.is_mutable && parameter.type.kind == TypeNameKind::anonymous)
-                {
-                    // the argument needs to be a variable of the same type
-                    reporter->error
-                    (
-                        parameter.type.offset,
-                        fmt::format("The struct needs a name since '{}' is mut, or there can't be a variable to call '{}' with", parameter.name, x.name)
-                    );
-                }
-                const auto type = resolve_or_declare_type(parameter.type, parameter.name);
-                info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable});
-            }
-
+            auto* info = add_function(x, nullptr);
+            auto* const old_failure = std::exchange(reporter->failure, &info->error);
             const auto is_unused = check_attributes(x.attributes, true);
-            check_cpp_attribute(x, info.get());
-
             info->is_duplicate = declare_symbol
             (
-                x.kind == FunctionKind::func ? "func" : "proc", x.name, x.offset, info.get(),
+                x.kind == FunctionKind::func ? "func" : "proc", x.name, x.offset, info,
                 x.is_exported, is_unused
             ) == false;
-            reporter->failure = nullptr;
-            result->functions.emplace_back(std::move(info));
+            reporter->failure = old_failure;
         }
     }
 
+    void
+    declare_struct_functions(StructInfo* structure, const StructDeclaration& declaration, bool is_exported)
+    {
+        for(const auto& x: declaration.functions)
+        {
+            auto* info = add_function(x, structure);
+            auto* const old_failure = std::exchange(reporter->failure, &info->error);
+            const auto is_unused = check_attributes(x.attributes, true);
+            check_name(x.name, x.offset);
+
+            const auto found = std::find_if(structure->functions.begin(), structure->functions.end(), [&x](const MemberFunction& member)
+            {
+                return member.name == x.name;
+            });
+            if(found != structure->functions.end())
+            {
+                info->is_duplicate = true;
+                reporter->error(x.offset, fmt::format("There is already a function named '{}' in '{}'", x.name, structure->name));
+                reporter->note(found->function->declaration->offset, "declared here");
+            }
+            else
+            {
+                structure->functions.emplace_back(MemberFunction{x.name, info});
+                if(is_unused == false && is_exported == false)
+                {
+                    const auto kind = x.kind == FunctionKind::func ? "func" : "proc";
+                    usage_from_member.emplace_back(info, add_usage(fmt::format("The {} '{}'", kind, function_to_string(*info)), x.offset));
+                }
+            }
+            reporter->failure = old_failure;
+        }
+    }
+
+    /// All functions, also in the extended structs, need to be declared.
+    void
+    check_struct_function_names(const StructInfo& structure)
+    {
+        for(const auto& member: structure.functions)
+        {
+            if(const auto path = structure.find_path(member.name); path.empty() == false)
+            {
+                reporter->error(member.function->declaration->offset, fmt::format("There is already a field named '{}' in '{}'", member.name, structure.name));
+                reporter->note(path.back()->offset, "declared here");
+            }
+        }
+
+        const auto* embedded = structure.find_embedded();
+        if(embedded == nullptr || embedded->type.structure == nullptr)
+        {
+            return;
+        }
+        const auto check_extended = [&](const std::string& name, const Offset& offset)
+        {
+            if(const auto found = embedded->type.structure->find_function(name); found.function != nullptr)
+            {
+                reporter->error(offset, fmt::format("There is already a function named '{}' in the extended '{}'", name, embedded->type.to_string()));
+                reporter->note(found.function->declaration->offset, "declared here");
+            }
+        };
+        for(const auto& member: structure.functions)
+        {
+            check_extended(member.name, member.function->declaration->offset);
+        }
+        for(const auto& field: structure.fields)
+        {
+            check_extended(field.name, field.offset);
+        }
+    }
+
+    /// The structure is null if the function isn't declared in one
+    FunctionInfo*
+    add_function(const FunctionDeclaration& x, const StructInfo* structure)
+    {
+        result->functions.emplace_back(std::make_unique<FunctionInfo>());
+        auto* info = result->functions.back().get();
+        info->module_name = module.name;
+        info->declaration = &x;
+        info->structure = structure;
+        info->error = x.syntax_error;
+        auto* const old_failure = std::exchange(reporter->failure, &info->error);
+        info->return_type = resolve_return_type(x, structure != nullptr);
+
+        const auto check_is_proc = [&](const Offset& offset)
+        {
+            if(x.kind == FunctionKind::func)
+            {
+                reporter->error(offset, fmt::format("A func can't modify its arguments, make '{}' a proc to use mut", x.name));
+            }
+        };
+
+        if(structure != nullptr)
+        {
+            if(x.is_this_mutable)
+            {
+                check_is_proc(x.offset);
+            }
+            info->parameters.emplace_back(ParameterInfo{std::string{this_name}, type_from_struct(structure), x.is_this_mutable});
+        }
+
+        for(const auto& parameter: x.parameters)
+        {
+            if(parameter.is_mutable)
+            {
+                check_is_proc(parameter.offset);
+            }
+            if(parameter.is_mutable && parameter.type.kind == TypeNameKind::anonymous)
+            {
+                // the argument needs to be a variable of the same type
+                reporter->error
+                (
+                    parameter.type.offset,
+                    fmt::format("The struct needs a name since '{}' is mut, or there can't be a variable to call '{}' with", parameter.name, x.name)
+                );
+            }
+            const auto type = resolve_or_declare_type(parameter.type, parameter.name);
+            info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable});
+        }
+
+        check_cpp_attribute(x, info);
+        reporter->failure = old_failure;
+        return info;
+    }
+
     Type
-    resolve_return_type(const FunctionDeclaration& x)
+    resolve_return_type(const FunctionDeclaration& x, bool is_in_struct)
     {
         if(x.return_type.has_value() == false)
         {
@@ -1139,7 +1274,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             return {};
         }
-        return resolve_or_declare_type(*x.return_type, x.name, true);
+        // functions in different structs can have the same name
+        return resolve_or_declare_type(*x.return_type, x.name, is_in_struct == false);
     }
 
     static bool
@@ -1208,13 +1344,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_functions()
     {
-        assert(module.functions.size() == result->functions.size());
-        for(const auto& info: result->functions)
+        // functions in local structs are added in the loop
+        for(std::size_t index = 0; index < result->functions.size(); index += 1)
         {
+            auto* info = result->functions[index].get();
+
             // it could be checked already, if it returns #auto
-            if(function_status.contains(info.get()) == false)
+            if(function_status.contains(info) == false)
             {
-                check_function(info.get());
+                check_function(info);
             }
         }
     }
@@ -1240,15 +1378,29 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         pipelines.swap(old_pipelines);
         local_types.swap(old_local_types);
 
+        if(const auto found = local_types_from_member.find(info); found != local_types_from_member.end())
+        {
+            local_types = found->second;
+        }
         declare_local_types(x);
         scopes.emplace_back();
+
+        const std::size_t first_parameter = info->structure != nullptr ? 1 : 0;
+        if(info->structure != nullptr)
+        {
+            scopes.back().insert
+            ({
+                std::string{this_name},
+                Local{LocalKind::this_parameter, info->parameters[0].type, x.offset, x.is_this_mutable, std::nullopt, std::nullopt}
+            });
+        }
         for(std::size_t index = 0; index < x.parameters.size(); index += 1)
         {
             const auto& parameter = x.parameters[index];
             declare_local
             (
                 parameter.name,
-                Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mutable, std::nullopt, std::nullopt},
+                Local{LocalKind::parameter, info->parameters[first_parameter + index].type, parameter.offset, parameter.is_mutable, std::nullopt, std::nullopt},
                 // we don't know what the C++ code uses
                 check_attributes(parameter.attributes) || x.body.has_value() == false
             );
@@ -1393,6 +1545,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case LocalKind::let_variable: return "it is declared with let";
         case LocalKind::const_variable: return "it is declared with const";
         case LocalKind::parameter: return "the parameter isn't marked with mut";
+        case LocalKind::this_parameter: return "only a proc with mut before its name can do that";
         case LocalKind::case_binding: return "it is a copy of the value in the switch";
         default: assert(false); return "???";
         }
@@ -1960,8 +2113,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return constant->type;
         }
 
-        reporter->error(x.offset, fmt::format("There is no variable named '{}'", x.name));
+        const auto* structure = current_structure();
+        if(x.name == this_name)
+        {
+            reporter->error(x.offset, "'this' can only be used in functions that are declared in a struct");
+        }
+        else if(structure != nullptr && structure->find_path(x.name).empty() == false)
+        {
+            reporter->error(x.offset, fmt::format("There is no variable named '{}', write this.{} to use the field", x.name, x.name));
+        }
+        else
+        {
+            reporter->error(x.offset, fmt::format("There is no variable named '{}'", x.name));
+        }
         return {};
+    }
+
+    /// The struct that the current function is declared in, or null
+    const StructInfo*
+    current_structure() const
+    {
+        return current_function != nullptr ? current_function->structure : nullptr;
     }
 
     Type
@@ -1985,6 +2157,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(type.kind == TypeKind::structure && type.structure->has_unknown_fields())
             {
                 // the error is already reported
+                return {};
+            }
+            if(type.kind == TypeKind::structure && type.structure->find_function(x.name).function != nullptr)
+            {
+                reporter->error(x.name_offset, fmt::format("'{}' is a function, add () after it to call it", x.name));
                 return {};
             }
             reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type.to_string()));
@@ -2116,7 +2293,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_call_expression(const CallExpression& x) override
     {
-        const auto* function = find_callee(*x.callee);
+        const auto* member = x.callee->get_type() == ExpressionType::getproperty_expression
+            ? static_cast<const GetPropertyExpression*>(x.callee.get())
+            : nullptr;
+        const auto found_member = member != nullptr ? find_member_function(*member) : FoundFunction{};
+        const auto* function = member != nullptr ? found_member.function : find_callee(*x.callee);
         if(function == nullptr)
         {
             // still check the arguments to find more errors
@@ -2134,12 +2315,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto& name = function->declaration->name;
-        if(function->parameters.size() != x.arguments.size())
+        const std::size_t first_parameter = member != nullptr ? 1 : 0;
+        const auto parameter_count = function->parameters.size() - first_parameter;
+        if(parameter_count != x.arguments.size())
         {
             reporter->error
             (
                 x.offset,
-                fmt::format("'{}' needs {} argument(s) but got {}", name, function->parameters.size(), x.arguments.size())
+                fmt::format("'{}' needs {} argument(s) but got {}", name, parameter_count, x.arguments.size())
             );
         }
 
@@ -2151,17 +2334,33 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         };
         std::vector<Reference> references;
 
+        if(member != nullptr)
+        {
+            // what is before the . is the argument for this, the type is already correct
+            const auto& object = *member->object;
+            const auto is_mutable = function->parameters[0].is_mutable;
+            auto place = is_mutable ? check_mutable(object, "modify") : find_place(skip_casts(object));
+            if(place)
+            {
+                for(const auto* embedded: found_member.path)
+                {
+                    place->path.emplace_back(embedded->name);
+                }
+                references.emplace_back(Reference{std::move(*place), is_mutable, object.offset});
+            }
+        }
+
         for(std::size_t index = 0; index < x.arguments.size(); index += 1)
         {
             const auto& argument = x.arguments[index];
             const auto& value = *argument.value;
-            if(index >= function->parameters.size())
+            if(index >= parameter_count)
             {
                 check(value, std::nullopt);
                 continue;
             }
 
-            const auto& parameter = function->parameters[index];
+            const auto& parameter = function->parameters[first_parameter + index];
             if(parameter.is_mutable == false)
             {
                 if(argument.mut)
@@ -2315,6 +2514,44 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    /// Checks what is before the . and reports a error if there is no such function in it.
+    FoundFunction
+    find_member_function(const GetPropertyExpression& callee)
+    {
+        const auto type = check(*callee.object, std::nullopt);
+        if(type.is_error())
+        {
+            return {};
+        }
+        if(type.kind == TypeKind::nothing)
+        {
+            reporter->error(callee.object->offset, "This doesn't return a value");
+            return {};
+        }
+
+        const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
+        auto found = structure != nullptr ? structure->find_function(callee.name) : FoundFunction{};
+        if(found.function != nullptr)
+        {
+            return found;
+        }
+
+        if(structure != nullptr && structure->find_path(callee.name).empty() == false)
+        {
+            reporter->error(callee.name_offset, fmt::format("'{}' isn't a function", callee.name));
+        }
+        else if(structure != nullptr && structure->has_unknown_fields())
+        {
+            // the error is already reported
+            mark_as_dependent(callee);
+        }
+        else
+        {
+            reporter->error(callee.name_offset, fmt::format("There is no function named '{}' in {}", callee.name, type.to_string()));
+        }
+        return {};
+    }
+
     const FunctionInfo*
     find_callee(const Expression& callee)
     {
@@ -2332,7 +2569,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         const auto is_known = find_local(name) != nullptr || symbols.contains(name) || local_types.contains(name);
         const auto* function = find_local(name) == nullptr ? find_symbol<FunctionInfo>(name) : nullptr;
-        if(function == nullptr)
+        const auto* structure = current_structure();
+        if(is_known == false && structure != nullptr && structure->find_function(name).function != nullptr)
+        {
+            reporter->error(callee.offset, fmt::format("There is no function named '{}', write this.{}() to call the one in the struct", name, name));
+        }
+        else if(function == nullptr)
         {
             reporter->error
             (
@@ -2818,7 +3060,7 @@ check_purity(CheckedProgram& program, const ImpureProcs& impure, Reporter* repor
                     reporter->note
                     (
                         found->first->declaration->offset,
-                        fmt::format("'{}' calls '{}'", found->first->declaration->name, found->second->declaration->name)
+                        fmt::format("'{}' calls '{}'", function_to_string(*found->first), function_to_string(*found->second))
                     );
                     found = impure.find(found->second);
                 }
@@ -2901,7 +3143,7 @@ find_main(const CheckedModule& module, Reporter* reporter)
     const FunctionInfo* ret = nullptr;
     for(const auto& function: module.functions)
     {
-        if(function->declaration->name != "main")
+        if(function->structure != nullptr || function->declaration->name != "main")
         {
             continue;
         }
@@ -2938,6 +3180,14 @@ find_main(const CheckedModule& module, Reporter* reporter)
 
 namespace cz
 {
+
+
+std::string
+function_to_string(const FunctionInfo& function)
+{
+    const auto& name = function.declaration->name;
+    return function.structure != nullptr ? type_from_struct(function.structure).to_string() + "." + name : name;
+}
 
 
 CheckedProgram
@@ -2987,8 +3237,24 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
     // things could look unused because of a error
     if(reporter.errors == 0)
     {
+        std::unordered_set<const FunctionInfo*> called;
+        for(const auto& module: result.modules)
+        {
+            for(const auto& function: module->functions)
+            {
+                for(const auto& call: function->calls)
+                {
+                    // calling itself doesn't make a function used
+                    if(call.callee != function.get())
+                    {
+                        called.insert(call.callee);
+                    }
+                }
+            }
+        }
         for(const auto& checker: checkers)
         {
+            checker->mark_members_as_used(called);
             checker->report_unused();
         }
     }

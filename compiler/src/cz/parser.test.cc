@@ -280,3 +280,26 @@ TEST_CASE("parser never gets stuck", "[parser]")
         }
     }
 }
+
+
+TEST_CASE("parser functions in structs", "[parser]")
+{
+    CHECK(StringEq(parse("struct A { x: int; func f(): int { return this.x; } [unused] proc mut g(a: int); y: int; }").ast,
+        "(module (struct A x:int y:int (func f (params) (returns int) ({} (return (. (get this) x)))) (proc [(unused)] mut g (params a:int))))"));
+    CHECK(StringEq(parse("proc mut f() {}").errors, {"main.cz:1:6 Only functions in a struct can have mut before the name"}));
+    CHECK(StringEq(parse("enum union U { A { func f() {} } }").errors, {"main.cz:1:20 Only structs declared with struct and a name can have functions", "main.cz:1:32 Expected a declaration but found '}'"}));
+    CHECK(StringEq(parse("struct A { [unused] x: int; }").errors, {"main.cz:1:21 Expected a func or proc after the attributes but found 'x'"}));
+
+    // types belong to the function they are declared in
+    CHECK(StringEq(parse("func f() { struct A {} struct B { func g() { struct C {} } } struct D {} }").ast,
+        "(module (func f (params) (struct A) (struct B (func g (params) (struct C) ({}))) (struct D) ({})))"));
+
+    // errors in a function don't affect the rest of the struct, or what is after it
+    const auto broken = parse("struct A { func (x: int) { if(x) {} } func f() = {} x: int; func g() { let; } } func main() {}");
+    CHECK(StringEq(broken.errors,
+    {
+        "main.cz:1:17 Expected function name but found '('",
+        "main.cz:1:48 Expected '{' before function body but found '='",
+        "main.cz:1:75 Expected variable name but found ';'"
+    }));
+}

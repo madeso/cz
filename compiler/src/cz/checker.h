@@ -35,6 +35,7 @@ struct FunctionInfo
 {
     std::string module_name;
     const FunctionDeclaration* declaration;
+    const StructInfo* structure = nullptr; // set if it is declared in a struct, then the first parameter is `this`
     std::vector<ParameterInfo> parameters;
     Type return_type;
 
@@ -49,6 +50,10 @@ struct FunctionInfo
     std::optional<std::string> missing_return; // the end of the function can be reached
     bool is_duplicate = false; // the name is used by something else
 };
+
+/// The name to use in messages, it has the name of the struct if there is one.
+std::string
+function_to_string(const FunctionInfo& function);
 
 struct ConstInfo
 {

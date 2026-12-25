@@ -22,6 +22,9 @@ struct Statement;
 /// The name of a parameter or value that isn't used, it can be used many times but it can't be read.
 constexpr std::string_view ignored_name = "_";
 
+/// What a function in a struct uses to refer to the struct it is called on.
+constexpr std::string_view this_name = "this";
+
 enum class VariableKind
 {
     var_variable, let_variable, const_variable

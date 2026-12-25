@@ -414,3 +414,18 @@ TEST_CASE("unnamed calls and anonymous structs", "[unnamed]")
         "main.cz:1:6 note: could be f(1, <b: struct { x: i64; }>), declared as: proc f(a: i64, b: struct { x: i64; })"
     }));
 }
+
+
+TEST_CASE("unnamed finds functions in structs", "[unnamed]")
+{
+    const auto out = check_files({{"main.cz",
+        "struct A { proc mut grow(by: string) {} func size(): bool { return true; } }\n"
+        "func main() { var a = A{}; .(mut a, \"\"); let b: bool = .(a); }"}});
+    CHECK(StringEq(out.errors,
+    {
+        "main.cz:2:28 The function to call isn't decided",
+        "main.cz:1:21 note: could be a.grow(\"\"), declared in A as: proc mut grow(by: string)",
+        "main.cz:2:56 The function to call isn't decided",
+        "main.cz:1:46 note: could be a.size(), declared in A as: func size(): bool"
+    }));
+}

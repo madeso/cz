@@ -1,0 +1,66 @@
+from io import print;
+from convert import string_from_int;
+
+struct Point
+{
+    x: int;
+    y: int;
+
+    // this is the point that the function is called on
+    func to_string(): string
+    {
+        return "(" + string_from_int(this.x) + ", " + string_from_int(this.y) + ")";
+    }
+
+    // mut before the name means that the function can change this
+    proc mut move(x: int, y: int)
+    {
+        this.x += x;
+        this.y += y;
+    }
+
+    func moved(x: int, y: int): Point
+    {
+        var ret = this;
+        ret.move(x, y);
+        return ret;
+    }
+
+    // a proc without mut can't change the point, but it can print
+    proc show()
+    {
+        print(this.to_string() + "\n");
+    }
+}
+
+// has the functions from Point too
+struct Circle #extend Point
+{
+    radius: int;
+
+    func area(): int { return this.radius * this.radius * 3; }
+}
+
+proc main()
+{
+    var point = Point{x: 1, y: 2};
+    point.move(42, 0);
+    point.show();
+    point.moved(0, 5).show();
+    point.show();
+
+    var circle = Circle{...point, radius: 2};
+    circle.move(0 - 40, 1);
+    circle.show();
+    print(string_from_int(circle.area()) + "\n");
+
+    // structs in functions can also have functions
+    struct Counter
+    {
+        count: int;
+        proc mut next(): int { this.count += 1; return this.count; }
+    }
+    var counter = Counter{count: 0};
+    counter.next();
+    print(string_from_int(counter.next()) + "\n");
+}

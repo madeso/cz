@@ -3,6 +3,8 @@
 #include <cassert>
 #include <initializer_list>
 
+#include <utility>
+
 #include <fmt/format.h>
 
 #include "cz/errorhandler.h"
@@ -213,13 +215,96 @@ struct Parser
         }
 
         consume(TokenType::LEFT_BRACE, embedded ? "Expected '{' after the extended struct" : "Expected '{' or #extend after struct name");
-        ret.fields = parse_struct_fields();
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            auto function_attributes = parse_attributes();
+            if(match({TokenType::FUNC, TokenType::PROC}))
+            {
+                if(auto function = parse_struct_function(std::move(function_attributes)))
+                {
+                    ret.functions.emplace_back(std::move(*function));
+                }
+                continue;
+            }
+            if(function_attributes.empty() == false)
+            {
+                throw error(peek().offset, fmt::format("Expected a func or proc after the attributes but found {}", token_to_string(peek())));
+            }
+            ret.fields.emplace_back(parse_field());
+            consume_semicolon("struct field");
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected '}' after struct fields");
         if(embedded)
         {
             ret.fields.insert(ret.fields.begin(), std::move(*embedded));
         }
 
         return ret;
+    }
+
+    /// Returns nullopt if there is a error before the body. The rest of the struct can still be used.
+    std::optional<FunctionDeclaration>
+    parse_struct_function(std::vector<Attribute> attributes)
+    {
+        // the function would otherwise take the errors in the fields before it
+        const auto before = previous().offset.start;
+        std::vector<ReportedError> field_errors;
+        std::erase_if(scan_errors, [&](const ReportedError& x)
+        {
+            const auto is_before = x.where.start < before;
+            if(is_before)
+            {
+                field_errors.emplace_back(x);
+            }
+            return is_before;
+        });
+
+        const auto start = current;
+        std::optional<FunctionDeclaration> ret;
+        try
+        {
+            ret = parse_function(std::move(attributes), false, true);
+        }
+        catch(const ParseError&)
+        {
+            const auto end = find_function_end(start);
+            if(end.has_value() == false)
+            {
+                throw;
+            }
+            current = *end;
+            take_scan_error();
+        }
+        scan_errors.insert(scan_errors.begin(), field_errors.begin(), field_errors.end());
+        return ret;
+    }
+
+    /// Find the first token after the body, or after the ; if there is no body. Returns nullopt if a brace is missing.
+    std::optional<std::size_t>
+    find_function_end(std::size_t start) const
+    {
+        std::size_t braces = 0;
+        std::size_t parens = 0;
+        for(auto index = start; index < tokens.size(); index += 1)
+        {
+            const auto type = tokens[index].type;
+            if(type == TokenType::LEFT_PAREN) { parens += 1; }
+            if(type == TokenType::RIGHT_PAREN && parens > 0) { parens -= 1; }
+            if(type == TokenType::LEFT_BRACE) { braces += 1; }
+            if(type == TokenType::RIGHT_BRACE)
+            {
+                if(braces == 0)
+                {
+                    return std::nullopt;
+                }
+                braces -= 1;
+            }
+            if(braces == 0 && parens == 0 && (type == TokenType::RIGHT_BRACE || type == TokenType::SEMICOLON))
+            {
+                return index + 1;
+            }
+        }
+        return std::nullopt;
     }
 
     std::vector<FieldDeclaration>
@@ -238,6 +323,10 @@ struct Parser
     FieldDeclaration
     parse_field()
     {
+        if(check(TokenType::FUNC) || check(TokenType::PROC))
+        {
+            throw error(peek().offset, "Only structs declared with struct and a name can have functions");
+        }
         const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
         consume(TokenType::COLON, "Expected ':' after field name");
         return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field)};
@@ -398,15 +487,22 @@ struct Parser
     }
 
     FunctionDeclaration
-    parse_function(std::vector<Attribute> attributes, bool is_exported)
+    parse_function(std::vector<Attribute> attributes, bool is_exported, bool is_in_struct = false)
     {
         const auto kind = previous().type == TokenType::FUNC ? FunctionKind::func : FunctionKind::proc;
         const auto kind_name = kind == FunctionKind::func ? "function" : "procedure";
 
+        const auto is_this_mutable = match({TokenType::MUT});
+        if(is_this_mutable && is_in_struct == false)
+        {
+            error(previous_offset(), "Only functions in a struct can have mut before the name");
+        }
+
         const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected {} name", kind_name));
         auto ret = FunctionDeclaration
         {
-            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, {}, std::nullopt
+            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, {},
+            is_this_mutable, std::nullopt
         };
 
         consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {} name", kind_name));
@@ -434,10 +530,11 @@ struct Parser
         ret.syntax_error = take_scan_error();
         if(match({TokenType::SEMICOLON}) == false)
         {
-            // there could be some left after a error
-            local_structs.clear();
-            local_unions.clear();
-            local_typedefs.clear();
+            // the function could be in a struct that is in another function
+            const auto body_start = current;
+            auto old_structs = std::exchange(local_structs, {});
+            auto old_unions = std::exchange(local_unions, {});
+            auto old_typedefs = std::exchange(local_typedefs, {});
             try
             {
                 consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
@@ -448,11 +545,25 @@ struct Parser
                 // the head is ok, so the function can still be called
                 ret.body.emplace();
                 ret.syntax_error = last_error;
-                synchronize_to_declaration();
+                if(is_in_struct == false)
+                {
+                    synchronize_to_declaration();
+                }
+                else if(const auto end = find_function_end(body_start))
+                {
+                    current = *end;
+                }
+                else
+                {
+                    local_structs = std::move(old_structs);
+                    local_unions = std::move(old_unions);
+                    local_typedefs = std::move(old_typedefs);
+                    throw;
+                }
             }
-            ret.structs = std::move(local_structs);
-            ret.unions = std::move(local_unions);
-            ret.typedefs = std::move(local_typedefs);
+            ret.structs = std::exchange(local_structs, std::move(old_structs));
+            ret.unions = std::exchange(local_unions, std::move(old_unions));
+            ret.typedefs = std::exchange(local_typedefs, std::move(old_typedefs));
         }
 
         // errors that aren't in a statement

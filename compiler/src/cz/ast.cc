@@ -103,6 +103,10 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         std::vector<std::string> children = {x.name};
         add_fields(&children, x.fields);
+        for(const auto& function: x.functions)
+        {
+            children.emplace_back(print_function(function));
+        }
         return print_declaration("struct", x.attributes, x.is_exported, children);
     }
 
@@ -163,7 +167,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_function(const FunctionDeclaration& x)
     {
-        std::vector<std::string> children = {x.name};
+        std::vector<std::string> children = {(x.is_this_mutable ? "mut " : "") + x.name};
 
         std::vector<std::string> parameters;
         for(const auto& parameter: x.parameters)
