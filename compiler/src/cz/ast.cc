@@ -53,6 +53,11 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             ret.emplace_back(print_union(x));
         }
 
+        for(const auto& x: module.typedefs)
+        {
+            ret.emplace_back(print_typedef(x));
+        }
+
         for(const auto& x: module.consts)
         {
             const auto variable = x.variable->accept(this);
@@ -122,6 +127,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    print_typedef(const TypedefDeclaration& x)
+    {
+        return print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name, type_to_string(x.type)});
+    }
+
+    std::string
     type_to_string(const TypeName& type)
     {
         switch(type.kind)
@@ -175,6 +186,10 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         for(const auto& onion: x.unions)
         {
             children.emplace_back(print_union(onion));
+        }
+        for(const auto& onion: x.typedefs)
+        {
+            children.emplace_back(print_typedef(onion));
         }
         if(x.body)
         {
@@ -316,6 +331,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_unary_expression(const UnaryExpression& x) override
     {
         return parenthesize(tokentype_to_string(x.op), {x.right->accept(this)});
+    }
+
+    std::string
+    on_as_expression(const AsExpression& x) override
+    {
+        return parenthesize("as", {x.value->accept(this), x.type ? type_to_string(*x.type) : "#base"});
     }
 
     std::string

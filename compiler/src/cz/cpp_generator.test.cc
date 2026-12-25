@@ -346,6 +346,18 @@ TEST_CASE("generate structs in functions and fields", "[generator]")
 }
 
 
+TEST_CASE("generate typedefs", "[generator]")
+{
+    CHECK(StringEq(generate_body("type A = i32; alias B = A; let a: B = 1; let b = a #as #base + 2;"),
+        "        [[maybe_unused]] const std::int32_t a = 1;\n"
+        "        [[maybe_unused]] const std::int32_t b = (a + 2);"
+    ));
+    CHECK(StringEq(generate_body("struct S {} enum union U { S } type V = U; let v = S{} #as V;"),
+        "        [[maybe_unused]] const cz_main::cz_union_1_U v = cz_main::cz_union_1_U(std::in_place_index<0>, cz_main::cz_struct_0_S{});"
+    ));
+}
+
+
 TEST_CASE("generate extend", "[generator]")
 {
     const auto files = generate

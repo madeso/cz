@@ -8,6 +8,7 @@ namespace cz
 {
 
 
+Type Type::underlying() const { return {kind, structure, onion, nullptr}; }
 bool Type::is_error() const { return kind == TypeKind::error; }
 bool Type::is_int() const { return kind == TypeKind::i32 || kind == TypeKind::i64; }
 bool Type::is_float() const { return kind == TypeKind::f32 || kind == TypeKind::f64; }
@@ -18,6 +19,10 @@ bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::
 std::string
 Type::to_string() const
 {
+    if(strong != nullptr)
+    {
+        return strong->name;
+    }
     switch(kind)
     {
     case TypeKind::error:     return "<error>";
@@ -142,6 +147,18 @@ UnionInfo::find_variant(const StructInfo* structure) const
 Type type_from_kind(TypeKind kind) { return {kind, nullptr, nullptr}; }
 Type type_from_struct(const StructInfo* structure) { return {TypeKind::structure, structure, nullptr}; }
 Type type_from_union(const UnionInfo* onion) { return {TypeKind::onion, nullptr, onion}; }
+
+
+Type
+type_from_typedef(const TypedefInfo* info)
+{
+    auto ret = info->type;
+    if(info->is_strong && ret.is_error() == false)
+    {
+        ret.strong = info;
+    }
+    return ret;
+}
 
 
 std::optional<Type>

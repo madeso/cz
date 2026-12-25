@@ -37,6 +37,17 @@ struct StructDeclaration
     std::vector<FieldDeclaration> fields;
 };
 
+/// `type Name = type;` or `alias Name = type;`
+struct TypedefDeclaration
+{
+    std::vector<Attribute> attributes;
+    bool is_exported;
+    bool is_strong; // is it a new type, or only another name?
+    std::string name;
+    Offset offset;
+    TypeName type;
+};
+
 struct VariantDeclaration
 {
     std::string name;
@@ -87,6 +98,7 @@ struct FunctionDeclaration
     // declared anywhere in the body, can be used in all of it
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
+    std::vector<TypedefDeclaration> typedefs;
 
     std::optional<std::string> syntax_error; // the function can't be used, but it is known that it exists
 };
@@ -100,6 +112,7 @@ struct Module
     std::vector<ImportDeclaration> imports;
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
+    std::vector<TypedefDeclaration> typedefs;
     std::vector<ConstDeclaration> consts;
     std::vector<FunctionDeclaration> functions;
 

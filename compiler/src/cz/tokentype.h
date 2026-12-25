@@ -17,7 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR,
-        HASH_AUTO, HASH_EXTEND,
+        HASH_AS, HASH_AUTO, HASH_BASE, HASH_EXTEND,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -37,8 +37,8 @@ namespace cz
         IDENTIFIER, STRING, NUMBER_INT, NUMBER_FLOAT,
 
         // Keywords.
-        CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, PROC,
-        RETURN, STRUCT, SWITCH, TRUE, UNION, USE, VAR, WHILE, WITH,
+        ALIAS, CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, PROC,
+        RETURN, STRUCT, SWITCH, TRUE, TYPE, UNION, USE, VAR, WHILE, WITH,
 
         EOF
     };
@@ -61,7 +61,9 @@ namespace cz
         case TokenType::SEMICOLON:      return ";";
         case TokenType::COLON:          return ":";
         case TokenType::DOLLAR:         return "$";
+        case TokenType::HASH_AS:        return "#as";
         case TokenType::HASH_AUTO:      return "#auto";
+        case TokenType::HASH_BASE:      return "#base";
         case TokenType::HASH_EXTEND:    return "#extend";
         case TokenType::BANG:           return "!";
         case TokenType::BANG_EQUAL:     return "!=";
@@ -88,6 +90,7 @@ namespace cz
         case TokenType::STRING:         return "string";
         case TokenType::NUMBER_INT:     return "int number";
         case TokenType::NUMBER_FLOAT:   return "float number";
+        case TokenType::ALIAS:          return "alias";
         case TokenType::CASE:           return "case";
         case TokenType::CONST:          return "const";
         case TokenType::ELSE:           return "else";
@@ -105,6 +108,7 @@ namespace cz
         case TokenType::STRUCT:         return "struct";
         case TokenType::SWITCH:         return "switch";
         case TokenType::TRUE:           return "true";
+        case TokenType::TYPE:           return "type";
         case TokenType::UNION:          return "union";
         case TokenType::USE:            return "use";
         case TokenType::VAR:            return "var";

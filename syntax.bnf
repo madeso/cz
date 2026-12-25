@@ -1,5 +1,5 @@
 module         -> declaration* EOF ;
-declaration    -> import | attributes* "export"? ( struct | union | constDecl | function ) ;
+declaration    -> import | attributes* "export"? ( struct | union | typedef | constDecl | function ) ;
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* IDENTIFIER ;
@@ -9,6 +9,8 @@ union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? 
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> IDENTIFIER ":" ( type | anonymous ) ;
 type           -> IDENTIFIER ( "." IDENTIFIER )? ;
+
+typedef        -> ( "type" | "alias" ) IDENTIFIER "=" ( type | anonymous ) ";" ;
 
 function       -> ( "func" | "proc" ) IDENTIFIER "(" parameters? ")" ( ":" newType )? ( block | ";" ) ;
 anonymous      -> "struct" "{" ( field ";" )* "}" ;
@@ -20,7 +22,7 @@ attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )
 attributeArg   -> IDENTIFIER ":" literal ;
 
 block          -> "{" blockItem* "}" ;
-blockItem      -> attributes* ( varDecl | constDecl | struct | union ) | useSection | statement ;
+blockItem      -> attributes* ( varDecl | constDecl | struct | union | typedef ) | useSection | statement ;
 useSection     -> "use" "(" ( usedVariable ( "," usedVariable )* )? ")" block ( "with" "(" useExport* ")" ";" )? ;
 usedVariable   -> attributes* "mut"? IDENTIFIER ;
 useExport      -> attributes* "export" IDENTIFIER ( ":" newType )? "=" ( "..." | expression ) ";" ;
@@ -44,7 +46,8 @@ logic_and      -> equality ( "&&" equality )* ;
 equality       -> comparison ( ( "!=" | "==" ) comparison )* ;
 comparison     -> term ( ( ">" | ">=" | "<" | "<=" ) term )* ;
 term           -> factor ( ( "-" | "+" ) factor )* ;
-factor         -> unary ( ( "/" | "*" | "%" ) unary )* ;
+factor         -> cast ( ( "/" | "*" | "%" ) cast )* ;
+cast           -> unary ( "#as" ( type | "#base" ) )* ;
 unary          -> ( "!" | "-" ) unary | call ;
 call           -> primary ( "(" arguments? ")" | "." IDENTIFIER )* ;
 arguments      -> argument ( "," argument )* ;

@@ -1,0 +1,43 @@
+from io import print;
+from convert import string_from_int;
+
+// new types, a value of one can't be used as the other by mistake
+type Meters = int;
+type Seconds = int;
+type Name = string;
+
+// only another name for the same type
+alias Speed = int;
+
+type Position = struct { x: Meters; y: Meters; };
+
+func speed(distance: Meters, time: Seconds): Speed
+{
+    // both need to have the same type to be used together
+    return distance #as int / time #as #base;
+}
+
+func move(from_position: Position, x: Meters): Position
+{
+    return Position{...from_position, x: from_position.x + x};
+}
+
+func greet(name: Name): string
+{
+    return ("Hello " + name) #as string;
+}
+
+proc main()
+{
+    let distance: Meters = 100; // literals can be used as any type
+    let time = 20 #as Seconds;
+    let result: int = speed(distance, time);
+    print("speed: " + string_from_int(result) + "\n");
+
+    var position = Position{x: 1, y: 2};
+    position = move(position, distance * 2);
+    position.y += 5;
+    print("x: " + string_from_int(position.x #as int) + ", y: " + string_from_int(position.y #as int) + "\n");
+
+    print(greet("typedefs") + "\n");
+}

@@ -411,6 +411,114 @@ TEST_CASE("checker variables with the same name as a const", "[checker]")
 }
 
 
+TEST_CASE("checker aliases", "[checker]")
+{
+    CHECK(StringEq(check_errors
+    (
+        "alias B = A; alias A = int; alias P = struct { x: B; }; alias U = V; alias C = U.C; enum union V { C { p: P } }\n"
+        "struct E #extend P { y: A; } const k: A = 1; func f(a: A, p: P): B { return a + p.x; }\n"
+        "func main() { var a: B = 1; let b = 10; a = b; let i: int = a; let p = P{x: a}; let u: U = U.C{p: p}; let c: C = V.C{p: p};\n"
+        "switch(u) { case C: let j: int = f(1, u.p) + k + i + c.p.x; } let e = E{...p, y: 2}; let q: P = e.P; alias L = int; let l: L = a; }"
+    ), {}));
+
+    CHECK(StringEq(check_errors("alias A = B; alias B = A; alias C = C; type D = struct { d: D; }; alias int = f32; func main() { let a: A = 1; }"),
+    {
+        "main.cz:1:73 'int' is a built in type",
+        "main.cz:1:24 'A' is declared as itself",
+        "main.cz:1:37 'C' is declared as itself",
+        "main.cz:1:61 'D' is declared as itself"
+    }));
+    CHECK(StringEq(check_errors("alias A = Missing; alias B = A.C; struct S {} alias T = S; enum union U { T, S } func main() { let a: A = 1; let b = B{x: 1}; let t = T.S{}; }"),
+    {
+        "main.cz:1:75 'T' isn't a struct, variants need the real name of the struct",
+        "main.cz:1:11 There is no type named 'Missing'",
+        "main.cz:1:135 There is no union named 'T'"
+    }));
+}
+
+
+TEST_CASE("checker strong typedefs", "[checker]")
+{
+    const auto check_strong = [](const std::string& body)
+    {
+        return check_errors
+        (
+            "type MyInt = int; type Other = int; type Sub = MyInt; type Name = string; type Flag = bool; type Small = i32; type Pos = Point; type S2 = Shape;\n"
+            "struct Point { x: int; } enum union Shape { Point, Circle { r: MyInt } } func f(a: MyInt): MyInt { return a + 1; } proc inc(mut a: MyInt, b: Pos, c: Point) { a += b.x #as MyInt; }\n"
+            "proc main() { var a: MyInt = 42; var b = 10; var p = Pos{x: 1}; var name: Name = \"a\" + \"b\"; let flag: Flag = true; let small: Small = -3; var s: S2 = Point{x: 1};\n" + body + "\n}"
+        );
+    };
+
+    // the example from the idea
+    CHECK(StringEq(check_strong("let c = a; a = c; a = b #as MyInt; b = a #as int; b = a #as #base;"), {}));
+    CHECK(StringEq(check_strong("a = b; b = a;"),
+    {
+        "main.cz:4:5 Expected MyInt but found i64",
+        "main.cz:4:5 note: add #as MyInt to convert it",
+        "main.cz:4:12 Expected i64 but found MyInt",
+        "main.cz:4:12 note: add #as i64 to convert it"
+    }));
+
+    // operators keep the type, and literals can be used as any type
+    CHECK(StringEq(check_strong("a = f(a * 2 - -1) % 3; a += 1; name = \"x\" + name + \"y\"; if(1 < a && \"a\" == name && true != flag && small == 1) {} let i: i32 = small #as #base;"), {}));
+    CHECK(StringEq(check_strong("let c = a + b;"), {"main.cz:4:11 '+' needs the same type on both sides, but found MyInt and i64"}));
+    CHECK(StringEq(check_strong("if(flag) {} if(flag #as bool) {}"), {"main.cz:4:4 Expected bool but found Flag", "main.cz:4:4 note: add #as bool to convert it"}));
+
+    // between types
+    CHECK(StringEq(check_strong("let o: Other = a #as Other; let u: Sub = 1; a = u #as #base; b = u #as #base #as #base; b = u #as int; let n = 1 #as Small;"), {}));
+    CHECK(StringEq(check_strong("b = b #as #base; let c = small #as MyInt; let d = name #as Flag; let e = 1.5 #as int;"),
+    {
+        "main.cz:4:11 i64 has no base, only types declared with 'type' have one",
+        "main.cz:4:26 Can't use Small as MyInt, #as needs types that are declared from the same type",
+        "main.cz:4:26 note: the functions in the convert module can change the value to another type of number",
+        "main.cz:4:51 Can't use Name as Flag, #as needs types that are declared from the same type",
+        "main.cz:4:74 Can't use f32 as i64, #as needs types that are declared from the same type",
+        "main.cz:4:74 note: the functions in the convert module can change the value to another type of number"
+    }));
+
+    // structs and unions
+    CHECK(StringEq(check_strong("p.x = 2; p = Pos{...p, x: 3}; let q: Point = p #as Point; s = S2.Circle{r: 1}; s = q; s = p #as Point; let t = q #as Shape; s = t #as S2; switch(s) { case Point: b = s.x; case Circle: a = s.r; }"), {}));
+    CHECK(StringEq(check_strong("p = Point{x: 1}; s = p; let t: Shape = s;"),
+    {
+        "main.cz:4:5 Expected Pos but found Point",
+        "main.cz:4:5 note: add #as Pos to convert it",
+        "main.cz:4:22 Expected S2 but found Pos",
+        "main.cz:4:40 Expected Shape but found S2",
+        "main.cz:4:40 note: add #as Shape to convert it"
+    }));
+
+    // mut needs a variable of the same type
+    CHECK(StringEq(check_strong("inc(mut a, p, p #as Point);"), {}));
+    CHECK(StringEq(check_strong("inc(mut b, p, Point{x: 1}); inc(mut b #as MyInt, p, Point{x: 1});"),
+        {"main.cz:4:9 Expected MyInt but found i64", "main.cz:4:37 Can't modify this, it isn't a var"}));
+    CHECK(StringEq(check_errors("struct A { x: string; } type B = A; proc f(mut a: A, b: B) { a.x = b.x; } proc main() { var a = A{x: \"\"}; f(mut a, (a #as B)); }"),
+        {"main.cz:1:116 'a' is used by more than one argument, and one of them is mut"}));
+
+    // consts, functions and modules
+    CHECK(StringEq(check_errors("type A = int; const a: A = 1; const b = a #as int; func f(): #auto { type L = A; let l: L = 2; return l #as #base; } func main() { let c: A = f(); }"), {}));
+    CHECK(StringEq(check_files
+    ({
+        {"main.cz", "from a import A, make; type B = A; func main(): int { let a: A = make(); let b: B = a #as B; return b #as int; }"},
+        {"a.cz", "export type A = int; export func make(): A { return 1; }"}
+    }).errors, {}));
+
+    // extend
+    CHECK(StringEq(check_errors("struct A { x: int; } type B = A; struct C #extend B { y: int; } func f(b: B): int { return b.x; } func main() { let c = C{...A{x: 1}, y: 2}; f(c.B); f(c); }"),
+    {
+        "main.cz:1:152 Expected B but found C",
+        "main.cz:1:152 note: C extends B, add .B after the value to use only that part"
+    }));
+
+    // unused
+    CHECK(StringEq(check_files({{"main.cz", "type A = int; alias B = int; [unused] type C = int; func main() { alias D = int; }"}}).warnings,
+    {
+        "main.cz:1:6 The type 'A' is never used",
+        "main.cz:1:21 The alias 'B' is never used",
+        "main.cz:1:73 The alias 'D' is never used"
+    }));
+}
+
+
 TEST_CASE("checker extend", "[checker]")
 {
     const auto check_extend = [](const std::string& body)

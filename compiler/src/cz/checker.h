@@ -93,6 +93,7 @@ struct CheckedModule
 
     std::vector<std::unique_ptr<StructInfo>> structs;
     std::vector<std::unique_ptr<UnionInfo>> unions;
+    std::vector<std::unique_ptr<TypedefInfo>> typedefs;
     std::vector<std::unique_ptr<ConstInfo>> consts;
     std::vector<std::unique_ptr<FunctionInfo>> functions;
 

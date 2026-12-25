@@ -731,6 +731,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     }
 
     std::string
+    on_as_expression(const AsExpression& x) override
+    {
+        // strong typedefs only exist in the checker
+        return generate(*x.value);
+    }
+
+    std::string
     on_literal_expression(const LiteralExpression& x) override
     {
         if(const auto* b = std::get_if<bool>(&x.value)) { return *b ? "true" : "false"; }

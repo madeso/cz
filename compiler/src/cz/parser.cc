@@ -116,6 +116,10 @@ struct Parser
         {
             add_if_ok(&module->unions, parse_union(std::move(attributes), is_exported));
         }
+        else if(match({TokenType::TYPE, TokenType::ALIAS}))
+        {
+            add_if_ok(&module->typedefs, parse_typedef(std::move(attributes), is_exported));
+        }
         else if(match({TokenType::CONST}))
         {
             add_if_ok(&module->consts, ConstDeclaration
@@ -260,6 +264,17 @@ struct Parser
         return ret;
     }
 
+    TypedefDeclaration
+    parse_typedef(std::vector<Attribute> attributes, bool is_exported)
+    {
+        const auto is_strong = previous().type == TokenType::TYPE;
+        const auto& name = consume(TokenType::IDENTIFIER, is_strong ? "Expected type name" : "Expected alias name");
+        consume(TokenType::EQUAL, "Expected '=' after the name");
+        auto type = parse_type(TypeUse::field);
+        consume_semicolon(is_strong ? "type" : "alias");
+        return TypedefDeclaration{std::move(attributes), is_exported, is_strong, std::string{name.lexeme}, name.offset, std::move(type)};
+    }
+
     VariantDeclaration
     parse_variant()
     {
@@ -391,7 +406,7 @@ struct Parser
         const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected {} name", kind_name));
         auto ret = FunctionDeclaration
         {
-            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, std::nullopt
+            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, {}, std::nullopt
         };
 
         consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {} name", kind_name));
@@ -422,6 +437,7 @@ struct Parser
             // there could be some left after a error
             local_structs.clear();
             local_unions.clear();
+            local_typedefs.clear();
             try
             {
                 consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
@@ -436,6 +452,7 @@ struct Parser
             }
             ret.structs = std::move(local_structs);
             ret.unions = std::move(local_unions);
+            ret.typedefs = std::move(local_typedefs);
         }
 
         // errors that aren't in a statement
@@ -498,10 +515,15 @@ struct Parser
             local_unions.emplace_back(parse_union(std::move(attributes), false));
             return nullptr;
         }
+        if(match({TokenType::TYPE, TokenType::ALIAS}))
+        {
+            local_typedefs.emplace_back(parse_typedef(std::move(attributes), false));
+            return nullptr;
+        }
 
         if(has_attributes)
         {
-            throw error(peek().offset, fmt::format("Expected a variable, struct or union after the attributes but found {}", token_to_string(peek())));
+            throw error(peek().offset, fmt::format("Expected a variable or type after the attributes but found {}", token_to_string(peek())));
         }
 
         if(match({TokenType::USE})) { return parse_use_statement(); }
@@ -697,7 +719,7 @@ struct Parser
         std::vector<std::shared_ptr<Statement>> statements;
         const auto is_at_statement = [this]()
         {
-            return check(TokenType::STRUCT) || check(TokenType::ENUM)
+            return check(TokenType::STRUCT) || check(TokenType::ENUM) || check(TokenType::TYPE) || check(TokenType::ALIAS)
                 || (check(TokenType::RIGHT_BRACE) == false && check(TokenType::CASE) == false && is_at_declaration_or_end() == false);
         };
         while(is_at_statement())
@@ -872,7 +894,25 @@ struct Parser
     std::shared_ptr<Expression>
     parse_factor()
     {
-        return parse_binary<BinaryExpression>({TokenType::SLASH, TokenType::STAR, TokenType::PERCENT}, &Parser::parse_unary);
+        return parse_binary<BinaryExpression>({TokenType::SLASH, TokenType::STAR, TokenType::PERCENT}, &Parser::parse_as);
+    }
+
+    std::shared_ptr<Expression>
+    parse_as()
+    {
+        auto value = parse_unary();
+        while(match({TokenType::HASH_AS}))
+        {
+            std::optional<TypeName> type;
+            if(match({TokenType::HASH_BASE}) == false)
+            {
+                type = parse_named_type();
+            }
+            const auto type_offset = type ? type->offset : previous_offset();
+            const auto offset = offset_start_end(value->offset, type_offset);
+            value = std::make_shared<AsExpression>(offset, new_expr(), std::move(value), std::move(type), type_offset);
+        }
+        return value;
     }
 
     std::shared_ptr<Expression>
@@ -1145,7 +1185,7 @@ struct Parser
     // --------------------------------------------------------------------------------------------
     // error recovery
 
-    /// tokens that only can be used outside of functions, except for struct and enum
+    /// tokens that only can be used outside of functions, except for the ones that declare a type
     bool
     is_at_declaration_or_end() const
     {
@@ -1154,6 +1194,8 @@ struct Parser
         case TokenType::FROM:
         case TokenType::STRUCT:
         case TokenType::ENUM:
+        case TokenType::TYPE:
+        case TokenType::ALIAS:
         case TokenType::FUNC:
         case TokenType::PROC:
         case TokenType::EXPORT:
@@ -1218,6 +1260,7 @@ struct Parser
 
     // in the current function
     std::vector<StructDeclaration> local_structs;
+    std::vector<TypedefDeclaration> local_typedefs;
     std::vector<UnionDeclaration> local_unions;
 
     std::optional<std::size_t> last_synchronize; // where the last error recovery ended

@@ -339,6 +339,14 @@ write_code
                 }
             },
             {
+                "As",
+                {
+                    {"Expression", "value"},
+                    {"std::optional<TypeName>", "type"}, // nullopt for #base
+                    {"Offset", "type_offset"}
+                }
+            },
+            {
                 "StructLiteral",
                 {
                     {"std::optional<TypeName>", "type"},

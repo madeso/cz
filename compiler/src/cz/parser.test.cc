@@ -121,6 +121,23 @@ TEST_CASE("parser statements", "[parser]")
 }
 
 
+TEST_CASE("parser typedefs", "[parser]")
+{
+    CHECK(StringEq(parse("export type A = int; [unused] alias B = U.V; func f() { type C = struct { x: A; }; alias D = C; }").ast,
+        "(module (export (type A int)) (alias [(unused)] B U.V) (func f (params) (type C (struct x:A)) (alias D C) ({})))"));
+    CHECK(StringEq(parse("type A int; alias = B; type C = #auto; func f() {}").errors,
+    {
+        "main.cz:1:8 Expected '=' after the name but found 'int'",
+        "main.cz:1:19 Expected alias name but found '='",
+        "main.cz:1:33 #auto can only be used for variables and return types"
+    }));
+
+    CHECK(StringEq(parse_body("let a = -b #as C * 2 + c.d #as #base #as U.V;"),
+        "(let a (+ (* (as (- (get b)) C) 2) (as (as (. (get c) d) #base) U.V)))"));
+    CHECK(StringEq(parse_body("a #as 1;"), "main.cz:1:17 Expected type but found '1'\n"));
+}
+
+
 TEST_CASE("parser extend", "[parser]")
 {
     CHECK(StringEq(parse("struct A #extend B { x: int; } func f() { struct C #extend U.D {} }").ast,
@@ -217,7 +234,7 @@ TEST_CASE("parser errors", "[parser]")
     CHECK(StringEq(parse_body("let a;"), "main.cz:1:16 Expected '=', variables need a initial value but found ';'\n"));
     CHECK(StringEq(parse_body("return +;"), "main.cz:1:18 Expected expression but found '+'\n"));
     CHECK(StringEq(parse("from a b;").errors, {"main.cz:1:8 Expected 'import' or 'export' after module name but found 'b'"}));
-    CHECK(StringEq(parse_body("[unused] return;"), "main.cz:1:20 Expected a variable, struct or union after the attributes but found 'return'\n"));
+    CHECK(StringEq(parse_body("[unused] return;"), "main.cz:1:20 Expected a variable or type after the attributes but found 'return'\n"));
     CHECK(StringEq(parse("export from a import b;").errors, {"main.cz:1:8 Expected a declaration but found 'from'"}));
     CHECK(StringEq(parse("let a = 1;").errors, {"main.cz:1:1 Only const variables are allowed outside of functions"}));
     CHECK(StringEq(parse("func f() {").errors, {"main.cz:1:11 Expected '}' after block but found end of file"}));

@@ -31,7 +31,7 @@ is_convertible(const Type& from, LiteralNumber literal, const Type& to)
     }
     if(literal == LiteralNumber::only_ints) { return to.is_number(); }
     if(literal == LiteralNumber::has_float) { return to.is_float(); }
-    return from.kind == TypeKind::structure && to.kind == TypeKind::onion && to.onion->find_variant(from.structure).has_value();
+    return from.strong == nullptr && from.kind == TypeKind::structure && to.kind == TypeKind::onion && to.onion->find_variant(from.structure).has_value();
 }
 
 
@@ -121,6 +121,10 @@ match_call(const UnnamedCall& call, const FunctionInfo& function)
 bool
 is_local(const Type& type)
 {
+    if(type.strong != nullptr)
+    {
+        return type.strong->is_local;
+    }
     return (type.kind == TypeKind::structure && type.structure->is_local())
         || (type.kind == TypeKind::onion && type.onion->is_local());
 }

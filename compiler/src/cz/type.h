@@ -12,6 +12,7 @@ namespace cz
 
 struct StructInfo;
 struct UnionInfo;
+struct TypedefInfo;
 
 enum class TypeKind
 {
@@ -29,8 +30,12 @@ struct Type
     TypeKind kind = TypeKind::error;
     const StructInfo* structure = nullptr; // only if kind is structure
     const UnionInfo* onion = nullptr; // only if kind is onion
+    const TypedefInfo* strong = nullptr; // set if this is a type declared with `type`, the rest is from what it was declared as
 
     bool operator==(const Type&) const = default;
+
+    /// The type without any strong typedefs, this is the type in the generated code.
+    Type underlying() const;
 
     bool is_error() const;
     bool is_int() const;
@@ -97,9 +102,21 @@ struct UnionInfo
     std::optional<std::size_t> find_variant(const StructInfo* structure) const;
 };
 
+/// `type Name = type;` or `alias Name = type;`
+struct TypedefInfo
+{
+    std::string module_name;
+    std::string name;
+    Offset offset;
+    bool is_strong;
+    bool is_local; // to a function
+    Type type; // what it was declared as, this could also be a strong typedef
+};
+
 Type type_from_kind(TypeKind kind);
 Type type_from_struct(const StructInfo* structure);
 Type type_from_union(const UnionInfo* onion);
+Type type_from_typedef(const TypedefInfo* info);
 
 /// returns nullopt if it isn't the name of a built in type
 std::optional<Type> find_builtin_type(const std::string& name);

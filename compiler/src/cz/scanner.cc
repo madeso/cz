@@ -41,6 +41,7 @@ keyword_or_identifier(std::string_view str)
 {
     static const std::unordered_map<std::string_view, TokenType> keywords =
     {
+        {"alias", TokenType::ALIAS},
         {"case", TokenType::CASE},
         {"const", TokenType::CONST},
         {"else", TokenType::ELSE},
@@ -58,12 +59,15 @@ keyword_or_identifier(std::string_view str)
         {"struct", TokenType::STRUCT},
         {"switch", TokenType::SWITCH},
         {"true", TokenType::TRUE},
+        {"type", TokenType::TYPE},
         {"union", TokenType::UNION},
         {"use", TokenType::USE},
         {"var", TokenType::VAR},
         {"while", TokenType::WHILE},
         {"with", TokenType::WITH},
+        {"#as", TokenType::HASH_AS},
         {"#auto", TokenType::HASH_AUTO},
+        {"#base", TokenType::HASH_BASE},
         {"#extend", TokenType::HASH_EXTEND}
     };
 

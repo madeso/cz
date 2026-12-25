@@ -19,7 +19,7 @@
 namespace cz { namespace {
 
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const ConstInfo*, const FunctionInfo*>;
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, const FunctionInfo*>;
 
 struct SymbolEntry
 {
@@ -130,6 +130,25 @@ is_overlapping(const Place& lhs, const Place& rhs)
     }
     const auto size = std::min(lhs.path.size(), rhs.path.size());
     return std::equal(lhs.path.begin(), lhs.path.begin() + static_cast<std::ptrdiff_t>(size), rhs.path.begin());
+}
+
+
+/// Can the expression be used as a strong string or bool?
+bool
+is_string_or_bool_literal(const Expression& expression)
+{
+    const auto& x = skip_grouping(expression);
+    if(x.get_type() == ExpressionType::binary_expression)
+    {
+        const auto& binary = static_cast<const BinaryExpression&>(x);
+        return binary.op == TokenType::PLUS && is_string_or_bool_literal(*binary.left) && is_string_or_bool_literal(*binary.right);
+    }
+    if(x.get_type() != ExpressionType::literal_expression)
+    {
+        return false;
+    }
+    const auto& value = static_cast<const LiteralExpression&>(x).value;
+    return std::holds_alternative<bool>(value) || std::holds_alternative<std::string>(value);
 }
 
 
@@ -506,6 +525,63 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::vector<StructInfo*> declared_structs;
     std::vector<UnionInfo*> declared_unions;
 
+    // These are resolved when they are used, since they can be declared in any order.
+    struct UnresolvedTypedef
+    {
+        TypedefInfo* info;
+        const TypedefDeclaration* declaration;
+        bool is_resolving;
+    };
+    std::map<const TypedefInfo*, UnresolvedTypedef> unresolved_typedefs;
+
+    TypedefInfo*
+    add_typedef(const TypedefDeclaration& x, bool is_local)
+    {
+        result->typedefs.emplace_back(std::make_unique<TypedefInfo>(TypedefInfo{module.name, x.name, x.offset, x.is_strong, is_local, {}}));
+        auto* info = result->typedefs.back().get();
+        unresolved_typedefs.insert({info, UnresolvedTypedef{info, &x, false}});
+        return info;
+    }
+
+    static std::string_view
+    typedef_kind(const TypedefDeclaration& x)
+    {
+        return x.is_strong ? "type" : "alias";
+    }
+
+    /// The offset is where it is used
+    Type
+    resolve_typedef(const TypedefInfo* info, const Offset& offset)
+    {
+        const auto found = unresolved_typedefs.find(info);
+        if(found == unresolved_typedefs.end())
+        {
+            return type_from_typedef(info);
+        }
+
+        auto& unresolved = found->second;
+        if(unresolved.is_resolving)
+        {
+            reporter->error(offset, fmt::format("'{}' is declared as itself", info->name));
+            return {};
+        }
+
+        unresolved.is_resolving = true;
+        unresolved.info->type = resolve_or_declare_type(unresolved.declaration->type, info->name);
+        unresolved_typedefs.erase(info);
+        return type_from_typedef(info);
+    }
+
+    void
+    resolve_typedefs()
+    {
+        // in the order they are declared, so the result always is the same
+        for(const auto& info: result->typedefs)
+        {
+            resolve_typedef(info.get(), info->offset);
+        }
+    }
+
     void
     declare_types()
     {
@@ -527,6 +603,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 info->generated_name = new_type_name("union", x.name);
             }
+        }
+
+        for(const auto& x: module.typedefs)
+        {
+            declare_type(typedef_kind(x), x.name, x.offset, add_typedef(x, false), x.is_exported, check_attributes(x.attributes));
         }
     }
 
@@ -557,6 +638,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             resolve_variants(info, *declaration, &structs);
         }
+        resolve_typedefs();
         for(const auto& [info, fields]: structs)
         {
             resolve_fields(info, *fields);
@@ -588,6 +670,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             else if(const auto* structure = find_symbol<StructInfo>(variant.name); structure != nullptr)
             {
                 info->variants.emplace_back(structure);
+            }
+            else if(find_symbol<TypedefInfo>(variant.name) != nullptr)
+            {
+                reporter->error(variant.offset, fmt::format("'{}' isn't a struct, variants need the real name of the struct", variant.name));
             }
             else
             {
@@ -658,6 +744,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(type.scope.empty() == false)
         {
             const auto* onion = find_symbol<UnionInfo>(type.scope);
+            if(const auto* info = find_symbol<TypedefInfo>(type.scope))
+            {
+                const auto scope = resolve_typedef(info, type.offset);
+                if(scope.is_error())
+                {
+                    // already reported
+                    reporter->mark_as_failed(describe_error(type.offset, "This depends on something that has a error"));
+                    return {};
+                }
+                onion = scope.onion;
+            }
             if(onion == nullptr)
             {
                 reporter->error(type.offset, fmt::format("There is no union named '{}'", type.scope));
@@ -677,6 +774,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(const auto builtin = find_builtin_type(type.name)) { return *builtin; }
         if(const auto* structure = find_symbol<StructInfo>(type.name)) { return type_from_struct(structure); }
         if(const auto* onion = find_symbol<UnionInfo>(type.name)) { return type_from_union(onion); }
+        if(const auto* info = find_symbol<TypedefInfo>(type.name)) { return resolve_typedef(info, type.offset); }
 
         reporter->error(type.offset, fmt::format("There is no type named '{}'", type.name));
         return {};
@@ -719,6 +817,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 auto* info = add_union(x.name, x.offset, new_type_name("union", x.name));
                 unions.emplace_back(info, &x);
                 add_local_type("union", x.name, x.offset, info, check_attributes(x.attributes));
+            }
+        }
+
+        for(const auto& x: function.typedefs)
+        {
+            if(can_declare_local_type(x.name, x.offset))
+            {
+                add_local_type(typedef_kind(x), x.name, x.offset, add_typedef(x, true), check_attributes(x.attributes));
             }
         }
 
@@ -904,6 +1010,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             break;
         case ExpressionType::grouping_expression:
             check_constant(*static_cast<const GroupingExpression&>(expression).expression);
+            break;
+        case ExpressionType::as_expression:
+            check_constant(*static_cast<const AsExpression&>(expression).value);
             break;
         case ExpressionType::unary_expression:
             check_constant(*static_cast<const UnaryExpression&>(expression).right);
@@ -1397,30 +1506,54 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return;
         }
 
-        if(type.kind == TypeKind::structure && expected.kind == TypeKind::onion)
+        if(add_variant_conversion(expression, type, expected))
         {
-            if(const auto variant = expected.onion->find_variant(type.structure))
-            {
-                result->conversions.insert({expression.uid.value, Conversion{expected.onion, *variant}});
-                return;
-            }
+            return;
         }
 
         report_wrong_type(expression, type, expected.to_string());
         explain_similar_types(type, expected);
         explain_extended(expression, type, expected);
+        if(type.underlying() == expected.underlying())
+        {
+            reporter->note(expression.offset, fmt::format("add #as {} to convert it", expected.to_string()));
+        }
+    }
+
+    /// Use a struct as a union. Returns false if it isn't a variant.
+    bool
+    add_variant_conversion(const Expression& expression, const Type& type, const Type& expected)
+    {
+        if(type.kind != TypeKind::structure || type.strong != nullptr || expected.kind != TypeKind::onion)
+        {
+            return false;
+        }
+        const auto variant = expected.onion->find_variant(type.structure);
+        if(variant.has_value() == false)
+        {
+            return false;
+        }
+        result->conversions.insert({expression.uid.value, Conversion{expected.onion, *variant}});
+        return true;
     }
 
     void
     explain_extended(const Expression& expression, const Type& type, const Type& expected)
     {
-        if(type.kind == TypeKind::structure && expected.kind == TypeKind::structure && type.structure->is_or_extends(expected.structure))
+        const auto* structure = type.structure;
+        while(structure != nullptr)
         {
-            reporter->note
-            (
-                expression.offset,
-                fmt::format("{} extends {}, add .{} after the value to use only that part", type.to_string(), expected.to_string(), expected.structure->name)
-            );
+            const auto* embedded = structure->find_embedded();
+            if(embedded != nullptr && embedded->type == expected)
+            {
+                reporter->note
+                (
+                    expression.offset,
+                    fmt::format("{} extends {}, add .{} after the value to use only that part", type.to_string(), expected.to_string(), embedded->name)
+                );
+                return;
+            }
+            structure = embedded != nullptr ? embedded->type.structure : nullptr;
         }
     }
 
@@ -1434,9 +1567,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     explain_similar_types(const Type& type, const Type& expected)
     {
-        const auto is_anonymous = [](const Type& x) { return x.kind == TypeKind::structure && x.structure->is_anonymous(); };
+        const auto is_anonymous = [](const Type& x) { return x.strong == nullptr && x.kind == TypeKind::structure && x.structure->is_anonymous(); };
         const auto find_declaration = [](const Type& x) -> const Offset*
         {
+            if(x.strong != nullptr) { return &x.strong->offset; }
             if(x.kind == TypeKind::structure) { return &x.structure->offset; }
             if(x.kind == TypeKind::onion) { return &x.onion->offset; }
             return nullptr;
@@ -1470,7 +1604,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto left_literal = find_literal_number(left);
         const auto right_literal = find_literal_number(right);
-        auto hint = expected && expected->is_number() ? expected : std::nullopt;
+        const auto is_strong_string = expected && expected->strong != nullptr && expected->kind == TypeKind::string;
+        auto hint = expected && (expected->is_number() || is_strong_string) ? expected : std::nullopt;
 
         auto left_type = Type{};
         auto right_type = Type{};
@@ -1483,7 +1618,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             left_type = check(left, hint);
             right_type = check(right, hint);
         }
-        else if(left_literal != LiteralNumber::none)
+        else if(left_literal != LiteralNumber::none || (is_string_or_bool_literal(left) && is_string_or_bool_literal(right) == false))
         {
             right_type = check(right, hint);
             left_type = check(left, right_type);
@@ -1589,8 +1724,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_literal_expression(const LiteralExpression& x) override
     {
-        if(std::holds_alternative<bool>(x.value)) { return type_from_kind(TypeKind::boolean); }
-        if(std::holds_alternative<std::string>(x.value)) { return type_from_kind(TypeKind::string); }
+        // the expected type could be a strong typedef
+        const auto use_expected = [this](TypeKind kind)
+        {
+            return expected_type && expected_type->kind == kind ? *expected_type : type_from_kind(kind);
+        };
+        if(std::holds_alternative<bool>(x.value)) { return use_expected(TypeKind::boolean); }
+        if(std::holds_alternative<std::string>(x.value)) { return use_expected(TypeKind::string); }
         if(const auto* i = std::get_if<u64>(&x.value)) { return check_int_literal(x.offset, *i, false, expected_type); }
 
         const auto type = expected_type && expected_type->is_float() ? *expected_type : type_from_kind(TypeKind::f32);
@@ -1599,6 +1739,61 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(x.offset, "The number doesn't fit in f32");
         }
         return type;
+    }
+
+    /// Only changes what the type is called, so the value is always the same.
+    Type
+    on_as_expression(const AsExpression& x) override
+    {
+        const auto target = x.type ? resolve_type(*x.type) : Type{};
+
+        // a function that isn't decided could return any type that can be converted
+        const auto is_unnamed = skip_grouping(*x.value).get_type() == ExpressionType::unnamedcall_expression;
+        const auto type = check(*x.value, target.is_error() || is_unnamed ? std::nullopt : std::optional{target.underlying()});
+
+        if(x.type.has_value() == false)
+        {
+            if(type.is_error())
+            {
+                return {};
+            }
+            if(type.strong == nullptr)
+            {
+                reporter->error(x.type_offset, fmt::format("{} has no base, only types declared with 'type' have one", type.to_string()));
+                return {};
+            }
+            return type.strong->type;
+        }
+
+        if(type.is_error() || target.is_error() || type.underlying() == target.underlying() || add_variant_conversion(*x.value, type, target))
+        {
+            return target;
+        }
+
+        reporter->error(x.offset, fmt::format("Can't use {} as {}, #as needs types that are declared from the same type", type.to_string(), target.to_string()));
+        if(type.is_number() && target.is_number())
+        {
+            reporter->note(x.offset, "the functions in the convert module can change the value to another type of number");
+        }
+        return target;
+    }
+
+    /// The part of a expression that is passed by reference in the generated code
+    const Expression&
+    skip_casts(const Expression& expression) const
+    {
+        const auto* x = &skip_grouping(expression);
+        while(x->get_type() == ExpressionType::as_expression)
+        {
+            const auto& value = *static_cast<const AsExpression*>(x)->value;
+            if(result->conversions.contains(value.uid.value))
+            {
+                // the conversion is a copy
+                break;
+            }
+            x = &skip_grouping(value);
+        }
+        return *x;
     }
 
     Type
@@ -1953,7 +2148,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 check_convertible(value, parameter.type);
 
                 const auto is_copy = parameter.type.is_passed_by_value() || result->conversions.contains(value.uid.value);
-                if(auto place = find_place(skip_grouping(value)); place && is_copy == false)
+                if(auto place = find_place(skip_casts(value)); place && is_copy == false)
                 {
                     references.emplace_back(Reference{std::move(*place), false, value.offset});
                 }
