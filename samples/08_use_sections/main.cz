@@ -1,0 +1,75 @@
+from io import print;
+from convert import string_from_int;
+
+struct Range { start: int; end: int; }
+
+enum union Shape { Square { side: int }, Empty {} }
+
+proc print_int(name: string, value: int)
+{
+    print(name + ": " + string_from_int(value) + "\n");
+}
+
+// a use section can only use the variables that are listed, and only modify those with mut
+func sum(range: Range): int
+{
+    if(range.start > range.end) return 0;
+
+    use (range)
+    {
+        var total = 0;
+        var index = range.start;
+        while(index <= range.end)
+        {
+            // this returns from sum, not only from the section
+            if(index == 13) return -1;
+            total += index;
+            index += 1;
+        }
+    }
+    with
+    (
+        // the only things that can be used after the section
+        export total = ...; // the same as: export total = total;
+        export count = index - range.start;
+    );
+
+    return total * 100 + count;
+}
+
+func area(shape: Shape): int
+{
+    var calls = 0;
+    use (shape, mut calls)
+    {
+        var result: Shape = Shape.Empty{};
+        switch(shape)
+        {
+            case Square:
+                calls += 1;
+                // sections can be nested
+                use (shape) { let side = shape.side; } with (export size = side * side;);
+                result = Shape.Square{side: size};
+            case Empty: return 0;
+        }
+    }
+    with
+    (
+        export result: Shape = ...;
+        export info: struct { name: string; extra: int; } = {name: "area", extra: calls};
+    );
+
+    switch(result)
+    {
+        case Square: return result.side + info.extra;
+        case Empty: return -1;
+    }
+}
+
+proc main()
+{
+    print_int("sum", sum(Range{start: 1, end: 4}));
+    print_int("unlucky", sum(Range{start: 10, end: 20}));
+    print_int("area", area(Shape.Square{side: 5}));
+    print_int("empty", area(Shape.Empty{}));
+}

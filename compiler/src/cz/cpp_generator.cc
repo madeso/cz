@@ -128,6 +128,7 @@ type_name(const Type& type)
 std::string narrow_name(std::size_t id) { return fmt::format("cz_case_{}", id); }
 std::string pipeline_name(std::size_t id) { return fmt::format("cz_pipe_{}", id); }
 std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", id); }
+std::string export_name(std::size_t id) { return fmt::format("cz_export_{}", id); }
 
 
 std::string
@@ -217,6 +218,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     const std::string& name;
     Output out;
     bool can_capture = false; // is the current expression inside of a function?
+    std::size_t next_export_id = 0;
     bool has_errors = false; // is there something that fails in the source?
 
     explicit ModuleGenerator(const CheckedModule& m)
@@ -491,7 +493,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     // --------------------------------------------------------------------------------------------
     // statements
 
-    void
+    /// returns false if there was a statement with a error, the rest isn't generated
+    bool
     generate_statements(const std::vector<std::shared_ptr<Statement>>& statements)
     {
         for(const auto& statement: statements)
@@ -499,9 +502,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             if(generate_statement(*statement) == false)
             {
                 // The rest can't be reached, and could use a variable that doesn't exist.
-                return;
+                return false;
             }
         }
+        return true;
     }
 
     /// returns false if the statement has a error
@@ -546,6 +550,34 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.begin();
         generate_statements(x.statements);
         out.end();
+    }
+
+    void
+    on_use_statement(const UseStatement& x) override
+    {
+        // The exports could have the same names as variables in the section, so they get their real names after it.
+        const auto first_id = next_export_id;
+        next_export_id += x.exports.size();
+        for(std::size_t index = 0; index < x.exports.size(); index += 1)
+        {
+            out.line(fmt::format("{} {}{{}};", type_name(module.variable_types.at(x.exports[index]->uid.value)), export_name(first_id + index)));
+        }
+
+        out.begin();
+        const auto is_ok = generate_statements(x.body);
+        if(is_ok && always_returns(x.body) == false)
+        {
+            for(std::size_t index = 0; index < x.exports.size(); index += 1)
+            {
+                out.line(fmt::format("{} = {};", export_name(first_id + index), generate(*x.exports[index]->initializer)));
+            }
+        }
+        out.end();
+
+        for(std::size_t index = 0; index < x.exports.size(); index += 1)
+        {
+            out.line(fmt::format("[[maybe_unused]] const auto& {} = {};", cpp_name(x.exports[index]->name), export_name(first_id + index)));
+        }
     }
 
     void

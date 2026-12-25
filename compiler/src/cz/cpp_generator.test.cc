@@ -346,6 +346,25 @@ TEST_CASE("generate structs in functions and fields", "[generator]")
 }
 
 
+TEST_CASE("generate use sections", "[generator]")
+{
+    CHECK(StringEq(generate_body("var a = 1; use (mut a) { let b = a; a = 2; } with (export b = ...; export c: i32 = 3;); a = b;"),
+        "        [[maybe_unused]] std::int64_t a = std::int64_t{1};\n"
+        "        std::int64_t cz_export_0{};\n"
+        "        std::int32_t cz_export_1{};\n"
+        "        {\n"
+        "            [[maybe_unused]] const std::int64_t b = a;\n"
+        "            a = std::int64_t{2};\n"
+        "            cz_export_0 = b;\n"
+        "            cz_export_1 = 3;\n"
+        "        }\n"
+        "        [[maybe_unused]] const auto& b = cz_export_0;\n"
+        "        [[maybe_unused]] const auto& c = cz_export_1;\n"
+        "        a = b;"
+    ));
+}
+
+
 TEST_CASE("generate unions in functions", "[generator]")
 {
     const auto files = generate

@@ -16,7 +16,7 @@ namespace cz
         LEFT_PAREN, RIGHT_PAREN,
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
-        COMMA, DOT, SEMICOLON, COLON, DOLLAR,
+        COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR,
         HASH_AUTO,
 
         // One or two character tokens.
@@ -38,7 +38,7 @@ namespace cz
 
         // Keywords.
         CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, PROC,
-        RETURN, STRUCT, SWITCH, TRUE, UNION, VAR, WHILE,
+        RETURN, STRUCT, SWITCH, TRUE, UNION, USE, VAR, WHILE, WITH,
 
         EOF
     };
@@ -57,6 +57,7 @@ namespace cz
         case TokenType::RIGHT_BRACKET:  return "]";
         case TokenType::COMMA:          return ",";
         case TokenType::DOT:            return ".";
+        case TokenType::ELLIPSIS:       return "...";
         case TokenType::SEMICOLON:      return ";";
         case TokenType::COLON:          return ":";
         case TokenType::DOLLAR:         return "$";
@@ -104,8 +105,10 @@ namespace cz
         case TokenType::SWITCH:         return "switch";
         case TokenType::TRUE:           return "true";
         case TokenType::UNION:          return "union";
+        case TokenType::USE:            return "use";
         case TokenType::VAR:            return "var";
         case TokenType::WHILE:          return "while";
+        case TokenType::WITH:           return "with";
         case TokenType::EOF:            return "end of file";
         default:                        assert(false); return "???";
         }

@@ -243,6 +243,22 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_use_statement(const UseStatement& x) override
+    {
+        std::vector<std::string> variables;
+        for(const auto& variable: x.variables)
+        {
+            variables.emplace_back(print_attributes(variable.attributes) + (variable.is_mutable ? "mut " : "") + variable.name);
+        }
+        std::vector<std::string> children = {parenthesize("variables", variables), parenthesize("{}", print_statements(x.body))};
+        for(const auto& variable: x.exports)
+        {
+            children.emplace_back(parenthesize("export", {variable->accept(this)}));
+        }
+        return parenthesize("use", children);
+    }
+
+    std::string
     on_error_statement(const ErrorStatement&) override
     {
         return "(error)";
@@ -387,6 +403,8 @@ always_returns(const Statement& statement)
         return true;
     case StatementType::block_statement:
         return cz::always_returns(static_cast<const BlockStatement&>(statement).statements);
+    case StatementType::use_statement:
+        return cz::always_returns(static_cast<const UseStatement&>(statement).body);
     case StatementType::if_statement:
         {
             const auto& x = static_cast<const IfStatement&>(statement);

@@ -440,8 +440,9 @@ struct Parser
     // --------------------------------------------------------------------------------------------
     // statements
 
+    /// The initializer could be `...` for a export, that is the variable with the same name.
     std::shared_ptr<VarStatement>
-    parse_var_declaration(std::vector<Attribute> attributes, VariableKind kind)
+    parse_var_declaration(std::vector<Attribute> attributes, VariableKind kind, bool is_export = false)
     {
         const auto start = previous_offset();
         const auto& name = consume(TokenType::IDENTIFIER, "Expected variable name");
@@ -453,7 +454,9 @@ struct Parser
         }
 
         consume(TokenType::EQUAL, "Expected '=', variables need a initial value");
-        auto initializer = parse_expression();
+        auto initializer = is_export && match({TokenType::ELLIPSIS})
+            ? std::make_shared<VariableExpression>(previous_offset(), new_expr(), std::string{name.lexeme})
+            : parse_expression();
 
         consume_semicolon("variable declaration");
         return std::make_shared<VarStatement>
@@ -490,6 +493,8 @@ struct Parser
             throw error(peek().offset, fmt::format("Expected a variable, struct or union after the attributes but found {}", token_to_string(peek())));
         }
 
+        if(match({TokenType::USE})) { return parse_use_statement(); }
+
         return parse_statement();
     }
 
@@ -501,6 +506,11 @@ struct Parser
         if(match({TokenType::WHILE})) { return parse_while_statement(); }
         if(match({TokenType::SWITCH})) { return parse_switch_statement(); }
         if(match({TokenType::LEFT_BRACE})) { return parse_block_statement(); }
+        if(check(TokenType::USE))
+        {
+            // the exported variables would be useless
+            throw error(peek().offset, "A use section needs to be directly in a block, add {} around it");
+        }
 
         return parse_expression_or_assign_statement();
     }
@@ -518,6 +528,83 @@ struct Parser
 
         consume_semicolon("return");
         return std::make_shared<ReturnStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(value));
+    }
+
+    std::shared_ptr<Statement>
+    parse_use_statement()
+    {
+        const auto start = previous_offset();
+        consume(TokenType::LEFT_PAREN, "Expected '(' after use");
+        std::vector<UsedVariable> variables;
+        if(check(TokenType::RIGHT_PAREN) == false)
+        {
+            do
+            {
+                auto attributes = parse_attributes();
+                const auto is_mutable = match({TokenType::MUT});
+                const auto& name = consume(TokenType::IDENTIFIER, "Expected the name of a variable to use");
+                variables.emplace_back(UsedVariable{std::move(attributes), is_mutable, std::string{name.lexeme}, name.offset});
+            } while(match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after the variables to use");
+        consume(TokenType::LEFT_BRACE, "Expected '{' before use body");
+        auto body = parse_block_to_statements();
+
+        std::vector<std::shared_ptr<VarStatement>> exports;
+        if(match({TokenType::WITH}))
+        {
+            consume(TokenType::LEFT_PAREN, "Expected '(' after with");
+            const auto exports_start = current;
+            try
+            {
+                while(check(TokenType::RIGHT_PAREN) == false)
+                {
+                    auto attributes = parse_attributes();
+                    consume(TokenType::EXPORT, "Expected 'export' or ')' in with");
+                    exports.emplace_back(parse_var_declaration(std::move(attributes), VariableKind::let_variable, true));
+                }
+                consume(TokenType::RIGHT_PAREN, "Expected ')' after the exports");
+                consume_semicolon("with");
+            }
+            catch(const ParseError&)
+            {
+                // The normal recovery would stop at the next export, and think that it is outside of the function.
+                current = exports_start;
+                skip_to_end_of_with();
+                return std::make_shared<ErrorStatement>(previous_offset(), new_stmt(), last_error);
+            }
+        }
+
+        return std::make_shared<UseStatement>
+        (
+            offset_start_end(start, previous_offset()), new_stmt(), std::move(variables), std::move(body), std::move(exports)
+        );
+    }
+
+    void
+    skip_to_end_of_with()
+    {
+        std::size_t depth = 0;
+        while(is_at_end() == false && check(TokenType::FUNC) == false && check(TokenType::PROC) == false)
+        {
+            if(check(TokenType::LEFT_PAREN) || check(TokenType::LEFT_BRACE))
+            {
+                depth += 1;
+            }
+            else if(check(TokenType::RIGHT_PAREN) || check(TokenType::RIGHT_BRACE))
+            {
+                if(depth == 0)
+                {
+                    if(match({TokenType::RIGHT_PAREN}))
+                    {
+                        match({TokenType::SEMICOLON});
+                    }
+                    return;
+                }
+                depth -= 1;
+            }
+            advance();
+        }
     }
 
     std::shared_ptr<Statement>
@@ -1081,6 +1168,7 @@ struct Parser
             case TokenType::LET:
             case TokenType::RETURN:
             case TokenType::SWITCH:
+            case TokenType::USE:
             case TokenType::WHILE:
                 if(last_synchronize != current)
                 {

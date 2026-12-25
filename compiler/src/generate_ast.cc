@@ -394,6 +394,14 @@ write_code
                 }
             },
             {
+                "Use",
+                {
+                    {"std::vector<UsedVariable>", "variables"},
+                    {"std::vector<std::shared_ptr<Statement>>", "body"},
+                    {"std::vector<std::shared_ptr<VarStatement>>", "exports"}
+                }
+            },
+            {
                 // something that couldn't be parsed
                 "Error",
                 {

@@ -20,7 +20,10 @@ attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )
 attributeArg   -> IDENTIFIER ":" literal ;
 
 block          -> "{" blockItem* "}" ;
-blockItem      -> attributes* ( varDecl | constDecl | struct | union ) | statement ;
+blockItem      -> attributes* ( varDecl | constDecl | struct | union ) | useSection | statement ;
+useSection     -> "use" "(" ( usedVariable ( "," usedVariable )* )? ")" block ( "with" "(" useExport* ")" ";" )? ;
+usedVariable   -> attributes* "mut"? IDENTIFIER ;
+useExport      -> attributes* "export" IDENTIFIER ( ":" newType )? "=" ( "..." | expression ) ";" ;
 varDecl        -> ( "var" | "let" ) variable ;
 constDecl      -> "const" variable ;
 variable       -> IDENTIFIER ( ":" newType )? "=" expression ";" ;

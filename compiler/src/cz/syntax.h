@@ -76,6 +76,15 @@ struct FieldInitializer
     std::shared_ptr<Expression> value;
 };
 
+/// A variable that can be used inside of a use section
+struct UsedVariable
+{
+    std::vector<Attribute> attributes;
+    bool is_mutable;
+    std::string name;
+    Offset offset;
+};
+
 struct SwitchBinding
 {
     std::vector<Attribute> attributes;

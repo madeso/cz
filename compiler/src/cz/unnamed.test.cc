@@ -302,7 +302,7 @@ TEST_CASE("unnamed can search in sub folders", "[unnamed]")
 
 TEST_CASE("unnamed uses the next step in the pipeline", "[unnamed]")
 {
-    const std::string functions = "func a(x: int): bool { return true; } func b(x: int): string { return \"\"; } proc use(x: string) {}\n";
+    const std::string functions = "func a(x: int): bool { return true; } func b(x: int): string { return \"\"; } proc eat(x: string) {}\n";
     const auto check_pipeline = [&functions](const std::string& body, bool narrow)
     {
         auto options = cz::SuggestionOptions{};
@@ -322,11 +322,11 @@ TEST_CASE("unnamed uses the next step in the pipeline", "[unnamed]")
         return ret;
     };
 
-    CHECK(StringEq(check_pipeline("1 |> .($) |> use;", true), suggest("$", false)));
-    CHECK(StringEq(check_pipeline("1 |> .($) |> use;", false), suggest("$", true)));
-    CHECK(StringEq(check_pipeline("(1 |> .($)) |> ($) |> use($);", true), suggest("$", false)));
-    CHECK(StringEq(check_pipeline(".(1) |> $ + \"\" |> use;", true), suggest("1", false)));
-    CHECK(StringEq(check_pipeline(".(1) |> \"\" + $ |> use;", true), suggest("1", false)));
+    CHECK(StringEq(check_pipeline("1 |> .($) |> eat;", true), suggest("$", false)));
+    CHECK(StringEq(check_pipeline("1 |> .($) |> eat;", false), suggest("$", true)));
+    CHECK(StringEq(check_pipeline("(1 |> .($)) |> ($) |> eat($);", true), suggest("$", false)));
+    CHECK(StringEq(check_pipeline(".(1) |> $ + \"\" |> eat;", true), suggest("1", false)));
+    CHECK(StringEq(check_pipeline(".(1) |> \"\" + $ |> eat;", true), suggest("1", false)));
 
     // unknown if the next step also is unnamed
     CHECK(StringEq(check_pipeline("let c = .(1) |> $;", true), suggest("1", true)));

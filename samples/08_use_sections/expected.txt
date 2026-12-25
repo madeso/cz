@@ -1,0 +1,4 @@
+sum: 1004
+unlucky: -1
+area: 26
+empty: 0

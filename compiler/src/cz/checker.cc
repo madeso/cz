@@ -107,6 +107,8 @@ struct Local
     bool is_mutable;
     std::optional<std::size_t> narrow_id;
     std::optional<std::size_t> usage; // index of the usage, a narrowed variable shares it with the original
+    std::optional<std::size_t> listed_usage = std::nullopt; // for the name in the innermost use section
+    bool is_read_only_in_use = false; // it could be mutable outside of the use section
 };
 
 /// A variable, or a field in one.
@@ -187,6 +189,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::map<std::string, std::size_t> usage_from_symbol; // symbols that should be used in this module
 
     std::vector<std::map<std::string, Local>> scopes;
+    std::size_t first_visible_scope = 0; // the variables before it can't be used in the current use section
     FunctionInfo* current_function = nullptr;
     std::optional<u64> current_statement;
     std::optional<Type> expected_type; // input to the expression visitors
@@ -1078,6 +1081,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::vector<std::map<std::string, Local>> old_scopes;
         std::vector<Pipeline> old_pipelines;
         std::map<std::string, LocalType> old_local_types;
+        const auto old_first_visible_scope = std::exchange(first_visible_scope, 0);
         // swap, since there could be pointers to the locals
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
@@ -1113,6 +1117,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
 
+        first_visible_scope = old_first_visible_scope;
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
         local_types.swap(old_local_types);
@@ -1177,9 +1182,23 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     const Local*
     find_local(const std::string& name) const
     {
-        for(auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
+        return find_local_from(first_visible_scope, name);
+    }
+
+    /// Also finds variables that can't be used, since they are outside of the use section
+    const Local*
+    find_local_or_hidden(const std::string& name) const
+    {
+        return find_local_from(0, name);
+    }
+
+    const Local*
+    find_local_from(std::size_t first_scope, const std::string& name) const
+    {
+        for(auto index = scopes.size(); index > first_scope; index -= 1)
         {
-            if(const auto found = scope->find(name); found != scope->end())
+            const auto& scope = scopes[index - 1];
+            if(const auto found = scope.find(name); found != scope.end())
             {
                 return &found->second;
             }
@@ -1187,11 +1206,43 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return nullptr;
     }
 
+    /// Returns true if the name is a variable outside of the use section, and reports it.
+    bool
+    report_if_hidden(const std::string& name, const Offset& offset)
+    {
+        const auto* hidden = find_local(name) == nullptr ? find_local_or_hidden(name) : nullptr;
+        if(hidden == nullptr)
+        {
+            return false;
+        }
+        reporter->error(offset, fmt::format("'{}' can't be used here, add it to the variables after use", name));
+        reporter->note(hidden->offset, "declared here");
+        return true;
+    }
+
+    /// Why can't the variable be modified?
+    static std::string_view
+    explain_immutable(const Local& local)
+    {
+        if(local.is_read_only_in_use)
+        {
+            return "it isn't marked with mut after use";
+        }
+        switch(local.kind)
+        {
+        case LocalKind::let_variable: return "it is declared with let";
+        case LocalKind::const_variable: return "it is declared with const";
+        case LocalKind::parameter: return "the parameter isn't marked with mut";
+        case LocalKind::case_binding: return "it is a copy of the value in the switch";
+        default: assert(false); return "???";
+        }
+    }
+
     void
     declare_local(const std::string& name, Local local, bool is_unused)
     {
         check_name(name, local.offset);
-        if(const auto* found = find_local(name); found != nullptr)
+        if(const auto* found = find_local_or_hidden(name); found != nullptr)
         {
             reporter->error(local.offset, fmt::format("There is already a variable named '{}'", name));
             reporter->note(found->offset, "declared here");
@@ -1247,18 +1298,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(place->root->is_mutable == false)
         {
-            const auto reason = [&]() -> std::string_view
-            {
-                switch(place->root->kind)
-                {
-                case LocalKind::let_variable: return "it is declared with let";
-                case LocalKind::const_variable: return "it is declared with const";
-                case LocalKind::parameter: return "the parameter isn't marked with mut";
-                case LocalKind::case_binding: return "it is a copy of the value in the switch";
-                default: assert(false); return "???";
-                }
-            }();
-            reporter->error(expression.offset, fmt::format("Can't {} '{}', {}", action, place->name, reason));
+            reporter->error(expression.offset, fmt::format("Can't {} '{}', {}", action, place->name, explain_immutable(*place->root)));
         }
         return place;
     }
@@ -1609,8 +1649,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 usages[*local->usage].is_used = true;
             }
+            if(local->listed_usage)
+            {
+                usages[*local->listed_usage].is_used = true;
+            }
             result->variables.insert({x.uid.value, VariableInfo{nullptr, local->narrow_id}});
             return local->type;
+        }
+
+        if(report_if_hidden(x.name, x.offset))
+        {
+            return {};
         }
 
         if(const auto* constant = find_symbol<ConstInfo>(x.name))
@@ -1935,6 +1984,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto& name = static_cast<const VariableExpression&>(callee).name;
+        if(report_if_hidden(name, callee.offset))
+        {
+            return nullptr;
+        }
+
         const auto is_known = find_local(name) != nullptr || symbols.contains(name) || local_types.contains(name);
         const auto* function = find_local(name) == nullptr ? find_symbol<FunctionInfo>(name) : nullptr;
         if(function == nullptr)
@@ -1991,6 +2045,80 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         scopes.emplace_back();
         check_statements(x.statements);
         scopes.pop_back();
+    }
+
+    void
+    on_use_statement(const UseStatement& x) override
+    {
+        std::map<std::string, Local> listed;
+        for(const auto& variable: x.variables)
+        {
+            const auto is_unused = check_attributes(variable.attributes);
+            if(listed.contains(variable.name))
+            {
+                reporter->error(variable.offset, fmt::format("'{}' is already listed", variable.name));
+                continue;
+            }
+
+            const auto* found = find_local(variable.name);
+            if(found == nullptr)
+            {
+                if(report_if_hidden(variable.name, variable.offset) == false)
+                {
+                    const auto is_known = symbols.contains(variable.name) || local_types.contains(variable.name);
+                    reporter->error
+                    (
+                        variable.offset,
+                        is_known
+                            ? fmt::format("'{}' isn't a variable in this function, so it can be used without listing it", variable.name)
+                            : fmt::format("There is no variable named '{}'", variable.name)
+                    );
+                }
+                continue;
+            }
+
+            if(variable.is_mutable && found->is_mutable == false)
+            {
+                reporter->error(variable.offset, fmt::format("Can't modify '{}', {}", variable.name, explain_immutable(*found)));
+            }
+            if(found->listed_usage)
+            {
+                usages[*found->listed_usage].is_used = true;
+            }
+
+            auto local = *found;
+            local.is_read_only_in_use = found->is_read_only_in_use || (found->is_mutable && variable.is_mutable == false);
+            // if it can't be mutable then that is already reported
+            local.is_mutable = variable.is_mutable;
+            local.listed_usage = is_unused
+                ? std::nullopt
+                : std::optional{add_usage(fmt::format("The variable '{}' in the use section", variable.name), variable.offset)};
+            listed.insert({variable.name, local});
+        }
+
+        const auto old_first_visible_scope = std::exchange(first_visible_scope, scopes.size());
+        scopes.emplace_back(std::move(listed));
+        check_statements(x.body);
+        std::vector<Type> types;
+        for(const auto& variable: x.exports)
+        {
+            types.emplace_back(check_initializer(*variable));
+        }
+        scopes.pop_back();
+        first_visible_scope = old_first_visible_scope;
+
+        // not visible in the section, so they can have the same names as the variables in it
+        for(std::size_t index = 0; index < x.exports.size(); index += 1)
+        {
+            const auto& variable = *x.exports[index];
+            result->variable_types.insert({variable.uid.value, types[index]});
+            declare_local
+            (
+                variable.name,
+                Local{LocalKind::let_variable, types[index], variable.name_offset, false, std::nullopt, std::nullopt},
+                check_attributes(variable.attributes)
+            );
+        }
     }
 
     void

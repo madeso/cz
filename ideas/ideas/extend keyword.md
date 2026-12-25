@@ -12,22 +12,15 @@ Works like struct embedding in Golang
 ```c
 struct Foo
 {
-    int x;
+    x: int;
 }
 
 struct Bar #extend Foo
 {
-   int y;
+   y: int;
 }
 
-var bar := Foo{...};
+let foo = Foo{x: 3};
+var bar = Bar{...foo, y: 2}; // copy all variables from foo.
 bar.x = bar.y;
-```
-
-```c
-proc foo() {}
-#proc buddy_foo() {}
-
-fun bar() {}
-#fun budddy_bar() {}
 ```

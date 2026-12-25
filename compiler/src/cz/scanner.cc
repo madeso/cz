@@ -59,8 +59,10 @@ keyword_or_identifier(std::string_view str)
         {"switch", TokenType::SWITCH},
         {"true", TokenType::TRUE},
         {"union", TokenType::UNION},
+        {"use", TokenType::USE},
         {"var", TokenType::VAR},
         {"while", TokenType::WHILE},
+        {"with", TokenType::WITH},
         {"#auto", TokenType::HASH_AUTO}
     };
 
@@ -115,7 +117,18 @@ struct Scanner
         case '[': add_token(TokenType::LEFT_BRACKET);  break;
         case ']': add_token(TokenType::RIGHT_BRACKET); break;
         case ',': add_token(TokenType::COMMA);         break;
-        case '.': add_token(TokenType::DOT);           break;
+        case '.':
+            if(peek() == '.' && peek_next() == '.')
+            {
+                advance();
+                advance();
+                add_token(TokenType::ELLIPSIS);
+            }
+            else
+            {
+                add_token(TokenType::DOT);
+            }
+            break;
         case ';': add_token(TokenType::SEMICOLON);     break;
         case ':': add_token(TokenType::COLON);         break;
         case '$': add_token(TokenType::DOLLAR);        break;

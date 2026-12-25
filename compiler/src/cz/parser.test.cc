@@ -121,6 +121,29 @@ TEST_CASE("parser statements", "[parser]")
 }
 
 
+TEST_CASE("parser use sections", "[parser]")
+{
+    CHECK(StringEq(parse_body("use () {}"), "(use (variables) ({}))"));
+    CHECK(StringEq(parse_body("use (a, [unused] mut b) { a; } with ([unused] export c: int = a + 1; export d = ...;); e;"),
+        "(use (variables a [(unused)] mut b) ({} (expr (get a)))"
+        " (export (let [(unused)] c:int (+ (get a) 1))) (export (let d (get d)))) (expr (get e))"));
+
+    CHECK(StringEq(parse_body("let a = ...;"), "main.cz:1:19 Expected expression but found '...'\n"));
+    CHECK(StringEq(parse_body("if(a) use (a) {}"), "main.cz:1:17 A use section needs to be directly in a block, add {} around it\n"));
+
+    // only one error, and what is after it is still a part of the function
+    const auto broken = parse("func f() { use () {} with (export a = f(; export b = S{x: 1}; ); c; } func g() {}");
+    CHECK(StringEq(broken.errors, {"main.cz:1:41 Expected expression but found ';'"}));
+    CHECK(StringEq(parse("func f() { use () {} with (export a").errors,
+    {
+        "main.cz:1:36 Expected '=', variables need a initial value but found end of file",
+        "main.cz:1:36 Expected '}' after block but found end of file"
+    }));
+    CHECK(parse("func f() { use () {} with (let a = 1;); c; } func g() {}").ast
+        == "(module (func f (params) ({} (error) (expr (get c)))) (func g (params) ({})))");
+}
+
+
 TEST_CASE("parser anonymous structs", "[parser]")
 {
     CHECK(StringEq(parse("func f(): struct { x: int; y: S; } { return {x: 1, y: S{}}; }").ast,

@@ -378,6 +378,90 @@ TEST_CASE("checker continues after errors that are allowed", "[checker]")
 }
 
 
+TEST_CASE("checker use sections", "[checker]")
+{
+    const auto check_use = [](const std::string& body)
+    {
+        return check_errors
+        (
+            "const k = 1; func same(a: int): int { return a; } proc inc(mut a: int) { a += 1; }\n"
+            "func f(p: int): int { var v = 1; let l = 2; const c = 3;\n" + body + "\nreturn v + l + c + p; } func main() {}"
+        );
+    };
+
+    CHECK(StringEq(check_use("use (mut v, l, p, c) { v = l + p + c; inc(mut v); if(v == k) return same(v); let x = 1; } with (export x = ...; export y: i64 = x + v;); v = x + y;"), {}));
+    CHECK(StringEq(check_use("use (mut v) { use (mut v) { v = 1; } with (export a = v;); } use () {} with (export a = 1; export b: struct { x: int; } = {x: 1};); v = b.x + a;"), {}));
+
+    // variables that aren't listed
+    CHECK(StringEq(check_use("use (l) { v = l; }"),
+        {"main.cz:3:11 'v' can't be used here, add it to the variables after use", "main.cz:2:27 note: declared here"}));
+    CHECK(StringEq(check_use("use () { } with (export x = v;); v = x;"),
+        {"main.cz:3:29 'v' can't be used here, add it to the variables after use", "main.cz:2:27 note: declared here"}));
+    CHECK(StringEq(check_use("use (v) { use (l, v) {} }"),
+        {"main.cz:3:16 'l' can't be used here, add it to the variables after use", "main.cz:2:38 note: declared here"}));
+    CHECK(StringEq(check_use("use () { let v = 1; }"),
+        {"main.cz:3:14 There is already a variable named 'v'", "main.cz:2:27 note: declared here"}));
+
+    // listing
+    CHECK(StringEq(check_use("use (a, v, v, k, same) { }"),
+    {
+        "main.cz:3:6 There is no variable named 'a'",
+        "main.cz:3:12 'v' is already listed",
+        "main.cz:3:15 'k' isn't a variable in this function, so it can be used without listing it",
+        "main.cz:3:18 'same' isn't a variable in this function, so it can be used without listing it"
+    }));
+
+    // mutability
+    CHECK(StringEq(check_use("use (v) { v = 1; use (mut v) {} }"),
+    {
+        "main.cz:3:11 Can't change 'v', it isn't marked with mut after use",
+        "main.cz:3:27 Can't modify 'v', it isn't marked with mut after use"
+    }));
+    CHECK(StringEq(check_use("use (mut l, mut p, mut c) { l = 1; }"),
+    {
+        "main.cz:3:10 Can't modify 'l', it is declared with let",
+        "main.cz:3:17 Can't modify 'p', the parameter isn't marked with mut",
+        "main.cz:3:24 Can't modify 'c', it is declared with const"
+    }));
+
+    // exports
+    CHECK(StringEq(check_use("use () { let x = 1; } v = x;"), {"main.cz:3:27 There is no variable named 'x'"}));
+    CHECK(StringEq(check_use("use () { } with (export x = ...;);"), {"main.cz:3:29 There is no variable named 'x'"}));
+    CHECK(StringEq(check_use("use () { } with (export v = 1; export x: bool = 1; export y = 1; export y = 2;); y = 3;"),
+    {
+        "main.cz:3:49 Expected bool but found i64",
+        "main.cz:3:25 There is already a variable named 'v'",
+        "main.cz:2:27 note: declared here",
+        "main.cz:3:73 There is already a variable named 'y'",
+        "main.cz:3:59 note: declared here",
+        "main.cz:3:82 Can't change 'y', it is declared with let"
+    }));
+
+    // returns are from the function
+    CHECK(StringEq(check_errors("func f(a: int): int { use (a) { return a; } } func main() {}"), {}));
+    CHECK(StringEq(check_errors("func f(a: int): int { use (a) { if(a == 1) return a; } } func main() {}"),
+        {"main.cz:1:6 'f' doesn't always return a value"}));
+    CHECK(StringEq(check_errors("func main() { use () { return 1; } }"), {"main.cz:1:31 'main' has no return type, so it can't return a value"}));
+
+    // a function that is checked in the middle of a section has nothing hidden
+    CHECK(StringEq(check_errors("func main() { let a = 1; use (a) { let b: int = f(a); } } func f(a: int): #auto { let b = a; return b; }"), {}));
+
+    // unused
+    CHECK(StringEq(check_files({{"main.cz",
+        "func main() { var a = 1; var b = 1; let c = 1;\nuse (a, mut b, c, [unused] c2) { b = 1; use (c) {} let d = 1; } with (export e = 1; [unused] export f = a;); }"}}).errors,
+        {"main.cz:2:28 There is no variable named 'c2'"}));
+    CHECK(StringEq(check_files({{"main.cz",
+        "func main() { var a = 1; var b = 1; let c = 1;\nuse (a, mut b, c) { b = 1; use (c) {} let d = 1; } with (export e = 1; [unused] export f = 1;); if(a + c == 1) return; }"}}).warnings,
+    {
+        "main.cz:1:30 The variable 'b' is assigned but never read",
+        "main.cz:2:6 The variable 'a' in the use section is never used",
+        "main.cz:2:33 The variable 'c' in the use section is never used",
+        "main.cz:2:43 The variable 'd' is never used",
+        "main.cz:2:65 The variable 'e' is never used"
+    }));
+}
+
+
 TEST_CASE("checker auto return types", "[checker]")
 {
     // the functions can be in any order
