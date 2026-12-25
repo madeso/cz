@@ -158,6 +158,24 @@ TEST_CASE("parser structs in functions", "[parser]")
 }
 
 
+TEST_CASE("parser unknown hash keywords", "[parser]")
+{
+    // only one error for each, no matter where they are used
+    const std::string reserved = ", names starting with # are reserved for keywords";
+    CHECK(StringEq(parse("struct #a { #b: #c; } func #d(#e: int) { let #f = #g + #h(1); }").errors,
+    {
+        "main.cz:1:8 Unknown keyword '#a'" + reserved,
+        "main.cz:1:13 Unknown keyword '#b'" + reserved,
+        "main.cz:1:17 Unknown keyword '#c'" + reserved,
+        "main.cz:1:28 Unknown keyword '#d'" + reserved,
+        "main.cz:1:31 Unknown keyword '#e'" + reserved,
+        "main.cz:1:46 Unknown keyword '#f'" + reserved,
+        "main.cz:1:51 Unknown keyword '#g'" + reserved,
+        "main.cz:1:56 Unknown keyword '#h'" + reserved
+    }));
+}
+
+
 TEST_CASE("parser errors", "[parser]")
 {
     CHECK(StringEq(parse_body("let a = 1 return a;"), "main.cz:1:20 Missing ';' after variable declaration\n"));

@@ -6,3 +6,14 @@ tags:
     - keywords
 ---
 This means we can add new keywords without introducing conflicts
+
+### Proof of concept
+
+In the proof of concept compiler everything that starts with `#` is a potential keyword. Using one that doesn't exist is a error, so code can't depend on a name that later becomes a keyword:
+
+```c
+let #size = 1;
+// error: Unknown keyword '#size', names starting with # are reserved for keywords
+```
+
+The only one that exists so far is `#auto`, see {{<link "Functions may return anonymous structs.md">}}.

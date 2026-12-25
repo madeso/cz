@@ -59,7 +59,8 @@ keyword_or_identifier(std::string_view str)
         {"switch", TokenType::SWITCH},
         {"true", TokenType::TRUE},
         {"union", TokenType::UNION},
-        {"while", TokenType::WHILE}
+        {"while", TokenType::WHILE},
+        {"#auto", TokenType::HASH_AUTO}
     };
 
     const auto found = keywords.find(str);
@@ -118,14 +119,19 @@ struct Scanner
         case ':': add_token(TokenType::COLON);         break;
         case '$': add_token(TokenType::DOLLAR);        break;
 
-        // compiler hint
+        // always a keyword, so new ones can be added without breaking existing code
         case '#':
-            while(is_alphanum_char(peek()))
+            if(is_alpha_char(peek()) == false)
             {
-                advance();
+                report_error("Expected a keyword after '#'");
+                break;
             }
-            if(get_lexeme() == "#auto") { add_token(TokenType::HASH_AUTO); }
-            else { report_error(fmt::format("Unknown hint '{}', expected '#auto'", get_lexeme())); }
+            scan_identifier_or_keyword();
+            if(result.tokens.back().type == TokenType::IDENTIFIER)
+            {
+                // keep the identifier, to not get more errors about something missing
+                report_error(fmt::format("Unknown keyword '{}', names starting with # are reserved for keywords", get_lexeme()));
+            }
             break;
 
         // 1 or 2 character tokens

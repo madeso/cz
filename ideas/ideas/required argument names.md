@@ -17,7 +17,7 @@ Here all arguments must be named, except the first.
 
 ```c
 func write_log(message message: string, withPrefix prefix: string);
-write_log(message: "QWERTY", withPrefix: "***", andSuffix: "$$$")
+write_log(message: "QWERTY", withPrefix);
 ```
 
 The arguments are now `message` and `prefix`. Since message is specified is is now required. The order is `published_name` followed by the `internal_name`.
@@ -34,7 +34,7 @@ write_log("error message", ">>>");
 Design thoughts:
 
 - Should parameter names be allowed even though they aren't required?
-- Should named arguments be part of the the overload
-- The inconsequent first/rest arguments is weird
-- Should the published name be specified in a attribute?
-- In what order are arguments evaluated? Should argument order be specified in general? What does zig and odin do? Should order always be left->right and we can supply a `#allow_reorder` prefix when calling a function to allow for optimization...
+- Should named arguments be part of the the overload - yes
+- The inconsequent first/rest arguments is weird - no, let's keep it for now
+- Should the published name be specified in a attribute? - the cpp name is autmatic, but can be overridden in a attribute
+- In what order are arguments evaluated? Should argument order be specified in general? What does zig and odin do? Should order always be left->right and we can supply a `#allow_reorder` prefix when calling a function to allow for optimization... - always left to right
