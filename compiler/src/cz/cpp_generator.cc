@@ -227,6 +227,7 @@ struct Output
 struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 {
     const CheckedModule& module;
+    const CheckedCode* code; // for the current function, or the consts
     const std::string& name;
     Output out;
     bool can_capture = false; // is the current expression inside of a function?
@@ -236,6 +237,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
     explicit ModuleGenerator(const CheckedModule& m)
         : module(m)
+        , code(&m.consts_code)
         , name(m.module->name)
     {
     }
@@ -256,9 +258,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line("#include <variant>");
         out.line();
 
-        if(module.module->imports.empty() == false)
+        if(module.module->imports.empty() == false || module.generic_modules.empty() == false)
         {
-            std::vector<std::string> imports;
+            std::vector<std::string> imports = module.generic_modules;
+            for(const auto& import: imports)
+            {
+                out.line(fmt::format("#include \"{}.hpp\"", import));
+            }
             for(const auto& import: module.module->imports)
             {
                 if(import.is_failed == false && std::find(imports.begin(), imports.end(), import.module_name) == imports.end())
@@ -422,6 +428,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
             out.line(generate_function_head(*x, true));
             out.begin();
+            code = &x->code;
             if(x->error)
             {
                 generate_error(*x->error);
@@ -525,8 +532,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     bool
     generate_statement(const Statement& statement)
     {
-        const auto found = module.failed_statements.find(statement.uid.value);
-        if(found != module.failed_statements.end())
+        const auto found = code->failed_statements.find(statement.uid.value);
+        if(found != code->failed_statements.end())
         {
             generate_error(found->second);
             return false;
@@ -573,7 +580,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         next_export_id += x.exports.size();
         for(std::size_t index = 0; index < x.exports.size(); index += 1)
         {
-            out.line(fmt::format("{} {}{{}};", type_name(module.variable_types.at(x.exports[index]->uid.value)), export_name(first_id + index)));
+            out.line(fmt::format("{} {}{{}};", type_name(code->variable_types.at(x.exports[index]->uid.value)), export_name(first_id + index)));
         }
 
         out.begin();
@@ -631,7 +638,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         (
             "[[maybe_unused]] {}{} {} = {};",
             x.kind == VariableKind::var_variable ? "" : "const ",
-            type_name(module.variable_types.at(x.uid.value)), cpp_name(x.name), generate(*x.initializer)
+            type_name(code->variable_types.at(x.uid.value)), cpp_name(x.name), generate(*x.initializer)
         ));
     }
 
@@ -649,7 +656,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_switch_statement(const SwitchStatement& x) override
     {
-        const auto& info = module.switches.at(x.uid.value);
+        const auto& info = code->switches.at(x.uid.value);
 
         // avoid evaluating the subject more than once
         const auto is_variable = x.subject->get_type() == ExpressionType::variable_expression;
@@ -705,22 +712,27 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     generate(const Expression& x)
     {
-        const auto code = x.accept(this);
-        const auto found = module.conversions.find(x.uid.value);
-        if(found == module.conversions.end())
+        const auto value = x.accept(this);
+        const auto found = code->conversions.find(x.uid.value);
+        if(found == code->conversions.end())
         {
-            return code;
+            return value;
         }
         return fmt::format
         (
             "{}(std::in_place_index<{}>, {})",
-            type_name(type_from_union(found->second.onion)), found->second.variant_index, code
+            type_name(type_from_union(found->second.onion)), found->second.variant_index, value
         );
     }
 
     std::string
     on_binary_expression(const BinaryExpression& x) override
     {
+        if(const auto test = code->variant_tests.find(x.uid.value); test != code->variant_tests.end())
+        {
+            const auto& value = x.left->get_type() == ExpressionType::variantname_expression ? *x.right : *x.left;
+            return fmt::format("({}.index() {} {})", generate(value), tokentype_to_string(x.op), test->second);
+        }
         return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
     }
 
@@ -737,7 +749,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         if(x.op == TokenType::MINUS && x.right->get_type() == ExpressionType::literal_expression)
         {
             const auto* value = std::get_if<u64>(&static_cast<const LiteralExpression&>(*x.right).value);
-            const auto type = module.expression_types.at(x.uid.value);
+            const auto type = code->expression_types.at(x.uid.value);
             const auto max = type.kind == TypeKind::i32
                 ? static_cast<u64>(std::numeric_limits<std::int32_t>::max())
                 : static_cast<u64>(std::numeric_limits<std::int64_t>::max());
@@ -763,7 +775,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         if(const auto* b = std::get_if<bool>(&x.value)) { return *b ? "true" : "false"; }
         if(const auto* s = std::get_if<std::string>(&x.value)) { return string_literal(*s); }
 
-        const auto kind = module.expression_types.at(x.uid.value).kind;
+        const auto kind = code->expression_types.at(x.uid.value).kind;
         if(const auto* f = std::get_if<double>(&x.value)) { return float_literal(*f, kind); }
 
         const auto i = std::get<u64>(x.value);
@@ -791,15 +803,22 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         return fmt::format
         (
             "{}(const {} {}) -> {} {{ return {}; }}({})",
-            capture, type_name(module.expression_types.at(x.left->uid.value)), pipeline_name(module.pipelines.at(x.uid.value)),
-            type_name(module.expression_types.at(x.uid.value)), right, left
+            capture, type_name(code->expression_types.at(x.left->uid.value)), pipeline_name(code->pipelines.at(x.uid.value)),
+            type_name(code->expression_types.at(x.uid.value)), right, left
         );
+    }
+
+    std::string
+    on_variantname_expression(const VariantNameExpression&) override
+    {
+        assert(false && "should be a part of a comparison, or in a failed statement");
+        return "";
     }
 
     std::string
     on_placeholder_expression(const PlaceholderExpression& x) override
     {
-        return pipeline_name(module.pipelines.at(x.uid.value));
+        return pipeline_name(code->pipelines.at(x.uid.value));
     }
 
     std::string
@@ -812,7 +831,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_variable_expression(const VariableExpression& x) override
     {
-        const auto& info = module.variables.at(x.uid.value);
+        const auto& info = code->variables.at(x.uid.value);
         if(info.constant != nullptr) { return global_name(info.constant->module_name, x.name); }
         if(info.narrow_id) { return narrow_name(*info.narrow_id); }
         return cpp_name(x.name);
@@ -821,8 +840,20 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_getproperty_expression(const GetPropertyExpression& x) override
     {
-        const auto type = module.expression_types.at(x.object->uid.value);
-        return generate(*x.object) + generate_path(type.structure->find_path(x.name));
+        const auto [object, structure] = generate_object(x);
+        return object + generate_path(structure->find_path(x.name));
+    }
+
+    /// The code for what is before the . and its type
+    std::pair<std::string, const StructInfo*>
+    generate_object(const GetPropertyExpression& x)
+    {
+        const auto object = generate(*x.object);
+        if(const auto access = code->variant_accesses.find(x.uid.value); access != code->variant_accesses.end())
+        {
+            return {fmt::format("std::get<{}>({})", access->second.variant_index, object), access->second.structure};
+        }
+        return {object, code->expression_types.at(x.object->uid.value).structure};
     }
 
     static std::string
@@ -839,8 +870,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
-        const auto* spread = x.spread ? module.expression_types.at(x.spread->uid.value).structure : nullptr;
-        return generate_struct(x, module.struct_literals.at(x.uid.value), spread);
+        const auto* spread = x.spread ? code->expression_types.at(x.spread->uid.value).structure : nullptr;
+        return generate_struct(x, code->struct_literals.at(x.uid.value), spread);
     }
 
     /// The structure is either what the literal creates or something it extends
@@ -910,14 +941,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_call_expression(const CallExpression& x) override
     {
-        const auto* function = module.calls.at(x.uid.value);
+        const auto* function = code->calls.at(x.uid.value);
         std::vector<std::string> arguments;
         if(function->structure != nullptr)
         {
             // the function could be in a extended struct
             const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);
-            const auto type = module.expression_types.at(callee.object->uid.value);
-            arguments.emplace_back(generate(*callee.object) + generate_path(type.structure->find_function(callee.name).path));
+            const auto [object, structure] = generate_object(callee);
+            arguments.emplace_back(object + generate_path(structure->find_function(callee.name).path));
         }
         for(const auto& argument: x.arguments)
         {

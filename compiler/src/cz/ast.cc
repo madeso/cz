@@ -4,6 +4,7 @@
 #include <cassert>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 
 namespace cz { namespace {
@@ -101,8 +102,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_struct(const StructDeclaration& x)
     {
-        std::vector<std::string> children = {x.name};
+        std::vector<std::string> children = {x.name + type_parameters_to_string(x.type_parameters)};
         add_fields(&children, x.fields);
+        for(const auto& variable: x.hint_variables)
+        {
+            children.emplace_back(parenthesize("imply_var", {variable.name, condition_to_string(variable.condition)}));
+        }
         for(const auto& function: x.functions)
         {
             children.emplace_back(print_function(function));
@@ -113,20 +118,8 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_union(const UnionDeclaration& x)
     {
-        std::vector<std::string> children = {x.name};
-        for(const auto& variant: x.variants)
-        {
-            if(variant.fields.has_value())
-            {
-                std::vector<std::string> fields;
-                add_fields(&fields, *variant.fields);
-                children.emplace_back(parenthesize(variant.name, fields));
-            }
-            else
-            {
-                children.emplace_back(variant.name);
-            }
-        }
+        std::vector<std::string> children = {x.name + type_parameters_to_string(x.type_parameters)};
+        add_variants(&children, x.variants);
         return print_declaration("union", x.attributes, x.is_exported, children);
     }
 
@@ -136,12 +129,73 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         return print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name, type_to_string(x.type)});
     }
 
+    void
+    add_variants(std::vector<std::string>* children, const std::vector<VariantDeclaration>& variants)
+    {
+        for(const auto& variant: variants)
+        {
+            if(variant.fields.has_value())
+            {
+                std::vector<std::string> fields;
+                add_fields(&fields, *variant.fields);
+                children->emplace_back(parenthesize(variant.name, fields));
+            }
+            else
+            {
+                children->emplace_back(variant.name);
+            }
+        }
+    }
+
+    static std::string
+    type_parameters_to_string(const std::vector<TypeParameter>& parameters)
+    {
+        std::vector<std::string> names;
+        for(const auto& parameter: parameters)
+        {
+            names.emplace_back(parameter.name);
+        }
+        return names.empty() ? "" : fmt::format("<{}>", fmt::join(names, ", "));
+    }
+
+    static std::string
+    condition_to_string(const HintCondition& condition)
+    {
+        std::vector<std::string> ret;
+        for(const auto& comparison: condition.comparisons)
+        {
+            std::vector<std::string> path;
+            for(const auto& name: comparison.path)
+            {
+                path.emplace_back(name.name);
+            }
+            const auto* variant = std::get_if<std::string>(&comparison.value);
+            const auto value = variant != nullptr ? "." + *variant : std::get<bool>(comparison.value) ? "true" : "false";
+            ret.emplace_back(fmt::format("{}{}{}", fmt::join(path, "."), comparison.is_equal ? "==" : "!=", value));
+        }
+        return fmt::format("{}", fmt::join(ret, "&&"));
+    }
+
     std::string
     type_to_string(const TypeName& type)
     {
+        std::vector<std::string> arguments;
+        for(const auto& argument: type.arguments)
+        {
+            arguments.emplace_back(type_to_string(argument));
+        }
+        const auto generic = arguments.empty() ? "" : fmt::format("<{}>", fmt::join(arguments, ", "));
+
         switch(type.kind)
         {
-        case TypeNameKind::named: return type.scope.empty() ? type.name : type.scope + "." + type.name;
+        case TypeNameKind::named: return type.scope.empty() ? type.name + generic : type.scope + generic + "." + type.name;
+        case TypeNameKind::variant: return "." + type.name;
+        case TypeNameKind::anonymous_union:
+            {
+                std::vector<std::string> variants;
+                add_variants(&variants, type.onion->variants);
+                return parenthesize("union", variants);
+            }
         case TypeNameKind::automatic: return "#auto";
         case TypeNameKind::anonymous:
             {
@@ -182,6 +236,16 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         if(x.return_type)
         {
             children.emplace_back(parenthesize("returns", {type_to_string(*x.return_type)}));
+        }
+        for(const auto& hint: x.hints)
+        {
+            const auto condition = condition_to_string(hint.condition);
+            switch(hint.kind)
+            {
+            case HintKind::require: children.emplace_back(parenthesize("imply_require", {condition})); break;
+            case HintKind::result: children.emplace_back(parenthesize("imply_result", {hint.result ? "true" : "false", condition})); break;
+            case HintKind::after: children.emplace_back(parenthesize("imply_after", {condition})); break;
+            }
         }
         for(const auto& structure: x.structs)
         {
@@ -353,6 +417,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_pipeline_expression(const PipelineExpression& x) override
     {
         return parenthesize("|>", {x.left->accept(this), x.right->accept(this)});
+    }
+
+    std::string
+    on_variantname_expression(const VariantNameExpression& x) override
+    {
+        return "." + x.name;
     }
 
     std::string

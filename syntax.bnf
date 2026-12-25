@@ -4,18 +4,26 @@ declaration    -> import | attributes* "export"? ( struct | union | typedef | co
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* IDENTIFIER ;
 
-struct         -> "struct" IDENTIFIER ( "#extend" type )? "{" ( field ";" | structFunction )* "}" ;
+struct         -> "struct" IDENTIFIER typeParameters? ( "#extend" type )? "{" ( field ";" | structFunction | hintVariables )* "}" ;
+typeParameters -> "<" IDENTIFIER ( "," IDENTIFIER )* ">" ;
 structFunction -> attributes* ( "func" | "proc" ) "mut"? IDENTIFIER functionRest ;
-union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? )? "}" ;
+union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
+variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ;
-type           -> IDENTIFIER ( "." IDENTIFIER )? ;
+type           -> IDENTIFIER typeArguments? ( "." IDENTIFIER )? ;
+typeArguments  -> "<" type ( "," type )* ">" ;
 
 typedef        -> ( "type" | "alias" ) IDENTIFIER "=" ( type | anonymous ) ";" ;
 
 function       -> ( "func" | "proc" ) IDENTIFIER functionRest ;
-functionRest   -> "(" parameters? ")" ( ":" newType )? ( block | ";" ) ;
-anonymous      -> "struct" "{" ( field ";" )* "}" ;
+functionRest   -> "(" parameters? ")" ( ":" newType )? functionHint* ( block | ";" ) ;
+anonymous      -> "struct" "{" ( field ";" )* "}" | "enum" "union" variants ;
+hintVariables  -> "#imply_var" "{" ( IDENTIFIER ":" "bool" "=>" hintCondition ";" )* "}" ;
+functionHint   -> ( "#imply_after" | "#imply_require" ) "(" hintCondition ")"
+                | "#imply_result" "(" "return" ( ( "==" | "!=" ) ( "true" | "false" ) )? "=>" hintCondition ")" ;
+hintCondition  -> hintComparison ( "&&" hintComparison )* ;
+hintComparison -> "!"? "."? IDENTIFIER ( "." IDENTIFIER )* ( ( "==" | "!=" ) ( "." IDENTIFIER | "true" | "false" ) )? ;
 newType        -> type | anonymous | "#auto" ;
 parameters     -> parameter ( "," parameter )* ;
 parameter      -> attributes* "mut"? IDENTIFIER ":" ( type | anonymous ) ;
@@ -54,9 +62,10 @@ unary          -> ( "!" | "-" ) unary | call ;
 call           -> primary ( "(" arguments? ")" | "." IDENTIFIER )* ;
 arguments      -> argument ( "," argument )* ;
 argument       -> "mut"? expression ;
-primary        -> literal | structLiteral | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
+primary        -> literal | structLiteral | variantName | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
 unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
-structLiteral  -> type? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;
+variantName    -> "." IDENTIFIER ; # only next to == or !=
+structLiteral  -> ( type | "." IDENTIFIER )? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;
 spread         -> "..." expression ;
 fieldValue     -> IDENTIFIER ":" expression ;
 literal        -> "true" | "false" | NUMBER | STRING ;

@@ -1,0 +1,8 @@
+10 / 2: 5
+1 / 0: nothing
+3
+swapped 3
+empty
+7
+seven
+changed

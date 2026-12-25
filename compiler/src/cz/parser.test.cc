@@ -311,3 +311,42 @@ TEST_CASE("parser let fields", "[parser]")
         "(module (struct A let x:int y:int z:(struct let a:int)) (union U (B let b:int c:int)))"));
     CHECK(StringEq(parse("struct A { let var x: int; }").errors, {"main.cz:1:16 Expected field name but found 'var'"}));
 }
+
+
+TEST_CASE("parser generic types", "[parser]")
+{
+    CHECK(StringEq(parse("struct A<T, U> #extend B<T> { x: C<T, D<U>>; y: C<T>.V; } enum union E<T> { F { t: T } }").ast,
+        "(module (struct A<T, U> (extend B<T>) x:C<T, D<U>> y:C<T>.V) (union E<T> (F t:T)))"));
+    CHECK(StringEq(parse_body("let a: A<int>= A<int>{x: 1}; A<B, C>.D{};"), "(let a:A<int> (new A<int> (x 1))) (expr (new A<B, C>.D))"));
+
+    // still operators
+    CHECK(StringEq(parse_body("if(a < b) { c; } a < b > c; x #as int < 3;"),
+        "(if (< (get a) (get b)) ({} (expr (get c)))) (expr (> (< (get a) (get b)) (get c))) (expr (< (as (get x) int) 3))"));
+
+    CHECK(StringEq(parse("struct A<> {}").errors, {"main.cz:1:10 Expected the name of a type parameter but found '>'"}));
+    CHECK(StringEq(parse("func f() { struct A<T> {} }").errors, {"main.cz:1:21 Generic types can't be declared in functions"}));
+}
+
+
+TEST_CASE("parser variants without a union name", "[parser]")
+{
+    CHECK(StringEq(parse("struct A { x: enum union { B {}, C { y: int } }; }").ast, "(module (struct A x:(union (B) (C y:int))))"));
+    CHECK(StringEq(parse_body("a = .B{x: 1}; a == .B; .B != a; .b(a);"),
+        "(= (get a) (new .B (x 1))) (expr (== (get a) .B)) (expr (!= .B (get a))) (expr (.b (get a)))"));
+}
+
+
+TEST_CASE("parser state hints", "[parser]")
+{
+    CHECK(StringEq(parse
+    (
+        "struct A { #imply_var {has: bool => .x == .B; no: bool => !y && this.z.w != .C;}"
+        "func f(): bool #imply_result(return == true => has == true) #imply_result(return != true => !has) #imply_result(return => a.b) {}"
+        "func g() #imply_require(has == true) #imply_after(no); }"
+    ).ast,
+        "(module (struct A (imply_var has x==.B) (imply_var no y!=true&&this.z.w!=.C) "
+        "(func f (params) (returns bool) (imply_result true has==true) (imply_result false has!=true) (imply_result true a.b==true) ({})) "
+        "(func g (params) (imply_require has==true) (imply_after no==true))))"));
+    CHECK(StringEq(parse("func f() #imply_require(a == 1) {}").errors, {"main.cz:1:30 Expected .Variant, true or false but found '1'"}));
+    CHECK(StringEq(parse("struct A { #imply_var {a: int => b;} }").errors, {"main.cz:1:27 Only bool can be used in #imply_var"}));
+}

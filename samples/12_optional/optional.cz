@@ -1,0 +1,40 @@
+// The compiler knows nothing about this type, everything is described with state hints.
+export struct Optional<T>
+{
+    data: enum union { None {}, Value { value: T } };
+
+    // only for the other hints, when it is true data has to be a Value
+    #imply_var {has: bool => .data == .Value;}
+
+    func has_value(): bool
+    #imply_result(return == true => has == true)
+    {
+        return this.data == .Value;
+    }
+
+    // can only be called if has is true, and then data.value can be used too
+    func get(): T
+    #imply_require(has == true)
+    {
+        return this.data.value;
+    }
+
+    func get_or(other: T): T
+    {
+        if(this.has_value()) { return this.get(); }
+        return other;
+    }
+
+    // get can be called directly after set
+    proc mut set(value: T)
+    #imply_after(has == true)
+    {
+        this.data = .Value{value: value};
+    }
+
+    proc mut clear()
+    #imply_after(has == false)
+    {
+        this.data = .None{};
+    }
+}

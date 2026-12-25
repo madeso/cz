@@ -31,30 +31,6 @@ struct CallSite
     std::optional<u64> statement; // where the call is
 };
 
-struct FunctionInfo
-{
-    std::string module_name;
-    const FunctionDeclaration* declaration;
-    const StructInfo* structure = nullptr; // set if it is declared in a struct, then the first parameter is `this`
-    std::vector<ParameterInfo> parameters;
-    Type return_type;
-
-    // from the cpp attribute
-    std::vector<std::string> cpp_includes;
-    std::optional<std::string> cpp_code;
-
-    std::vector<CallSite> calls;
-
-    // Only if there are errors. The messages are for when the program is running.
-    std::optional<std::string> error; // the function can't be called
-    std::optional<std::string> missing_return; // the end of the function can be reached
-    bool is_duplicate = false; // the name is used by something else
-};
-
-/// The name to use in messages, it has the name of the struct if there is one.
-std::string
-function_to_string(const FunctionInfo& function);
-
 struct ConstInfo
 {
     std::string module_name;
@@ -89,9 +65,79 @@ struct Conversion
     std::size_t variant_index;
 };
 
+/// A field in a union, that can be used since it is known what variant the union has
+struct VariantAccess
+{
+    const StructInfo* structure;
+    std::size_t variant_index;
+};
+
+/// Something in a argument, that is a union with a variant or a bool with a value.
+struct ResolvedComparison
+{
+    std::size_t parameter; // index
+    std::vector<std::string> path; // from the parameter
+    std::size_t value; // index of the variant, or 0 for false and 1 for true
+    std::size_t value_count; // how many values there are
+    bool is_equal;
+};
+
+struct ResolvedHint
+{
+    std::vector<ResolvedComparison> comparisons;
+    const FunctionHint* declaration;
+};
+
+/// What the checker learned about a function, or all consts in a module. The maps are from the id of a expression/statement.
+struct CheckedCode
+{
+    std::unordered_map<u64, Type> expression_types;
+    std::unordered_map<u64, VariableInfo> variables;
+    std::unordered_map<u64, const FunctionInfo*> calls;
+    std::unordered_map<u64, const StructInfo*> struct_literals;
+    std::unordered_map<u64, Conversion> conversions;
+    std::unordered_map<u64, VariantAccess> variant_accesses; // from a.b, where a is the union
+    std::unordered_map<u64, std::size_t> variant_tests; // from a == .Variant to the index of the variant
+
+    // from both the pipeline and its placeholders, to a id that is unique in the module
+    std::unordered_map<u64, std::size_t> pipelines;
+
+    std::unordered_map<u64, Type> variable_types;
+    std::unordered_map<u64, SwitchInfo> switches;
+
+    std::unordered_map<u64, std::string> failed_statements; // that have a error, but not in a statement inside of it
+};
+
+struct FunctionInfo
+{
+    std::string module_name;
+    const FunctionDeclaration* declaration;
+    const StructInfo* structure = nullptr; // set if it is declared in a struct, then the first parameter is `this`
+    std::vector<ParameterInfo> parameters;
+    Type return_type;
+
+    // from the cpp attribute
+    std::vector<std::string> cpp_includes;
+    std::optional<std::string> cpp_code;
+
+    std::vector<ResolvedHint> hints;
+
+    std::vector<CallSite> calls;
+    CheckedCode code; // a function in a generic type has one for each type it is used with
+
+    // Only if there are errors. The messages are for when the program is running.
+    std::optional<std::string> error; // the function can't be called
+    std::optional<std::string> missing_return; // the end of the function can be reached
+    bool is_duplicate = false; // the name is used by something else
+};
+
+/// The name to use in messages, it has the name of the struct if there is one.
+std::string
+function_to_string(const FunctionInfo& function);
+
 using TypeInfo = std::variant<const StructInfo*, const UnionInfo*>;
 
-/// What the checker learned about a module. The maps are from the id of a expression/statement.
+/// What the checker learned about a module.
 struct CheckedModule
 {
     std::shared_ptr<const Module> module;
@@ -104,19 +150,8 @@ struct CheckedModule
 
     std::vector<TypeInfo> sorted_types; // a type is always after the types it contains
 
-    std::unordered_map<u64, Type> expression_types;
-    std::unordered_map<u64, VariableInfo> variables;
-    std::unordered_map<u64, const FunctionInfo*> calls;
-    std::unordered_map<u64, const StructInfo*> struct_literals;
-    std::unordered_map<u64, Conversion> conversions;
-
-    // from both the pipeline and its placeholders, to a id that is unique in the module
-    std::unordered_map<u64, std::size_t> pipelines;
-
-    std::unordered_map<u64, Type> variable_types;
-    std::unordered_map<u64, SwitchInfo> switches;
-
-    std::unordered_map<u64, std::string> failed_statements; // that have a error, but not in a statement inside of it
+    CheckedCode consts_code;
+    std::vector<std::string> generic_modules; // modules with the generic types that some types in this module are made from
 };
 
 struct CheckedProgram

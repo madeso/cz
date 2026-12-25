@@ -14,6 +14,7 @@ struct StructInfo;
 struct UnionInfo;
 struct TypedefInfo;
 struct FunctionInfo;
+struct HintVariable;
 
 enum class TypeKind
 {
@@ -46,6 +47,9 @@ struct Type
     /// Passed by value when used as a argument, other types are passed by reference.
     bool is_passed_by_value() const;
 
+    /// Is this a type that other functions can't write the name of?
+    bool is_local() const;
+
     /// The name to use in error messages
     std::string to_string() const;
 };
@@ -66,14 +70,16 @@ using FieldPath = std::vector<const FieldInfo*>;
 struct MemberFunction
 {
     std::string name;
-    const FunctionInfo* function;
+    const FunctionInfo* function; // null if the struct is made from a generic type, and nothing has used the function yet
+    Offset offset;
 };
 
 /// The path is to the extended struct that has the function, it is empty if it isn't in a extended struct.
 struct FoundFunction
 {
     FieldPath path;
-    const FunctionInfo* function = nullptr; // null if there is no such function
+    const StructInfo* structure = nullptr; // where it is declared
+    const MemberFunction* member = nullptr; // null if there is no such function
 };
 
 struct StructInfo
@@ -85,6 +91,8 @@ struct StructInfo
     std::string generated_name; // set if the name can't be used in the generated code, since it is anonymous or local to a function
     std::vector<FieldInfo> fields;
     std::vector<MemberFunction> functions = {};
+    std::vector<Type> arguments = {}; // only if this is made from a generic struct
+    const std::vector<HintVariable>* hint_variables = nullptr;
 
     bool is_anonymous() const;
 
@@ -113,8 +121,9 @@ struct UnionInfo
     std::string module_name;
     std::string name;
     Offset offset;
-    std::string generated_name; // set if this is local to a function
+    std::string generated_name; // set if the name can't be used in the generated code
     std::vector<const StructInfo*> variants;
+    std::vector<Type> arguments = {}; // only if this is made from a generic union
 
     bool is_local() const;
 

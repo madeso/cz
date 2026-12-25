@@ -68,7 +68,11 @@ keyword_or_identifier(std::string_view str)
         {"#as", TokenType::HASH_AS},
         {"#auto", TokenType::HASH_AUTO},
         {"#base", TokenType::HASH_BASE},
-        {"#extend", TokenType::HASH_EXTEND}
+        {"#extend", TokenType::HASH_EXTEND},
+        {"#imply_after", TokenType::HASH_IMPLY_AFTER},
+        {"#imply_require", TokenType::HASH_IMPLY_REQUIRE},
+        {"#imply_result", TokenType::HASH_IMPLY_RESULT},
+        {"#imply_var", TokenType::HASH_IMPLY_VAR}
     };
 
     const auto found = keywords.find(str);
@@ -155,7 +159,7 @@ struct Scanner
 
         // 1 or 2 character tokens
         case '!': add_token(match('=') ? TokenType::BANG_EQUAL : TokenType::BANG);       break;
-        case '=': add_token(match('=') ? TokenType::EQUAL_EQUAL : TokenType::EQUAL);     break;
+        case '=': add_token(match('=') ? TokenType::EQUAL_EQUAL : match('>') ? TokenType::ARROW : TokenType::EQUAL); break;
         case '<': add_token(match('=') ? TokenType::LESS_EQUAL : TokenType::LESS);       break;
         case '>': add_token(match('=') ? TokenType::GREATER_EQUAL : TokenType::GREATER); break;
         case '+': add_token(match('=') ? TokenType::PLUSEQ : TokenType::PLUS);           break;

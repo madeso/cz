@@ -16,6 +16,61 @@ bool Type::is_number() const { return is_int() || is_float(); }
 bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::boolean; }
 
 
+bool
+Type::is_local() const
+{
+    if(strong != nullptr)
+    {
+        return strong->is_local;
+    }
+    return (kind == TypeKind::structure && structure->is_local())
+        || (kind == TypeKind::onion && onion->is_local());
+}
+
+
+/// `<a, b>`, or nothing if it isn't made from a generic type
+static std::string
+arguments_to_string(const std::vector<Type>& arguments)
+{
+    std::string ret;
+    for(const auto& argument: arguments)
+    {
+        ret += (ret.empty() ? "<" : ", ") + argument.to_string();
+    }
+    return ret.empty() ? "" : ret + ">";
+}
+
+
+static std::string
+union_to_string(const UnionInfo& onion)
+{
+    if(onion.name.empty() == false)
+    {
+        return onion.name + arguments_to_string(onion.arguments);
+    }
+    std::string ret;
+    for(const auto* variant: onion.variants)
+    {
+        ret += (ret.empty() ? "" : ", ") + variant->name;
+    }
+    return "enum union { " + ret + " }";
+}
+
+
+static bool
+is_any_local(const std::vector<Type>& arguments)
+{
+    for(const auto& argument: arguments)
+    {
+        if(argument.is_local())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+
 std::string
 Type::to_string() const
 {
@@ -44,17 +99,33 @@ Type::to_string() const
             return ret + "}";
         }
         return structure->parent != nullptr
-            ? structure->parent->name + "." + structure->name
-            : structure->name;
-    case TypeKind::onion:     return onion->name;
+            ? (structure->parent->name.empty() ? "" : union_to_string(*structure->parent)) + "." + structure->name
+            : structure->name + arguments_to_string(structure->arguments);
+    case TypeKind::onion:     return union_to_string(*onion);
     default:                  assert(false); return "???";
     }
 }
 
 
 bool StructInfo::is_anonymous() const { return name.empty(); }
-bool StructInfo::is_local() const { return generated_name.empty() == false || (parent != nullptr && parent->is_local()); }
-bool UnionInfo::is_local() const { return generated_name.empty() == false; }
+
+
+bool
+StructInfo::is_local() const
+{
+    if(arguments.empty() == false)
+    {
+        return is_any_local(arguments);
+    }
+    return generated_name.empty() == false || (parent != nullptr && parent->is_local());
+}
+
+
+bool
+UnionInfo::is_local() const
+{
+    return arguments.empty() ? generated_name.empty() == false : is_any_local(arguments);
+}
 
 
 const FieldInfo*
@@ -100,7 +171,7 @@ StructInfo::find_function(const std::string& function_name) const
     {
         if(member.name == function_name)
         {
-            return {{}, member.function};
+            return {{}, this, &member};
         }
     }
 
@@ -110,7 +181,7 @@ StructInfo::find_function(const std::string& function_name) const
         return {};
     }
     auto found = embedded->type.structure->find_function(function_name);
-    if(found.function != nullptr)
+    if(found.member != nullptr)
     {
         found.path.insert(found.path.begin(), embedded);
     }

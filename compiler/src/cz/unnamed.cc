@@ -117,19 +117,6 @@ match_call(const UnnamedCall& call, const FunctionInfo& function)
 }
 
 
-/// Is this a type that other functions can't write the type of?
-bool
-is_local(const Type& type)
-{
-    if(type.strong != nullptr)
-    {
-        return type.strong->is_local;
-    }
-    return (type.kind == TypeKind::structure && type.structure->is_local())
-        || (type.kind == TypeKind::onion && type.onion->is_local());
-}
-
-
 std::string
 parameter_to_string(const std::string& name, const Type& type, bool is_mutable)
 {
@@ -488,7 +475,7 @@ suggest_declaration(const Usages& usages)
         const auto& argument = arguments[index];
         const auto is_taken = std::find(names.begin(), names.end(), argument.name) != names.end();
         names.emplace_back(argument.name.empty() || is_taken ? fmt::format("arg{}", index + 1) : argument.name);
-        parameters.emplace_back(parameter_to_string(names.back(), is_local(argument.type) ? Type{} : argument.type, argument.is_mutable));
+        parameters.emplace_back(parameter_to_string(names.back(), argument.type.is_local() ? Type{} : argument.type, argument.is_mutable));
         has_mutable = has_mutable || argument.is_mutable;
     }
 
@@ -498,7 +485,7 @@ suggest_declaration(const Usages& usages)
     {
         return_type = type_from_kind(TypeKind::nothing);
     }
-    const auto is_auto = return_type && is_local(*return_type);
+    const auto is_auto = return_type && return_type->is_local();
     return declaration_to_string(is_func, first.name.empty() ? "new_function" : first.name, parameters, return_type, is_auto);
 }
 

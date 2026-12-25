@@ -1,0 +1,53 @@
+from io import print;
+from convert import string_from_int;
+from optional import Optional;
+
+struct Pair<A, B>
+{
+    first: A;
+    second: B;
+
+    // functions only need to work for the types they are used with
+    func sum(): A { return this.first + this.second; }
+    func swap(): Pair<B, A> { return Pair<B, A>{first: this.second, second: this.first}; }
+}
+
+func divide(a: int, b: int): Optional<int>
+{
+    if(b == 0) { return Optional<int>{data: .None{}}; }
+    return Optional<int>{data: .Value{value: a / b}};
+}
+
+proc show(name: string, value: Optional<int>)
+{
+    // it is a error to call get before has_value
+    if(value.has_value() == false)
+    {
+        print(name + ": nothing\n");
+        return;
+    }
+    print(name + ": " + string_from_int(value.get()) + "\n");
+}
+
+proc main()
+{
+    show("10 / 2", divide(10, 2));
+    show("1 / 0", divide(1, 0));
+
+    print(string_from_int(Pair<int, int>{first: 1, second: 2}.sum()) + "\n");
+    let swapped = Pair<string, int>{first: "swapped", second: 3}.swap();
+    print(swapped.second + " " + string_from_int(swapped.first) + "\n");
+
+    // a type in this module, in a type from another module
+    var last = Optional<Pair<int, string>>{data: .None{}};
+    print(last.get_or(Pair<int, string>{first: 0, second: "empty"}).second + "\n");
+    last.set(Pair<int, string>{first: 7, second: "seven"});
+    print(string_from_int(last.get().first) + "\n");
+    if(last.has_value() && last.get().first == 7)
+    {
+        print(last.get().second + "\n");
+        // still a value, but last.clear() would make the next line a error
+        last.data.value.second = "changed";
+        print(last.get().second + "\n");
+    }
+}

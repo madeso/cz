@@ -465,3 +465,28 @@ TEST_CASE("generate functions in structs", "[generator]")
     CHECK(source.find("cz_this.x = x;") != std::string::npos);
     CHECK(source.find("cz_main::cz_method_A_set(b.A, cz_main::cz_method_A_get(b.A));") != std::string::npos);
 }
+
+
+TEST_CASE("generate generic types and state hints", "[generator]")
+{
+    const auto files = generate
+    ({
+        {"main.cz", "from a import Box; struct Foo { x: int; } func main() { let a = Box<int>{u: .Full{value: 1}}; let b = Box<Foo>{u: .Empty{}}; if(b.u == .Full) { _ = b.get().x + a.get(); } }"},
+        {"a.cz", "export struct Box<T> { u: enum union { Empty {}, Full { value: T } }; func get(): T #imply_require(u == .Full) { return this.u.value; } }"}
+    });
+
+    // the type is in the first module that knows all of the arguments
+    const auto a = find_file(files, "a.hpp");
+    CAPTURE(a);
+    CHECK(a.find("std::int64_t value;") != std::string::npos);
+    CHECK(a.find("cz_main") == std::string::npos);
+    const auto header = find_file(files, "main.hpp");
+    CAPTURE(header);
+    CHECK(header.find("#include \"a.hpp\"") != std::string::npos);
+    CHECK(header.find("cz_main::Foo value;") != std::string::npos);
+
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("if((b.u.index() == 1))") != std::string::npos);
+    CHECK(source.find("return std::get<1>(cz_this.u).value;") != std::string::npos);
+}

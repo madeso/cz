@@ -38,6 +38,8 @@ struct StructDeclaration
     Offset offset;
     std::vector<FieldDeclaration> fields;
     std::vector<FunctionDeclaration> functions = {};
+    std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
+    std::vector<HintVariable> hint_variables = {};
 };
 
 /// `type Name = type;` or `alias Name = type;`
@@ -65,6 +67,7 @@ struct UnionDeclaration
     std::string name;
     Offset offset;
     std::vector<VariantDeclaration> variants;
+    std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
 };
 
 struct ConstDeclaration
@@ -106,6 +109,7 @@ struct FunctionDeclaration
     bool is_this_mutable = false; // only for functions in a struct, `proc mut name()`
 
     std::optional<std::string> syntax_error; // the function can't be used, but it is known that it exists
+    std::vector<FunctionHint> hints = {};
 };
 
 /// The content of a single file.

@@ -17,7 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR,
-        HASH_AS, HASH_AUTO, HASH_BASE, HASH_EXTEND,
+        HASH_AS, HASH_AUTO, HASH_BASE, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -31,7 +31,7 @@ namespace cz
         SLASH, SLASHEQ,
         PERCENT, PERCENTEQ,
 
-        AND, OR, PIPE,
+        AND, OR, PIPE, ARROW,
 
         // Literals.
         IDENTIFIER, STRING, NUMBER_INT, NUMBER_FLOAT,
@@ -65,6 +65,10 @@ namespace cz
         case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::HASH_BASE:      return "#base";
         case TokenType::HASH_EXTEND:    return "#extend";
+        case TokenType::HASH_IMPLY_AFTER: return "#imply_after";
+        case TokenType::HASH_IMPLY_REQUIRE: return "#imply_require";
+        case TokenType::HASH_IMPLY_RESULT: return "#imply_result";
+        case TokenType::HASH_IMPLY_VAR: return "#imply_var";
         case TokenType::BANG:           return "!";
         case TokenType::BANG_EQUAL:     return "!=";
         case TokenType::EQUAL:          return "=";
@@ -86,6 +90,7 @@ namespace cz
         case TokenType::AND:            return "&&";
         case TokenType::OR:             return "||";
         case TokenType::PIPE:           return "|>";
+        case TokenType::ARROW:          return "=>";
         case TokenType::IDENTIFIER:     return "identifier";
         case TokenType::STRING:         return "string";
         case TokenType::NUMBER_INT:     return "int number";

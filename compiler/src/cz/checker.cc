@@ -5,6 +5,8 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -19,7 +21,30 @@
 namespace cz { namespace {
 
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, const FunctionInfo*>;
+struct ModuleChecker;
+
+/// A generic type isn't a type until it has arguments. Then a new type is made, that is checked in the module with the generic type.
+struct GenericInfo
+{
+    std::string name;
+    Offset offset;
+    ModuleChecker* checker; // for the module it is declared in
+
+    // one of them is null
+    const StructDeclaration* structure;
+    const UnionDeclaration* onion;
+
+    std::vector<std::pair<std::vector<Type>, Type>> types; // that are made so far, with their arguments
+
+    const std::vector<TypeParameter>&
+    parameters() const
+    {
+        return structure != nullptr ? structure->type_parameters : onion->type_parameters;
+    }
+};
+
+
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, const FunctionInfo*, GenericInfo*>;
 
 struct SymbolEntry
 {
@@ -61,6 +86,17 @@ struct Reporter
     /// Set to the first error in what is being checked, null if it doesn't stop anything from being generated.
     std::optional<std::string>* failure = nullptr;
 
+    struct Context
+    {
+        std::string type;
+        Offset offset; // where the type is used
+    };
+    std::vector<Context> contexts; // the types made from generic types that are being checked
+
+    // the same code in a generic type can be checked many times
+    std::set<std::tuple<const Source*, std::size_t, std::string>> reported;
+    bool is_repeated = false; // is the last error already reported?
+
     /// Something can't be generated, because of a error that already is reported.
     void
     mark_as_failed(const std::string& description)
@@ -74,17 +110,88 @@ struct Reporter
     void
     error(const Offset& where, const std::string& message)
     {
-        errors += 1;
         mark_as_failed(describe_error(where, message));
+        is_repeated = reported.insert({where.source.get(), where.start, message}).second == false;
+        if(is_repeated)
+        {
+            return;
+        }
+        errors += 1;
         error_handler->on_error(where, message);
+        if(contexts.empty() == false)
+        {
+            note(contexts.back().offset, fmt::format("in '{}' that is used here", contexts.back().type));
+        }
     }
 
     void
     note(const Offset& where, const std::string& message)
     {
-        error_handler->on_note(where, message);
+        if(is_repeated == false)
+        {
+            error_handler->on_note(where, message);
+        }
     }
 };
+
+
+using TypeArguments = std::map<std::string, Type>;
+
+/// Where the types and functions that are checked end up. For generic types it could be another module than the one with the code.
+struct ModuleOutput
+{
+    CheckedModule* checked;
+    std::size_t order; // a module can only use modules with a lower order
+
+    enum class SortStatus { sorting, sorted };
+    std::map<TypeInfo, SortStatus> sort_status;
+
+    std::size_t next_type_id = 0; // for types that need a generated name
+    bool can_sort_types = false; // is everything that a new type could contain already sorted?
+};
+
+/// How to check something that is made from a generic type
+struct GenericContext
+{
+    ModuleChecker* checker;
+    ModuleOutput* output;
+    TypeArguments arguments;
+    Reporter::Context description;
+    const GenericInfo* generic;
+};
+
+/// Shared by all modules
+struct GenericState
+{
+    std::map<std::string, ModuleOutput*> outputs;
+    std::size_t depth = 0; // how many types are being made
+    std::vector<std::pair<ModuleOutput*, TypeInfo>> unsorted; // made since depth was 0
+    std::unordered_map<const StructInfo*, std::shared_ptr<GenericContext>> structs;
+    std::unordered_map<const FunctionInfo*, std::shared_ptr<GenericContext>> functions;
+
+    // things to do later
+    std::vector<FunctionInfo*> unchecked_functions;
+    std::vector<const StructInfo*> unchecked_structs;
+};
+
+/// Types can be made while making types, so there needs to be a limit
+constexpr std::size_t max_type_depth = 10;
+
+std::size_t
+find_type_depth(const Type& type)
+{
+    std::size_t ret = 0;
+    const auto add = [&ret](const std::vector<Type>& arguments)
+    {
+        for(const auto& argument: arguments)
+        {
+            ret = std::max(ret, find_type_depth(argument) + 1);
+        }
+    };
+    if(type.structure != nullptr) { add(type.structure->arguments); }
+    if(type.onion != nullptr) { add(type.onion->arguments); }
+    return ret;
+}
 
 
 std::string
@@ -194,11 +301,134 @@ find_literal_number(const Expression& expression)
 }
 
 
+// --------------------------------------------------------------------------------------------
+// state
+
+/// A variable and the fields in it, like {"a", "b", "c"} for a.b.c
+using StatePath = std::vector<std::string>;
+
+bool
+is_starting_with(const StatePath& path, const StatePath& start)
+{
+    return path.size() >= start.size() && std::equal(start.begin(), start.end(), path.begin());
+}
+
+
+/// What is known about the variables at some point in a function.
+struct State
+{
+    /// The variants a union could have, or the values a bool could have. Everything is possible if it isn't here.
+    std::map<StatePath, std::set<std::size_t>> possible;
+
+    bool is_unreachable = false;
+
+    void
+    learn(const StatePath& path, std::size_t value, std::size_t value_count, bool is_equal)
+    {
+        auto found = possible.find(path);
+        if(found == possible.end())
+        {
+            std::set<std::size_t> all;
+            for(std::size_t index = 0; index < value_count; index += 1)
+            {
+                all.insert(index);
+            }
+            found = possible.insert({path, std::move(all)}).first;
+        }
+
+        auto& values = found->second;
+        const auto could_be_value = values.contains(value);
+        if(is_equal)
+        {
+            // even if it is impossible, then the code can't be reached but is still checked
+            values = {value};
+            is_unreachable = is_unreachable || could_be_value == false;
+        }
+        else
+        {
+            values.erase(value);
+        }
+        if(values.empty())
+        {
+            is_unreachable = true;
+            possible.erase(found);
+        }
+    }
+
+    /// The value has changed. If it only is a part of something then we still know what the rest is.
+    void
+    forget(const StatePath& path)
+    {
+        std::erase_if(possible, [&path](const auto& x) { return is_starting_with(x.first, path); });
+    }
+
+    std::optional<std::size_t>
+    find_only_value(const StatePath& path) const
+    {
+        const auto found = possible.find(path);
+        return found != possible.end() && found->second.size() == 1 ? std::optional{*found->second.begin()} : std::nullopt;
+    }
+
+    bool
+    is_known(const StatePath& path, std::size_t value, bool is_equal) const
+    {
+        if(is_unreachable)
+        {
+            return true;
+        }
+        const auto found = possible.find(path);
+        return found != possible.end()
+            && (is_equal ? found->second == std::set<std::size_t>{value} : found->second.contains(value) == false);
+    }
+};
+
+
+/// What is known if either of them could be the state
+State
+join(const State& lhs, const State& rhs)
+{
+    if(lhs.is_unreachable) { return rhs; }
+    if(rhs.is_unreachable) { return lhs; }
+
+    State ret;
+    for(const auto& [path, values]: lhs.possible)
+    {
+        const auto other = rhs.possible.find(path);
+        if(other != rhs.possible.end())
+        {
+            auto both = values;
+            both.insert(other->second.begin(), other->second.end());
+            ret.possible.insert({path, std::move(both)});
+        }
+    }
+    return ret;
+}
+
+
+/// The state after a bool expression, depending on its value
+struct Outcome
+{
+    State when_true;
+    State when_false;
+};
+
+
+/// Expressions where C++ doesn't decide what is evaluated first, like the arguments in a call.
+struct UnorderedGroup
+{
+    std::vector<const Expression*> expressions;
+    State before;
+    State last; // after the last checked expression, if they were evaluated in the order they are written
+    std::optional<State> after; // what is known no matter the order
+};
+
+
 struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 {
     Reporter* reporter;
     const std::map<std::string, ModuleExports>& exports_from_module;
     CheckedModule* result;
+    CheckedCode* code; // for the current function, or the consts
     const Module& module;
 
     SymbolTable symbols; // everything that can be used in this module
@@ -214,6 +444,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     FunctionInfo* current_function = nullptr;
     std::optional<u64> current_statement;
     std::optional<Type> expected_type; // input to the expression visitors
+
+    State state; // what is known now
+    std::vector<State> ordered_states; // what would be known if the order was decided, only for better errors
+    std::unordered_map<u64, Outcome> outcomes; // from expression, only those that say something about the state
     std::size_t next_narrow_id = 0;
     std::size_t next_switch_id = 0;
 
@@ -232,8 +466,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     bool narrow_pipelines;
     const Expression* unused_value = nullptr; // a call that is used as a statement
 
-    std::size_t next_type_id = 0; // for types that need a generated name
-    bool can_sort_types = false; // is everything that a new type could contain already sorted?
+    GenericState* generic_state;
+    ModuleOutput own_output;
+    ModuleOutput* output = &own_output; // always for the same module as result
+    TypeArguments type_arguments; // for the generic type that is being checked
+    std::vector<std::unique_ptr<GenericInfo>> generics; // declared in this module
+    std::unordered_map<const FunctionDeclaration*, std::size_t> usage_from_generic_function;
+    bool is_done = false; // can't make more types
 
     struct LocalType
     {
@@ -256,16 +495,24 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     AutoReturn auto_return; // for the current function
 
 
-    explicit ModuleChecker(Reporter* r, const std::map<std::string, ModuleExports>& e, CheckedModule* m, bool is_main, bool narrow)
+    explicit ModuleChecker(Reporter* r, const std::map<std::string, ModuleExports>& e, CheckedModule* m, bool is_main, bool narrow, GenericState* g)
         : reporter(r)
         , exports_from_module(e)
         , result(m)
+        , code(&m->consts_code)
         , module(*m->module)
         , is_main_module(is_main)
         , unnamed{&module, {}, {}}
         , narrow_pipelines(narrow)
+        , generic_state(g)
+        , own_output{m, g->outputs.size(), {}}
     {
+        generic_state->outputs.insert({module.name, &own_output});
     }
+
+    // other checkers and the output point to it
+    ModuleChecker(const ModuleChecker&) = delete;
+    ModuleChecker& operator=(const ModuleChecker&) = delete;
 
     void
     run()
@@ -347,9 +594,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return lhs.offset.start < rhs.offset.start;
         });
+
+        // code in a generic type is checked once for each type it is used with
+        std::set<std::pair<std::size_t, std::string>> handled;
+        for(const auto& usage: usages)
+        {
+            if(usage.is_used)
+            {
+                handled.insert({usage.offset.start, usage.description});
+            }
+        }
+
         for(const auto& usage: sorted)
         {
-            if(usage.is_used == false)
+            if(usage.is_used == false && handled.insert({usage.offset.start, usage.description}).second)
             {
                 const auto message = fmt::format("{} is {}", usage.description, usage.is_assigned ? "assigned but never read" : "never used");
                 if(usage.is_variable)
@@ -438,12 +696,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     template<typename T>
-    const T*
+    std::conditional_t<std::is_same_v<T, GenericInfo>, T*, const T*>
     find_symbol(const std::string& name)
     {
         if(const auto local = local_types.find(name); local != local_types.end())
         {
-            const auto* type = std::get_if<const T*>(&local->second.entry.symbol);
+            using Pointer = std::conditional_t<std::is_same_v<T, GenericInfo>, T*, const T*>;
+            const auto* type = std::get_if<Pointer>(&local->second.entry.symbol);
             if(type == nullptr)
             {
                 return nullptr;
@@ -460,7 +719,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return nullptr;
         }
-        const auto* symbol = std::get_if<const T*>(&found->second.symbol);
+        using Pointer = std::conditional_t<std::is_same_v<T, GenericInfo>, T*, const T*>;
+        const auto* symbol = std::get_if<Pointer>(&found->second.symbol);
         if(symbol == nullptr)
         {
             return nullptr;
@@ -537,20 +797,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     StructInfo*
     add_struct(const std::string& name, const Offset& offset, const UnionInfo* parent, std::string generated_name = "")
     {
-        result->structs.emplace_back(std::make_unique<StructInfo>(StructInfo{module.name, name, offset, parent, std::move(generated_name), {}}));
+        result->structs.emplace_back(std::make_unique<StructInfo>(StructInfo{result->module->name, name, offset, parent, std::move(generated_name), {}}));
         return result->structs.back().get();
     }
 
     UnionInfo*
     add_union(const std::string& name, const Offset& offset, std::string generated_name = "")
     {
-        result->unions.emplace_back(std::make_unique<UnionInfo>(UnionInfo{module.name, name, offset, std::move(generated_name), {}}));
+        result->unions.emplace_back(std::make_unique<UnionInfo>(UnionInfo{result->module->name, name, offset, std::move(generated_name), {}}));
         return result->unions.back().get();
     }
 
     // the infos that belong to the declarations in the module
-    std::vector<StructInfo*> declared_structs;
-    std::vector<UnionInfo*> declared_unions;
+    std::vector<std::pair<StructInfo*, const StructDeclaration*>> declared_structs;
+    std::vector<std::pair<UnionInfo*, const UnionDeclaration*>> declared_unions;
 
     // These are resolved when they are used, since they can be declared in any order.
     struct UnresolvedTypedef
@@ -564,7 +824,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     TypedefInfo*
     add_typedef(const TypedefDeclaration& x, bool is_local)
     {
-        result->typedefs.emplace_back(std::make_unique<TypedefInfo>(TypedefInfo{module.name, x.name, x.offset, x.is_strong, is_local, {}}));
+        result->typedefs.emplace_back(std::make_unique<TypedefInfo>(TypedefInfo{result->module->name, x.name, x.offset, x.is_strong, is_local, {}}));
         auto* info = result->typedefs.back().get();
         unresolved_typedefs.insert({info, UnresolvedTypedef{info, &x, false}});
         return info;
@@ -594,7 +854,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         unresolved.is_resolving = true;
+        auto old_arguments = info->is_local ? type_arguments : std::exchange(type_arguments, {});
         unresolved.info->type = resolve_or_declare_type(unresolved.declaration->type, info->name);
+        type_arguments = std::move(old_arguments);
         unresolved_typedefs.erase(info);
         return type_from_typedef(info);
     }
@@ -614,8 +876,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& x: module.structs)
         {
+            if(x.type_parameters.empty() == false)
+            {
+                declare_generic("struct", x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, &x, nullptr, {}});
+                continue;
+            }
             auto* info = add_struct(x.name, x.offset, nullptr);
-            declared_structs.emplace_back(info);
+            info->hint_variables = &x.hint_variables;
+            declared_structs.emplace_back(info, &x);
             if(declare_type("struct", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes)) == false)
             {
                 info->generated_name = new_type_name("struct", x.name);
@@ -624,8 +892,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         for(const auto& x: module.unions)
         {
+            if(x.type_parameters.empty() == false)
+            {
+                declare_generic("union", x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, nullptr, &x, {}});
+                continue;
+            }
             auto* info = add_union(x.name, x.offset);
-            declared_unions.emplace_back(info);
+            declared_unions.emplace_back(info, &x);
             if(declare_type("union", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes)) == false)
             {
                 info->generated_name = new_type_name("union", x.name);
@@ -636,20 +909,362 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             declare_type(typedef_kind(x), x.name, x.offset, add_typedef(x, false), x.is_exported, check_attributes(x.attributes));
         }
+
+        // all other names need to be known
+        for(const auto& generic: generics)
+        {
+            check_type_parameters(generic->parameters());
+        }
+    }
+
+    void
+    declare_generic(std::string_view kind, const std::vector<Attribute>& attributes, bool is_exported, GenericInfo generic)
+    {
+        generics.emplace_back(std::make_unique<GenericInfo>(std::move(generic)));
+        auto* info = generics.back().get();
+        const auto is_unused = check_attributes(attributes);
+        declare_type(kind, info->name, info->offset, info, is_exported, is_unused);
+
+        if(info->structure == nullptr || is_exported || is_unused)
+        {
+            return;
+        }
+        for(const auto& x: info->structure->functions)
+        {
+            const auto is_function_unused = std::any_of(x.attributes.begin(), x.attributes.end(), [](const Attribute& attribute)
+            {
+                return attribute.name == "unused";
+            });
+            if(is_function_unused == false)
+            {
+                const auto function_kind = x.kind == FunctionKind::func ? "func" : "proc";
+                usage_from_generic_function.insert({&x, add_usage(fmt::format("The {} '{}.{}'", function_kind, info->name, x.name), x.offset)});
+            }
+        }
+    }
+
+    void
+    check_type_parameters(const std::vector<TypeParameter>& parameters)
+    {
+        std::map<std::string, Offset> names;
+        for(const auto& parameter: parameters)
+        {
+            check_name(parameter.name, parameter.offset);
+            if(find_builtin_type(parameter.name))
+            {
+                reporter->error(parameter.offset, fmt::format("'{}' is a built in type", parameter.name));
+            }
+
+            const auto [other, was_added] = names.insert({parameter.name, parameter.offset});
+            const auto* symbol = find_entry(symbols, parameter.name);
+            if(was_added == false || symbol != nullptr)
+            {
+                reporter->error(parameter.offset, fmt::format("'{}' is already declared", parameter.name));
+                reporter->note(was_added ? symbol->offset : other->second, "declared here");
+            }
+        }
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // generic types
+
+    /// The module with the type, or 0 if it can be used everywhere
+    std::size_t
+    find_order(const Type& type) const
+    {
+        std::size_t ret = 0;
+        const auto add = [&](const std::string& name) { ret = std::max(ret, generic_state->outputs.at(name)->order); };
+        if(type.strong != nullptr) { add(type.strong->module_name); }
+        if(type.structure != nullptr) { add(type.structure->module_name); }
+        if(type.onion != nullptr) { add(type.onion->module_name); }
+        return ret;
+    }
+
+    /// Get the type for a generic type with arguments, and make it if this is the first time it is used.
+    Type
+    find_or_make_type(GenericInfo* generic, const std::vector<TypeName>& argument_names, const Offset& offset)
+    {
+        std::vector<Type> arguments;
+        auto has_error = false;
+        for(const auto& name: argument_names)
+        {
+            arguments.emplace_back(resolve_type(name));
+            has_error = has_error || arguments.back().is_error();
+        }
+
+        const auto expected = generic->parameters().size();
+        if(arguments.size() != expected)
+        {
+            reporter->error(offset, fmt::format("'{}' needs {} type argument(s) but got {}", generic->name, expected, arguments.size()));
+            return {};
+        }
+        if(has_error)
+        {
+            reporter->mark_as_failed(describe_error(offset, "This depends on something that has a error"));
+            return {};
+        }
+
+        for(const auto& [known, type]: generic->types)
+        {
+            if(known == arguments)
+            {
+                return type;
+            }
+        }
+
+        for(const auto& argument: arguments)
+        {
+            if(find_type_depth(argument) >= max_type_depth)
+            {
+                reporter->error(offset, fmt::format("There are too many types inside of each other in the arguments for '{}'", generic->name));
+                return {};
+            }
+        }
+        if(generic->checker->is_done)
+        {
+            // only for suggestions, the program isn't allowed to change
+            reporter->error(offset, "This type isn't used by the program");
+            return {};
+        }
+        return generic->checker->make_type(generic, std::move(arguments), offset);
+    }
+
+    Type
+    make_type(GenericInfo* generic, std::vector<Type> arguments, const Offset& offset)
+    {
+        // other modules could make the same type, so it needs to be in the first module that knows all of the arguments
+        auto order = own_output.order;
+        for(const auto& argument: arguments)
+        {
+            order = std::max(order, find_order(argument));
+        }
+        const auto target = std::find_if(generic_state->outputs.begin(), generic_state->outputs.end(), [order](const auto& x)
+        {
+            return x.second->order == order;
+        });
+        assert(target != generic_state->outputs.end());
+
+        auto context = std::make_shared<GenericContext>(GenericContext{this, target->second, {}, {"", offset}, generic});
+        for(std::size_t index = 0; index < arguments.size(); index += 1)
+        {
+            context->arguments.insert({generic->parameters()[index].name, arguments[index]});
+        }
+
+        auto ret = Type{};
+        use_context(context.get(), [&]()
+        {
+            generic_state->depth += 1;
+            Structs structs;
+            if(generic->structure != nullptr)
+            {
+                const auto& declaration = *generic->structure;
+                auto* info = add_struct(declaration.name, declaration.offset, nullptr, new_type_name("generic", declaration.name));
+                info->arguments = arguments;
+                info->hint_variables = &declaration.hint_variables;
+                for(const auto& function: declaration.functions)
+                {
+                    info->functions.emplace_back(MemberFunction{function.name, nullptr, function.offset});
+                }
+                ret = type_from_struct(info);
+                structs.emplace_back(info, &declaration.fields);
+                generic_state->structs.insert({info, context});
+                generic_state->unchecked_structs.emplace_back(info);
+                generic_state->unsorted.emplace_back(output, info);
+            }
+            else
+            {
+                const auto& declaration = *generic->onion;
+                auto* info = add_union(declaration.name, declaration.offset, new_type_name("generic", declaration.name));
+                info->arguments = arguments;
+                ret = type_from_union(info);
+                generic_state->unsorted.emplace_back(output, info);
+            }
+
+            // it could be used in its own fields
+            generic->types.emplace_back(arguments, ret);
+            context->description.type = ret.to_string();
+            reporter->contexts.back().type = ret.to_string();
+
+            if(ret.onion != nullptr)
+            {
+                resolve_variants(result->unions.back().get(), *generic->onion, &structs);
+            }
+            for(const auto& [info, fields]: structs)
+            {
+                resolve_fields(info, *fields);
+            }
+            generic_state->depth -= 1;
+        });
+
+        auto& modules = target->second->checked->generic_modules;
+        if(target->second != &own_output && std::find(modules.begin(), modules.end(), module.name) == modules.end())
+        {
+            modules.emplace_back(module.name);
+        }
+        sort_made_types();
+        return ret;
+    }
+
+    /// Types can only be sorted when everything they contain is known
+    void
+    sort_made_types()
+    {
+        if(generic_state->depth > 0)
+        {
+            return;
+        }
+        const auto unsorted = std::exchange(generic_state->unsorted, {});
+        for(const auto& [target, type]: unsorted)
+        {
+            if(target->can_sort_types)
+            {
+                auto* const old_output = std::exchange(output, target);
+                auto* const old_result = std::exchange(result, target->checked);
+                sort_type(type);
+                result = old_result;
+                output = old_output;
+            }
+            // otherwise it is sorted together with the other types in that module
+        }
+    }
+
+    /// Run the function as if we were in the generic type, or in no generic type if the context is null
+    template<typename TFunction>
+    void
+    use_context(const GenericContext* context, TFunction&& function)
+    {
+        auto* const old_output = std::exchange(output, context != nullptr ? context->output : &own_output);
+        auto* const old_result = std::exchange(result, output->checked);
+        auto old_arguments = std::exchange(type_arguments, context != nullptr ? context->arguments : TypeArguments{});
+        auto old_local_types = std::exchange(local_types, {});
+        auto old_contexts = std::exchange(reporter->contexts, {});
+        if(context != nullptr)
+        {
+            reporter->contexts.emplace_back(context->description);
+        }
+        auto* const old_failure = std::exchange(reporter->failure, nullptr);
+
+        function();
+
+        reporter->failure = old_failure;
+        reporter->contexts = std::move(old_contexts);
+        local_types = std::move(old_local_types);
+        type_arguments = std::move(old_arguments);
+        result = old_result;
+        output = old_output;
+    }
+
+    /// Returns null if it isn't in a generic type
+    std::shared_ptr<GenericContext>
+    find_context(const FunctionInfo* function) const
+    {
+        const auto found = generic_state->functions.find(function);
+        return found != generic_state->functions.end() ? found->second : nullptr;
+    }
+
+    /// Functions in generic types are only declared if they are called, since they don't need to work for all types.
+    const FunctionInfo*
+    declare_generic_function(const StructInfo* structure, const std::string& name)
+    {
+        const auto context = generic_state->structs.at(structure);
+        if(context->checker->is_done)
+        {
+            // only for suggestions, see find_or_make_type
+            reporter->error(structure->offset, "This function isn't used by the program");
+            return nullptr;
+        }
+        if(context->checker != this)
+        {
+            return context->checker->declare_generic_function(structure, name);
+        }
+
+        const auto& functions = context->generic->structure->functions;
+        const auto declaration = std::find_if(functions.begin(), functions.end(), [&name](const auto& x) { return x.name == name; });
+        assert(declaration != functions.end());
+        if(const auto found = usage_from_generic_function.find(&*declaration); found != usage_from_generic_function.end())
+        {
+            usages[found->second].is_used = true;
+        }
+
+        FunctionInfo* info = nullptr;
+        use_context(context.get(), [&]()
+        {
+            info = add_function(*declaration, structure);
+            reporter->failure = &info->error;
+            check_attributes(declaration->attributes, true);
+        });
+        for(auto& member: const_cast<StructInfo*>(structure)->functions)
+        {
+            if(member.name == name && member.function == nullptr)
+            {
+                member.function = info;
+                break;
+            }
+        }
+        generic_state->functions.insert({info, context});
+        generic_state->unchecked_functions.emplace_back(info);
+        return info;
+    }
+
+    void
+    check_generic_types()
+    {
+        while(generic_state->unchecked_functions.empty() == false || generic_state->unchecked_structs.empty() == false)
+        {
+            for(const auto* structure: std::exchange(generic_state->unchecked_structs, {}))
+            {
+                const auto context = generic_state->structs.at(structure);
+                context->checker->use_context(context.get(), [&]() { context->checker->check_generic_struct(*structure); });
+            }
+            for(auto* function: std::exchange(generic_state->unchecked_functions, {}))
+            {
+                check_function_once(function);
+            }
+        }
+    }
+
+    void
+    check_generic_struct(const StructInfo& structure)
+    {
+        std::map<std::string, Offset> names;
+        for(const auto& member: structure.functions)
+        {
+            check_name(member.name, member.offset);
+            const auto [other, was_added] = names.insert({member.name, member.offset});
+            if(was_added == false)
+            {
+                reporter->error(member.offset, fmt::format("There is already a function named '{}' in '{}'", member.name, structure.name));
+                reporter->note(other->second, "declared here");
+            }
+        }
+        check_struct_function_names(structure);
+    }
+
+    /// it could be checked already, if it returns #auto
+    void
+    check_function_once(FunctionInfo* info)
+    {
+        const auto context = find_context(info);
+        auto* checker = context != nullptr ? context->checker : this;
+        if(checker->function_status.contains(info) == false)
+        {
+            checker->check_function(info);
+        }
     }
 
     void
     resolve_types()
     {
         Structs structs;
-        for(std::size_t index = 0; index < declared_structs.size(); index += 1)
+        for(const auto& [info, declaration]: declared_structs)
         {
-            structs.emplace_back(declared_structs[index], &module.structs[index].fields);
+            structs.emplace_back(info, &declaration->fields);
         }
         Unions unions;
-        for(std::size_t index = 0; index < declared_unions.size(); index += 1)
+        for(const auto& [info, declaration]: declared_unions)
         {
-            unions.emplace_back(declared_unions[index], &module.unions[index]);
+            unions.emplace_back(info, declaration);
         }
         resolve_structs_and_unions(std::move(structs), unions);
     }
@@ -702,6 +1317,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 reporter->error(variant.offset, fmt::format("'{}' isn't a struct, variants need the real name of the struct", variant.name));
             }
+            else if(find_symbol<GenericInfo>(variant.name) != nullptr || type_arguments.contains(variant.name))
+            {
+                reporter->error(variant.offset, fmt::format("'{}' is generic, so it can't be used as a variant", variant.name));
+            }
             else
             {
                 reporter->error
@@ -738,6 +1357,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     resolve_or_declare_type(const TypeName& type, const std::string& name, bool is_return_type = false)
     {
+        if(type.kind == TypeNameKind::anonymous_union)
+        {
+            auto* onion = add_union("", type.offset, new_type_name("union", name));
+            Structs structs;
+            resolve_variants(onion, *type.onion, &structs);
+            for(const auto& [info, fields]: structs)
+            {
+                resolve_fields(info, *fields);
+            }
+            sort_new_type(onion);
+            return type_from_union(onion);
+        }
         if(type.kind != TypeNameKind::anonymous)
         {
             return resolve_type(type);
@@ -745,17 +1376,21 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         auto* structure = add_struct("", type.offset, nullptr, is_return_type ? "cz_result_" + name : new_type_name("struct", name));
         resolve_fields(structure, *type.fields);
-        if(can_sort_types)
-        {
-            sort_type(structure);
-        }
+        sort_new_type(structure);
         return type_from_struct(structure);
+    }
+
+    void
+    sort_new_type(const TypeInfo& type)
+    {
+        generic_state->unsorted.emplace_back(output, type);
+        sort_made_types();
     }
 
     std::string
     new_type_name(std::string_view kind, const std::string& name)
     {
-        return fmt::format("cz_{}_{}_{}", kind, next_type_id++, name);
+        return fmt::format("cz_{}_{}_{}", kind, output->next_type_id++, name);
     }
 
     Type
@@ -768,9 +1403,36 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
         assert(type.kind == TypeNameKind::named);
+        const auto& main_name = type.scope.empty() ? type.name : type.scope;
+        const auto argument = type_arguments.find(main_name);
+        auto* generic = argument == type_arguments.end() ? find_symbol<GenericInfo>(main_name) : nullptr;
+        auto main_type = Type{};
+        if(generic != nullptr)
+        {
+            main_type = find_or_make_type(generic, type.arguments, type.offset);
+            if(main_type.is_error())
+            {
+                return {};
+            }
+        }
+        else if(type.arguments.empty() == false)
+        {
+            const auto is_known = argument != type_arguments.end() || find_builtin_type(main_name) || symbols.contains(main_name) || local_types.contains(main_name);
+            reporter->error(type.offset, fmt::format("{} '{}'", is_known ? "Type arguments can only be used with generic types, not" : "There is no generic type named", main_name));
+            return {};
+        }
+        else if(argument != type_arguments.end())
+        {
+            main_type = argument->second;
+        }
+        if(type.scope.empty() && main_type.is_error() == false)
+        {
+            return main_type;
+        }
+
         if(type.scope.empty() == false)
         {
-            const auto* onion = find_symbol<UnionInfo>(type.scope);
+            const auto* onion = main_type.is_error() ? find_symbol<UnionInfo>(type.scope) : main_type.onion;
             if(const auto* info = find_symbol<TypedefInfo>(type.scope))
             {
                 const auto scope = resolve_typedef(info, type.offset);
@@ -807,15 +1469,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return {};
     }
 
-    enum class SortStatus { sorting, sorted };
-    std::map<TypeInfo, SortStatus> sort_status;
-
     void
     sort_types()
     {
         for(const auto& x: result->structs) { sort_type(x.get()); }
         for(const auto& x: result->unions) { sort_type(x.get()); }
-        can_sort_types = true;
+        output->can_sort_types = true;
     }
 
     /// The same as declaring them outside, except that only this function can use the names.
@@ -832,6 +1491,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(can_declare_local_type(x.name, x.offset))
             {
                 auto* info = add_struct(x.name, x.offset, nullptr, new_type_name("struct", x.name));
+                info->hint_variables = &x.hint_variables;
                 structs.emplace_back(info, &x.fields);
                 declared.emplace_back(info, &x);
                 add_local_type("struct", x.name, x.offset, info, check_attributes(x.attributes));
@@ -858,9 +1518,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         // they can contain each other, so all need to be complete before they are sorted
-        can_sort_types = false;
+        output->can_sort_types = false;
         resolve_structs_and_unions(std::move(structs), unions);
-        can_sort_types = true;
+        output->can_sort_types = true;
 
         for(std::size_t index = first_struct; index < result->structs.size(); index += 1)
         {
@@ -882,7 +1542,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         for(std::size_t index = first_function; index < result->functions.size(); index += 1)
         {
-            local_types_from_member.insert({result->functions[index].get(), local_types});
+            auto* info = result->functions[index].get();
+            local_types_from_member.insert({info, local_types});
+            if(const auto context = find_context(current_function); context != nullptr)
+            {
+                generic_state->functions.insert({info, context});
+                generic_state->unchecked_functions.emplace_back(info);
+            }
         }
     }
 
@@ -941,15 +1607,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return std::make_tuple(x->module_name, x->name, x->offset);
         }, type);
 
-        if(module_name != module.name)
+        if(module_name != result->module->name)
         {
             // imported types can't refer to this module
             return true;
         }
 
-        if(const auto [found, was_added] = sort_status.try_emplace(type, SortStatus::sorting); was_added == false)
+        if(const auto [found, was_added] = output->sort_status.try_emplace(type, ModuleOutput::SortStatus::sorting); was_added == false)
         {
-            return found->second == SortStatus::sorted;
+            return found->second == ModuleOutput::SortStatus::sorted;
         }
 
         auto is_ok = true;
@@ -987,7 +1653,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         // only report a cycle once
-        sort_status[type] = SortStatus::sorted;
+        output->sort_status[type] = ModuleOutput::SortStatus::sorted;
         result->sorted_types.emplace_back(type);
         return true;
     }
@@ -1007,7 +1673,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto type = check_initializer(x);
             reporter->failure = nullptr;
 
-            result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{module.name, &x, type, std::move(error)}));
+            result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{result->module->name, &x, type, std::move(error)}));
             auto* info = result->consts.back().get();
             info->is_duplicate = declare_symbol
             (
@@ -1072,6 +1738,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_constant(*static_cast<const PipelineExpression&>(expression).left);
             check_constant(*static_cast<const PipelineExpression&>(expression).right);
             break;
+        case ExpressionType::variantname_expression:
+            break;
         case ExpressionType::placeholder_expression:
             // the value is checked by the pipeline
             break;
@@ -1112,11 +1780,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     declare_functions()
     {
-        for(std::size_t index = 0; index < declared_structs.size(); index += 1)
+        for(const auto& [structure, declaration]: declared_structs)
         {
-            declare_struct_functions(declared_structs[index], module.structs[index], module.structs[index].is_exported);
+            declare_struct_functions(structure, *declaration, declaration->is_exported);
         }
-        for(const auto* structure: declared_structs)
+        for(const auto& [structure, declaration]: declared_structs)
         {
             check_struct_function_names(*structure);
         }
@@ -1153,11 +1821,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 info->is_duplicate = true;
                 reporter->error(x.offset, fmt::format("There is already a function named '{}' in '{}'", x.name, structure->name));
-                reporter->note(found->function->declaration->offset, "declared here");
+                reporter->note(found->offset, "declared here");
             }
             else
             {
-                structure->functions.emplace_back(MemberFunction{x.name, info});
+                structure->functions.emplace_back(MemberFunction{x.name, info, x.offset});
                 if(is_unused == false && is_exported == false)
                 {
                     const auto kind = x.kind == FunctionKind::func ? "func" : "proc";
@@ -1172,11 +1840,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_struct_function_names(const StructInfo& structure)
     {
+        check_hint_variables(structure);
         for(const auto& member: structure.functions)
         {
             if(const auto path = structure.find_path(member.name); path.empty() == false)
             {
-                reporter->error(member.function->declaration->offset, fmt::format("There is already a field named '{}' in '{}'", member.name, structure.name));
+                reporter->error(member.offset, fmt::format("There is already a field named '{}' in '{}'", member.name, structure.name));
                 reporter->note(path.back()->offset, "declared here");
             }
         }
@@ -1188,15 +1857,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         const auto check_extended = [&](const std::string& name, const Offset& offset)
         {
-            if(const auto found = embedded->type.structure->find_function(name); found.function != nullptr)
+            if(const auto found = embedded->type.structure->find_function(name); found.member != nullptr)
             {
                 reporter->error(offset, fmt::format("There is already a function named '{}' in the extended '{}'", name, embedded->type.to_string()));
-                reporter->note(found.function->declaration->offset, "declared here");
+                reporter->note(found.member->offset, "declared here");
             }
         };
         for(const auto& member: structure.functions)
         {
-            check_extended(member.name, member.function->declaration->offset);
+            check_extended(member.name, member.offset);
         }
         for(const auto& field: structure.fields)
         {
@@ -1210,7 +1879,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         result->functions.emplace_back(std::make_unique<FunctionInfo>());
         auto* info = result->functions.back().get();
-        info->module_name = module.name;
+        info->module_name = result->module->name;
         info->declaration = &x;
         info->structure = structure;
         info->error = x.syntax_error;
@@ -1240,22 +1909,991 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 check_is_proc(parameter.offset);
             }
-            if(parameter.is_mutable && parameter.type.kind == TypeNameKind::anonymous)
+            if(parameter.is_mutable && (parameter.type.kind == TypeNameKind::anonymous || parameter.type.kind == TypeNameKind::anonymous_union))
             {
                 // the argument needs to be a variable of the same type
                 reporter->error
                 (
                     parameter.type.offset,
-                    fmt::format("The struct needs a name since '{}' is mut, or there can't be a variable to call '{}' with", parameter.name, x.name)
+                    fmt::format("The {} needs a name since '{}' is mut, or there can't be a variable to call '{}' with",
+                        parameter.type.kind == TypeNameKind::anonymous ? "struct" : "union", parameter.name, x.name)
                 );
             }
             const auto type = resolve_or_declare_type(parameter.type, parameter.name);
             info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable});
         }
 
+        resolve_hints(x, info);
         check_cpp_attribute(x, info);
         reporter->failure = old_failure;
         return info;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // state hints
+
+    void
+    resolve_hints(const FunctionDeclaration& x, FunctionInfo* info)
+    {
+        for(const auto& hint: x.hints)
+        {
+            if(hint.kind == HintKind::result && (x.return_type.has_value() == false || is_returning_auto(x) || info->return_type.kind != TypeKind::boolean))
+            {
+                if(is_returning_auto(x) || info->return_type.is_error() == false)
+                {
+                    reporter->error(hint.offset, fmt::format("'{}' needs to have the return type bool to use #imply_result", x.name));
+                }
+                continue;
+            }
+
+            auto resolved = ResolvedHint{{}, &hint};
+            auto is_ok = true;
+            for(const auto& comparison: hint.condition.comparisons)
+            {
+                is_ok = resolve_comparison(*info, comparison, &resolved.comparisons) && is_ok;
+            }
+            if(is_ok)
+            {
+                info->hints.emplace_back(std::move(resolved));
+            }
+        }
+    }
+
+    /// The path starts with a parameter, or something in the struct
+    bool
+    resolve_comparison(const FunctionInfo& info, const HintComparison& comparison, std::vector<ResolvedComparison>* result_comparisons)
+    {
+        const auto& first = comparison.path[0];
+        const auto parameter = std::find_if(info.parameters.begin(), info.parameters.end(), [&first](const ParameterInfo& x)
+        {
+            return x.name == first.name;
+        });
+        if(parameter == info.parameters.end() && info.structure == nullptr)
+        {
+            reporter->error(first.offset, fmt::format("There is no parameter named '{}'", first.name));
+            return false;
+        }
+
+        const auto is_parameter = parameter != info.parameters.end();
+        const auto index = is_parameter ? static_cast<std::size_t>(parameter - info.parameters.begin()) : 0;
+        return resolve_path(info.parameters[index].type, index, {}, comparison, is_parameter ? 1 : 0, 0, result_comparisons);
+    }
+
+    bool
+    resolve_path
+    (
+        Type type, std::size_t parameter, StatePath path, const HintComparison& comparison, std::size_t first_name, std::size_t depth,
+        std::vector<ResolvedComparison>* result_comparisons
+    )
+    {
+        for(std::size_t index = first_name; index < comparison.path.size(); index += 1)
+        {
+            const auto& name = comparison.path[index];
+            if(type.is_error())
+            {
+                // already reported
+                return false;
+            }
+
+            const auto fields = type.kind == TypeKind::structure ? type.structure->find_path(name.name) : FieldPath{};
+            if(fields.empty())
+            {
+                const auto [variable, embedded] = find_hint_variable(type, name.name);
+                if(variable == nullptr)
+                {
+                    reporter->error(name.offset, fmt::format("There is no field or hint variable named '{}' in {}", name.name, type.to_string()));
+                    return false;
+                }
+                if(index + 1 != comparison.path.size())
+                {
+                    reporter->error(name.offset, fmt::format("'{}' is a bool, so it has no fields", name.name));
+                    return false;
+                }
+                path.insert(path.end(), embedded.begin(), embedded.end());
+                return resolve_hint_variable(*variable, type_from_struct(find_extended(type.structure, embedded.size())), parameter, path, comparison, depth, result_comparisons);
+            }
+
+            for(const auto* field: fields)
+            {
+                path.emplace_back(field->name);
+            }
+            type = fields.back()->type;
+        }
+
+        if(type.is_error())
+        {
+            return false;
+        }
+        if(const auto* variant = std::get_if<std::string>(&comparison.value))
+        {
+            const auto found = type.kind == TypeKind::onion ? type.onion->find_variant(*variant) : std::nullopt;
+            if(found.has_value() == false)
+            {
+                reporter->error
+                (
+                    comparison.offset,
+                    type.kind == TypeKind::onion
+                        ? fmt::format("There is no variant named '{}' in {}", *variant, type.to_string())
+                        : fmt::format("Only unions have variants, but this is {}", type.to_string())
+                );
+                return false;
+            }
+            result_comparisons->emplace_back(ResolvedComparison{parameter, std::move(path), *found, type.onion->variants.size(), comparison.is_equal});
+            return true;
+        }
+
+        if(type.kind != TypeKind::boolean)
+        {
+            reporter->error(comparison.offset, fmt::format("Expected bool but found {}", type.to_string()));
+            return false;
+        }
+        result_comparisons->emplace_back(ResolvedComparison{parameter, std::move(path), std::get<bool>(comparison.value) ? std::size_t{1} : std::size_t{0}, 2, comparison.is_equal});
+        return true;
+    }
+
+    /// A variable is only another name for its condition
+    bool
+    resolve_hint_variable
+    (
+        const HintVariable& variable, const Type& type, std::size_t parameter, const StatePath& path, const HintComparison& comparison, std::size_t depth,
+        std::vector<ResolvedComparison>* result_comparisons
+    )
+    {
+        const auto* value = std::get_if<bool>(&comparison.value);
+        if(value == nullptr)
+        {
+            reporter->error(comparison.offset, fmt::format("'{}' is a bool, so it has no variants", variable.name));
+            return false;
+        }
+        if(depth > max_type_depth)
+        {
+            reporter->error(variable.offset, fmt::format("The condition for '{}' uses itself", variable.name));
+            return false;
+        }
+
+        const auto is_true = *value == comparison.is_equal;
+        const auto first = result_comparisons->size();
+        for(const auto& x: variable.condition.comparisons)
+        {
+            const std::size_t first_name = x.path[0].name == this_name ? 1 : 0;
+            if(resolve_path(type, parameter, path, x, first_name, depth + 1, result_comparisons) == false)
+            {
+                return false;
+            }
+        }
+        if(is_true == false)
+        {
+            if(result_comparisons->size() != first + 1)
+            {
+                reporter->error(comparison.offset, fmt::format("'{}' has more than one condition, so nothing is known when it is false", variable.name));
+                return false;
+            }
+            result_comparisons->back().is_equal = result_comparisons->back().is_equal == false;
+        }
+        return true;
+    }
+
+    /// Also returns the names of the extended structs it was found in
+    static std::pair<const HintVariable*, StatePath>
+    find_hint_variable(const Type& type, const std::string& name)
+    {
+        StatePath path;
+        const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
+        while(structure != nullptr)
+        {
+            if(structure->hint_variables != nullptr)
+            {
+                for(const auto& variable: *structure->hint_variables)
+                {
+                    if(variable.name == name)
+                    {
+                        return {&variable, std::move(path)};
+                    }
+                }
+            }
+            const auto* embedded = structure->find_embedded();
+            structure = embedded != nullptr ? embedded->type.structure : nullptr;
+            if(embedded != nullptr)
+            {
+                path.emplace_back(embedded->name);
+            }
+        }
+        return {nullptr, {}};
+    }
+
+    static const StructInfo*
+    find_extended(const StructInfo* structure, std::size_t steps)
+    {
+        for(std::size_t step = 0; step < steps; step += 1)
+        {
+            structure = structure->find_embedded()->type.structure;
+        }
+        return structure;
+    }
+
+    /// Hint variables could be wrong even if no function uses them
+    void
+    check_hint_variables(const StructInfo& structure)
+    {
+        if(structure.hint_variables == nullptr)
+        {
+            return;
+        }
+        std::map<std::string, Offset> names;
+        for(const auto& variable: *structure.hint_variables)
+        {
+            check_name(variable.name, variable.offset);
+            const auto path = structure.find_path(variable.name);
+            const auto function = structure.find_function(variable.name);
+            const auto [other, was_added] = names.insert({variable.name, variable.offset});
+            if(path.empty() == false || function.member != nullptr || was_added == false)
+            {
+                reporter->error(variable.offset, fmt::format("'{}' is already declared", variable.name));
+                reporter->note
+                (
+                    path.empty() == false ? path.back()->offset :
+                    function.member != nullptr ? function.member->offset :
+                    other->second,
+                    "declared here"
+                );
+                continue;
+            }
+
+            std::vector<ResolvedComparison> ignored;
+            const auto comparison = HintComparison{{HintName{variable.name, variable.offset}}, true, true, variable.offset};
+            resolve_path(type_from_struct(&structure), 0, {}, comparison, 0, 0, &ignored);
+        }
+    }
+
+    /// The path when it is used in the function itself
+    static StatePath
+    path_in_function(const FunctionInfo& function, const ResolvedComparison& comparison)
+    {
+        StatePath ret = {function.parameters[comparison.parameter].name};
+        ret.insert(ret.end(), comparison.path.begin(), comparison.path.end());
+        return ret;
+    }
+
+    static std::string
+    condition_to_string(const HintCondition& condition)
+    {
+        const auto& source = condition.offset.source->source;
+        return source.substr(condition.offset.start, condition.offset.end - condition.offset.start);
+    }
+
+    static StatePath
+    to_state_path(const Place& place)
+    {
+        StatePath ret = {place.name};
+        ret.insert(ret.end(), place.path.begin(), place.path.end());
+        return ret;
+    }
+
+    /// Find what is known about a value, as if it was stored in the path.
+    void
+    find_known_in_value(const Expression& expression, const StatePath& path, State* known)
+    {
+        const auto& x = skip_casts(expression);
+        auto conversion = code->conversions.find(expression.uid.value);
+        if(conversion == code->conversions.end())
+        {
+            conversion = code->conversions.find(x.uid.value);
+        }
+        if(conversion != code->conversions.end())
+        {
+            known->possible.insert_or_assign(path, std::set<std::size_t>{conversion->second.variant_index});
+        }
+
+        if(const auto place = find_place(x))
+        {
+            const auto from = to_state_path(*place);
+            for(const auto& [other, values]: state.possible)
+            {
+                if(is_starting_with(other, from) && (conversion == code->conversions.end() || other.size() > from.size()))
+                {
+                    auto to = path;
+                    to.insert(to.end(), other.begin() + static_cast<std::ptrdiff_t>(from.size()), other.end());
+                    known->possible.insert_or_assign(std::move(to), values);
+                }
+            }
+        }
+        else if(x.get_type() == ExpressionType::literal_expression)
+        {
+            if(const auto* value = std::get_if<bool>(&static_cast<const LiteralExpression&>(x).value))
+            {
+                known->possible.insert_or_assign(path, std::set<std::size_t>{*value ? std::size_t{1} : std::size_t{0}});
+            }
+        }
+        else if(x.get_type() == ExpressionType::structliteral_expression)
+        {
+            const auto& literal = static_cast<const StructLiteralExpression&>(x);
+            const auto found = code->struct_literals.find(x.uid.value);
+            if(found == code->struct_literals.end())
+            {
+                return;
+            }
+
+            // a field could be a copy from before another field changed it
+            const auto old_state = state;
+            forget_changes(x);
+            if(literal.spread)
+            {
+                auto to = path;
+                const auto spread = code->expression_types.find(literal.spread->uid.value);
+                const auto* structure = found->second;
+                while(spread != code->expression_types.end() && structure != nullptr && structure != spread->second.structure)
+                {
+                    // the value is something that is extended
+                    const auto* embedded = structure->find_embedded();
+                    structure = embedded != nullptr ? embedded->type.structure : nullptr;
+                    if(embedded != nullptr)
+                    {
+                        to.emplace_back(embedded->name);
+                    }
+                }
+                find_known_in_value(*literal.spread, to, known);
+            }
+            for(const auto& field: literal.fields)
+            {
+                auto to = path;
+                for(const auto* step: found->second->find_path(field.name))
+                {
+                    to.emplace_back(step->name);
+                }
+                known->forget(to);
+                find_known_in_value(*field.value, to, known);
+            }
+            state = old_state;
+        }
+    }
+
+    /// The variable or field has a new value
+    void
+    assign_state(const StatePath& path, const Expression* value)
+    {
+        State known;
+        if(value != nullptr)
+        {
+            find_known_in_value(*value, path, &known);
+        }
+        state.forget(path);
+        for(auto& [to, values]: known.possible)
+        {
+            state.possible.insert_or_assign(to, std::move(values));
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // undecided order
+
+    UnorderedGroup
+    begin_unordered(std::vector<const Expression*> expressions) const
+    {
+        return UnorderedGroup{std::move(expressions), state, state, std::nullopt};
+    }
+
+    /// Check one of the expressions, it can't depend on what is changed by the others.
+    template<typename Check>
+    auto
+    check_unordered(UnorderedGroup* group, const Expression& expression, Check check_expression)
+    {
+        if(group->expressions.size() < 2)
+        {
+            return check_expression();
+        }
+
+        state = group->before;
+        forget_changes_in_others(*group, &expression);
+        ordered_states.emplace_back(group->before);
+        ordered_states.emplace_back(group->last);
+        auto ret = check_expression();
+        ordered_states.pop_back();
+        ordered_states.pop_back();
+
+        group->last = state;
+        forget_changes_in_others(*group, &expression);
+        if(group->after.has_value() == false)
+        {
+            group->after = state;
+        }
+        else
+        {
+            // everything is true
+            group->after->is_unreachable = group->after->is_unreachable || state.is_unreachable;
+            for(const auto& [path, values]: state.possible)
+            {
+                const auto [known, was_added] = group->after->possible.insert({path, values});
+                if(was_added == false)
+                {
+                    std::erase_if(known->second, [&values](std::size_t value) { return values.contains(value) == false; });
+                    if(known->second.empty())
+                    {
+                        group->after->possible.erase(known);
+                    }
+                }
+            }
+        }
+        state = *group->after;
+        return ret;
+    }
+
+    /// Use nullptr to forget the changes in all of them
+    void
+    forget_changes_in_others(const UnorderedGroup& group, const Expression* expression)
+    {
+        for(const auto* other: group.expressions)
+        {
+            if(other != expression && state.possible.empty() == false)
+            {
+                forget_changes(*other);
+            }
+        }
+    }
+
+    bool
+    is_changed_in(const UnorderedGroup& group, const StatePath& path)
+    {
+        auto old_state = std::exchange(state, {});
+        state.possible.insert({path, {0}});
+        forget_changes_in_others(group, nullptr);
+        const auto is_changed = state.possible.empty();
+        state = std::move(old_state);
+        return is_changed;
+    }
+
+    template<typename Check>
+    bool
+    is_ok_if_ordered(Check is_ok)
+    {
+        auto old_state = state;
+        const auto ret = std::any_of(ordered_states.begin(), ordered_states.end(), [&](const State& ordered)
+        {
+            state = ordered;
+            return is_ok();
+        });
+        state = std::move(old_state);
+        return ret;
+    }
+
+    /// The state for each value of a bool, call it directly after the expression is checked
+    Outcome
+    find_outcome(const Expression& expression) const
+    {
+        const auto found = outcomes.find(expression.uid.value);
+        return found != outcomes.end() ? found->second : Outcome{state, state};
+    }
+
+    void
+    add_outcome(const Expression& expression, State when_true, State when_false)
+    {
+        outcomes.insert_or_assign(expression.uid.value, Outcome{std::move(when_true), std::move(when_false)});
+    }
+
+    /// If it is a bool that can be tracked
+    void
+    add_outcome_of_place(const Expression& expression, const Type& type)
+    {
+        const auto place = type.kind == TypeKind::boolean ? find_place(expression) : std::nullopt;
+        if(place)
+        {
+            add_comparison_outcome(expression, to_state_path(*place), 1, 2, true);
+        }
+    }
+
+    void
+    add_comparison_outcome(const Expression& expression, const StatePath& path, std::size_t value, std::size_t value_count, bool is_equal)
+    {
+        auto when_true = state;
+        auto when_false = state;
+        when_true.learn(path, value, value_count, is_equal);
+        when_false.learn(path, value, value_count, is_equal == false);
+        add_outcome(expression, std::move(when_true), std::move(when_false));
+    }
+
+    /// If the expression is a union with a known variant, then it can be used as that variant.
+    std::optional<VariantAccess>
+    find_known_variant(const Expression& expression, const Type& type) const
+    {
+        const auto place = type.kind == TypeKind::onion ? find_place(expression) : std::nullopt;
+        const auto variant = place ? state.find_only_value(to_state_path(*place)) : std::nullopt;
+        if(variant.has_value() == false || *variant >= type.onion->variants.size())
+        {
+            return std::nullopt;
+        }
+        return VariantAccess{type.onion->variants[*variant], *variant};
+    }
+
+    /// Something else could have changed the union since the expression was checked. The order isn't always known in C++.
+    void
+    check_variants_are_same(const Expression& expression)
+    {
+        const auto* x = &skip_casts(expression);
+        while(x->get_type() == ExpressionType::getproperty_expression)
+        {
+            const auto& object = *static_cast<const GetPropertyExpression*>(x)->object;
+            const auto access = code->variant_accesses.find(x->uid.value);
+            if(access != code->variant_accesses.end())
+            {
+                const auto known = find_known_variant(object, code->expression_types.at(object.uid.value));
+                if(known.has_value() == false || known->variant_index != access->second.variant_index)
+                {
+                    reporter->error(object.offset, "This could be changed to another variant by a function that is called in the same statement");
+                    return;
+                }
+            }
+            x = &skip_grouping(object);
+        }
+    }
+
+    /// Check that the call is allowed, all arguments need to be checked.
+    void
+    check_required_hints(const FunctionInfo& function, const CallExpression& x, const Expression* object, const FieldPath& embedded, const UnorderedGroup& group)
+    {
+        for(const auto& hint: function.hints)
+        {
+            if(hint.declaration->kind != HintKind::require)
+            {
+                continue;
+            }
+            const auto is_comparison_known = [&](const ResolvedComparison& comparison)
+            {
+                const auto* value = find_argument(x, object, comparison.parameter);
+                if(value == nullptr || state.is_unreachable)
+                {
+                    return true;
+                }
+                State known;
+                const auto old_state = state;
+                if(is_argument_copied(function, *value, comparison.parameter))
+                {
+                    // it could be from before the other arguments changed it
+                    forget_changes_in_others(group, nullptr);
+                }
+                find_known_in_value(*value, {}, &known);
+                state = old_state;
+                return known.is_known(path_in_argument(object, embedded, comparison), comparison.value, comparison.is_equal);
+            };
+            const auto is_hint_ok = [&]()
+            {
+                return std::all_of(hint.comparisons.begin(), hint.comparisons.end(), is_comparison_known);
+            };
+            if(is_hint_ok())
+            {
+                continue;
+            }
+
+            const auto condition = condition_to_string(hint.declaration->condition);
+            reporter->error(x.offset, fmt::format("'{}' can only be called when it is known that {}", function.declaration->name, condition));
+            reporter->note(hint.declaration->offset, "required here");
+            if(is_ok_if_ordered(is_hint_ok))
+            {
+                reporter->note(x.offset, "something else in the same statement changes this, and the order isn't decided");
+                continue;
+            }
+            suggest_check(function, hint);
+        }
+    }
+
+    /// Otherwise the function sees all changes that are made before it is called
+    bool
+    is_argument_copied(const FunctionInfo& function, const Expression& value, std::size_t parameter) const
+    {
+        const auto& info = function.parameters[parameter];
+        return (info.is_mutable == false && info.type.is_passed_by_value())
+            || code->conversions.contains(value.uid.value)
+            || find_place(skip_casts(value)).has_value() == false;
+    }
+
+    /// Find a function that can be used to check what is required
+    void
+    suggest_check(const FunctionInfo& function, const ResolvedHint& required)
+    {
+        if(function.structure == nullptr)
+        {
+            return;
+        }
+        for(const auto& member: function.structure->functions)
+        {
+            const auto& other = find_member_declaration(FoundFunction{{}, function.structure, &member});
+            for(const auto& hint: other.hints)
+            {
+                if(hint.kind == HintKind::result && condition_to_string(hint.condition) == condition_to_string(required.declaration->condition))
+                {
+                    reporter->note(other.offset, fmt::format("call '{}' first and check that it returns {}", other.name, hint.result));
+                    return;
+                }
+            }
+        }
+    }
+
+    const FunctionDeclaration&
+    find_member_declaration(const FoundFunction& found) const
+    {
+        if(found.member->function != nullptr)
+        {
+            return *found.member->function->declaration;
+        }
+        const auto& functions = generic_state->structs.at(found.structure)->generic->structure->functions;
+        const auto declaration = std::find_if(functions.begin(), functions.end(), [&](const auto& x) { return x.name == found.member->name; });
+        assert(declaration != functions.end());
+        return *declaration;
+    }
+
+    /// The argument for the parameter, the object is the argument for this. Returns null if there is no such argument.
+    static const Expression*
+    find_argument(const CallExpression& x, const Expression* object, std::size_t parameter)
+    {
+        if(object != nullptr)
+        {
+            if(parameter == 0)
+            {
+                return object;
+            }
+            parameter -= 1;
+        }
+        return parameter < x.arguments.size() ? x.arguments[parameter].value.get() : nullptr;
+    }
+
+    static StatePath
+    path_in_argument(const Expression* object, const FieldPath& embedded, const ResolvedComparison& comparison)
+    {
+        StatePath ret;
+        if(object != nullptr && comparison.parameter == 0)
+        {
+            for(const auto* field: embedded)
+            {
+                ret.emplace_back(field->name);
+            }
+        }
+        ret.insert(ret.end(), comparison.path.begin(), comparison.path.end());
+        return ret;
+    }
+
+    void
+    add_result_hints
+    (
+        const FunctionInfo& function, const CallExpression& x, const Expression* object, const FieldPath& embedded,
+        const UnorderedGroup& group, const std::vector<StatePath>& changed
+    )
+    {
+        if(function.hints.empty())
+        {
+            return;
+        }
+
+        const auto learn_from = [&](const ResolvedHint& hint, State* known)
+        {
+            for(const auto& comparison: hint.comparisons)
+            {
+                const auto* argument = find_argument(x, object, comparison.parameter);
+                const auto is_copy = argument == nullptr || code->conversions.contains(argument->uid.value);
+                const auto place = is_copy ? std::nullopt : find_place(skip_casts(*argument));
+                if(place)
+                {
+                    auto path = to_state_path(*place);
+                    const auto rest = path_in_argument(object, embedded, comparison);
+                    path.insert(path.end(), rest.begin(), rest.end());
+
+                    // a copy says nothing about the variable if it has changed since then
+                    const auto is_old = is_argument_copied(function, *argument, comparison.parameter)
+                        && (is_changed_in(group, path) || std::any_of(changed.begin(), changed.end(), [&path](const StatePath& other)
+                        {
+                            return is_starting_with(path, other);
+                        }));
+                    if(is_old)
+                    {
+                        continue;
+                    }
+                    known->learn(path, comparison.value, comparison.value_count, comparison.is_equal);
+                }
+            }
+        };
+
+        for(const auto& hint: function.hints)
+        {
+            if(hint.declaration->kind == HintKind::after)
+            {
+                learn_from(hint, &state);
+            }
+        }
+
+        auto when_true = state;
+        auto when_false = state;
+        for(const auto& hint: function.hints)
+        {
+            if(hint.declaration->kind == HintKind::result)
+            {
+                learn_from(hint, hint.declaration->result ? &when_true : &when_false);
+            }
+        }
+        add_outcome(x, std::move(when_true), std::move(when_false));
+    }
+
+    bool
+    is_hint_known(const State& known, const ResolvedHint& hint) const
+    {
+        return std::all_of(hint.comparisons.begin(), hint.comparisons.end(), [&](const ResolvedComparison& comparison)
+        {
+            return known.is_known(path_in_function(*current_function, comparison), comparison.value, comparison.is_equal);
+        });
+    }
+
+    /// Does the function keep what it promises in #imply_result?
+    void
+    check_result_hints(const Expression& returned)
+    {
+        const auto outcome = find_outcome(returned);
+        for(const auto& hint: current_function->hints)
+        {
+            const auto is_true = hint.declaration->result;
+            if(hint.declaration->kind == HintKind::result && is_hint_known(is_true ? outcome.when_true : outcome.when_false, hint) == false)
+            {
+                reporter->error
+                (
+                    returned.offset,
+                    fmt::format("This could be {}, but it isn't known that {}", is_true, condition_to_string(hint.declaration->condition))
+                );
+                reporter->note(hint.declaration->offset, "promised here");
+            }
+        }
+    }
+
+    /// Does the function keep what it promises in #imply_after? Called everywhere the function could end.
+    void
+    check_after_hints(const Offset& offset)
+    {
+        for(const auto& hint: current_function->hints)
+        {
+            if(hint.declaration->kind == HintKind::after && is_hint_known(state, hint) == false)
+            {
+                reporter->error
+                (
+                    offset,
+                    fmt::format("'{}' could end here, but it isn't known that {}", current_function->declaration->name, condition_to_string(hint.declaration->condition))
+                );
+                reporter->note(hint.declaration->offset, "promised here");
+            }
+        }
+    }
+
+    /// Forget everything that is changed anywhere in a loop, since that could be before what we are looking at.
+    void
+    forget_changes(const Statement& statement)
+    {
+        switch(statement.get_type())
+        {
+        case StatementType::block_statement:
+            forget_changes_in(static_cast<const BlockStatement&>(statement).statements);
+            break;
+        case StatementType::expression_statement:
+            forget_changes(*static_cast<const ExpressionStatement&>(statement).expression);
+            break;
+        case StatementType::if_statement:
+            {
+                const auto& x = static_cast<const IfStatement&>(statement);
+                forget_changes(*x.condition);
+                forget_changes(*x.then_branch);
+                if(x.else_branch) { forget_changes(*x.else_branch); }
+            }
+            break;
+        case StatementType::return_statement:
+            if(const auto& value = static_cast<const ReturnStatement&>(statement).value) { forget_changes(*value); }
+            break;
+        case StatementType::var_statement:
+            forget_changes(*static_cast<const VarStatement&>(statement).initializer);
+            break;
+        case StatementType::use_statement:
+            {
+                const auto& x = static_cast<const UseStatement&>(statement);
+                forget_changes_in(x.body);
+                for(const auto& variable: x.exports) { forget_changes(*variable->initializer); }
+            }
+            break;
+        case StatementType::error_statement:
+            break;
+        case StatementType::while_statement:
+            forget_changes(*static_cast<const WhileStatement&>(statement).condition);
+            forget_changes(*static_cast<const WhileStatement&>(statement).body);
+            break;
+        case StatementType::assign_statement:
+            forget_changes(*static_cast<const AssignStatement&>(statement).target);
+            forget_changes(*static_cast<const AssignStatement&>(statement).value);
+            forget_written(*static_cast<const AssignStatement&>(statement).target);
+            break;
+        case StatementType::switch_statement:
+            forget_changes(*static_cast<const SwitchStatement&>(statement).subject);
+            for(const auto& c: static_cast<const SwitchStatement&>(statement).cases) { forget_changes_in(c.body); }
+            break;
+        }
+    }
+
+    void
+    forget_changes_in(const std::vector<std::shared_ptr<Statement>>& statements)
+    {
+        for(const auto& statement: statements)
+        {
+            forget_changes(*statement);
+        }
+    }
+
+    void
+    forget_changes(const Expression& expression)
+    {
+        switch(expression.get_type())
+        {
+        case ExpressionType::literal_expression:
+        case ExpressionType::variable_expression:
+        case ExpressionType::placeholder_expression:
+        case ExpressionType::variantname_expression:
+            break;
+        case ExpressionType::grouping_expression:
+            forget_changes(*static_cast<const GroupingExpression&>(expression).expression);
+            break;
+        case ExpressionType::as_expression:
+            forget_changes(*static_cast<const AsExpression&>(expression).value);
+            break;
+        case ExpressionType::unary_expression:
+            forget_changes(*static_cast<const UnaryExpression&>(expression).right);
+            break;
+        case ExpressionType::binary_expression:
+            forget_changes(*static_cast<const BinaryExpression&>(expression).left);
+            forget_changes(*static_cast<const BinaryExpression&>(expression).right);
+            break;
+        case ExpressionType::logical_expression:
+            forget_changes(*static_cast<const LogicalExpression&>(expression).left);
+            forget_changes(*static_cast<const LogicalExpression&>(expression).right);
+            break;
+        case ExpressionType::pipeline_expression:
+            forget_changes(*static_cast<const PipelineExpression&>(expression).left);
+            forget_changes(*static_cast<const PipelineExpression&>(expression).right);
+            break;
+        case ExpressionType::getproperty_expression:
+            forget_changes(*static_cast<const GetPropertyExpression&>(expression).object);
+            break;
+        case ExpressionType::structliteral_expression:
+            {
+                const auto& x = static_cast<const StructLiteralExpression&>(expression);
+                if(x.spread) { forget_changes(*x.spread); }
+                for(const auto& field: x.fields) { forget_changes(*field.value); }
+            }
+            break;
+        case ExpressionType::unnamedcall_expression:
+            forget_changed_arguments(static_cast<const UnnamedCallExpression&>(expression).arguments);
+            break;
+        case ExpressionType::call_expression:
+            {
+                const auto& x = static_cast<const CallExpression&>(expression);
+                forget_changes(*x.callee);
+                forget_changed_arguments(x.arguments);
+                if(x.callee->get_type() == ExpressionType::getproperty_expression)
+                {
+                    const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);
+                    if(could_change_this(callee)) { forget_written(*callee.object); }
+                }
+            }
+            break;
+        }
+    }
+
+    void
+    forget_changed_arguments(const std::vector<Argument>& arguments)
+    {
+        for(const auto& argument: arguments)
+        {
+            forget_changes(*argument.value);
+            if(argument.mut) { forget_written(*argument.value); }
+        }
+    }
+
+    /// The types aren't known yet, so forget everything about the variable except for what the written field is inside of.
+    void
+    forget_written(const Expression& expression)
+    {
+        StatePath path;
+        const auto* x = &skip_grouping(expression);
+        while(x->get_type() == ExpressionType::getproperty_expression)
+        {
+            const auto& property = static_cast<const GetPropertyExpression&>(*x);
+            path.insert(path.begin(), property.name);
+            x = &skip_grouping(*property.object);
+        }
+        if(x->get_type() != ExpressionType::variable_expression)
+        {
+            return;
+        }
+        const auto& name = static_cast<const VariableExpression&>(*x).name;
+        const auto* local = find_local(name);
+        if(local == nullptr)
+        {
+            return;
+        }
+
+        // a.x could be a part of a.Extended
+        StatePath full = {name};
+        auto type = local->type;
+        for(const auto& field: path)
+        {
+            const auto fields = type.kind == TypeKind::structure ? type.structure->find_path(field) : FieldPath{};
+            if(fields.empty())
+            {
+                // in a union, so it depends on the variant
+                break;
+            }
+            for(const auto* step: fields)
+            {
+                full.emplace_back(step->name);
+            }
+            type = fields.back()->type;
+        }
+        if(full.size() < path.size() + 1)
+        {
+            // still the same variant, but anything in it could be changed
+            std::erase_if(state.possible, [&full](const auto& known) { return known.first.size() > full.size() && is_starting_with(known.first, full); });
+            return;
+        }
+        state.forget(full);
+    }
+
+    bool
+    could_change_this(const GetPropertyExpression& callee) const
+    {
+        auto type = find_declared_type(*callee.object);
+        if(type.kind == TypeKind::structure)
+        {
+            const auto found = type.structure->find_function(callee.name);
+            return found.member == nullptr || find_member_declaration(found).is_this_mutable;
+        }
+        if(type.kind == TypeKind::onion)
+        {
+            return std::any_of(type.onion->variants.begin(), type.onion->variants.end(), [&](const StructInfo* variant)
+            {
+                const auto found = variant->find_function(callee.name);
+                return found.member != nullptr && find_member_declaration(found).is_this_mutable;
+            });
+        }
+        // the type isn't known
+        return true;
+    }
+
+    /// The type of a variable or field, or a error if it isn't known without checking the expression.
+    Type
+    find_declared_type(const Expression& expression) const
+    {
+        const auto& x = skip_grouping(expression);
+        if(x.get_type() == ExpressionType::variable_expression)
+        {
+            const auto* local = find_local(static_cast<const VariableExpression&>(x).name);
+            return local != nullptr ? local->type : Type{};
+        }
+        if(x.get_type() == ExpressionType::getproperty_expression)
+        {
+            const auto& property = static_cast<const GetPropertyExpression&>(x);
+            const auto type = find_declared_type(*property.object);
+            const auto path = type.kind == TypeKind::structure ? type.structure->find_path(property.name) : FieldPath{};
+            return path.empty() ? Type{} : path.back()->type;
+        }
+        return {};
     }
 
     Type
@@ -1347,25 +2985,28 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         // functions in local structs are added in the loop
         for(std::size_t index = 0; index < result->functions.size(); index += 1)
         {
-            auto* info = result->functions[index].get();
-
-            // it could be checked already, if it returns #auto
-            if(function_status.contains(info) == false)
-            {
-                check_function(info);
-            }
+            check_function_once(result->functions[index].get());
         }
+        check_generic_types();
     }
 
     /// Can be called in the middle of checking another function
     void
     check_function(FunctionInfo* info)
     {
+        const auto context = find_context(info);
+        use_context(context.get(), [&]() { check_function_in_context(info); });
+    }
+
+    void
+    check_function_in_context(FunctionInfo* info)
+    {
         const auto& x = *info->declaration;
         function_status[info] = CheckStatus::checking;
 
         auto* const old_function = std::exchange(current_function, info);
         const auto old_statement = std::exchange(current_statement, std::nullopt);
+        auto* const old_code = std::exchange(code, &info->code);
         auto* const old_failure = std::exchange(reporter->failure, &info->error);
         const auto* const old_unused_value = std::exchange(unused_value, nullptr);
         const auto old_auto_return = std::exchange(auto_return, AutoReturn{});
@@ -1384,6 +3025,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         declare_local_types(x);
         scopes.emplace_back();
+
+        auto old_state = std::exchange(state, {});
+        auto old_outcomes = std::exchange(outcomes, {});
 
         const std::size_t first_parameter = info->structure != nullptr ? 1 : 0;
         if(info->structure != nullptr)
@@ -1406,6 +3050,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             );
         }
 
+        for(const auto& hint: info->hints)
+        {
+            // the caller has checked this
+            for(const auto& comparison: hint.comparisons)
+            {
+                if(hint.declaration->kind == HintKind::require)
+                {
+                    state.learn(path_in_function(*info, comparison), comparison.value, comparison.value_count, comparison.is_equal);
+                }
+            }
+        }
+
         if(x.body)
         {
             check_statements(*x.body);
@@ -1420,8 +3076,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->failure = &info->missing_return;
                 reporter->error(x.offset, fmt::format("'{}' doesn't always return a value", x.name));
             }
+            else if(info->return_type.kind == TypeKind::nothing && x.syntax_error.has_value() == false)
+            {
+                reporter->failure = &info->missing_return;
+                check_after_hints(x.offset);
+            }
         }
 
+        state = std::move(old_state);
+        outcomes = std::move(old_outcomes);
         first_visible_scope = old_first_visible_scope;
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
@@ -1430,6 +3093,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         unused_value = old_unused_value;
         current_function = old_function;
         current_statement = old_statement;
+        code = old_code;
         reporter->failure = old_failure;
         function_status[info] = CheckStatus::checked;
     }
@@ -1443,11 +3107,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return function->return_type;
         }
 
-        const auto found = std::find_if(result->functions.begin(), result->functions.end(), [function](const auto& x)
+        const auto context = find_context(function);
+        if(context != nullptr && context->checker != this)
+        {
+            return context->checker->find_return_type(function, call);
+        }
+
+        const auto& functions = context != nullptr ? context->output->checked->functions : own_output.checked->functions;
+        const auto found = std::find_if(functions.begin(), functions.end(), [function](const auto& x)
         {
             return x.get() == function;
         });
-        if(found == result->functions.end())
+        if(found == functions.end())
         {
             // imported modules are already checked
             return function->return_type;
@@ -1580,7 +3251,21 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto kind = local.kind == LocalKind::parameter ? "parameter" : "variable";
             local.usage = add_usage(fmt::format("The {} '{}'", kind, name), local.offset, true);
         }
+        // there could have been another variable with the same name
+        state.forget({name});
         scopes.back().insert({name, local});
+    }
+
+    /// The struct with the field, it could be a variant of a union. Null if it isn't known.
+    const StructInfo*
+    find_structure(const GetPropertyExpression& property) const
+    {
+        if(const auto access = code->variant_accesses.find(property.uid.value); access != code->variant_accesses.end())
+        {
+            return access->second.structure;
+        }
+        const auto type = code->expression_types.find(property.object->uid.value);
+        return type != code->expression_types.end() && type->second.kind == TypeKind::structure ? type->second.structure : nullptr;
     }
 
     std::optional<Place>
@@ -1602,10 +3287,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(place)
             {
                 // a.x could be a part of a.Extended
-                const auto type = result->expression_types.find(property.object->uid.value);
-                if(type != result->expression_types.end() && type->second.kind == TypeKind::structure)
+                if(const auto* structure = find_structure(property))
                 {
-                    auto path = type->second.structure->find_path(property.name);
+                    auto path = structure->find_path(property.name);
                     if(path.empty() == false)
                     {
                         path.pop_back();
@@ -1632,10 +3316,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto& property = static_cast<const GetPropertyExpression&>(expression);
-        const auto type = result->expression_types.find(property.object->uid.value);
-        if(type != result->expression_types.end() && type->second.kind == TypeKind::structure)
+        if(const auto* structure = find_structure(property))
         {
-            const auto path = type->second.structure->find_path(property.name);
+            const auto path = structure->find_path(property.name);
             if(path.empty() == false && path.back()->is_let)
             {
                 return path.back();
@@ -1652,7 +3335,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(place.has_value() == false)
         {
             // unknown variables are already reported
-            if(result->expression_types[expression.uid.value].is_error() == false)
+            if(code->expression_types[expression.uid.value].is_error() == false)
             {
                 reporter->error(expression.offset, fmt::format("Can't {} this, it isn't a var", action));
             }
@@ -1681,7 +3364,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         expected_type = expected;
         const auto type = expression.accept(this);
-        result->expression_types[expression.uid.value] = type;
+        code->expression_types[expression.uid.value] = type;
         if(type.is_error())
         {
             mark_as_dependent(expression);
@@ -1737,7 +3420,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return false;
         }
-        result->conversions.insert({expression.uid.value, Conversion{expected.onion, *variant}});
+        code->conversions.insert({expression.uid.value, Conversion{expected.onion, *variant}});
         return true;
     }
 
@@ -1813,24 +3496,29 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         auto left_type = Type{};
         auto right_type = Type{};
+        auto group = begin_unordered({&left, &right});
+        const auto check_side = [&](const Expression& side, const std::optional<Type>& side_hint)
+        {
+            return check_unordered(&group, side, [&]() { return check(side, side_hint); });
+        };
         if(left_literal != LiteralNumber::none && right_literal != LiteralNumber::none)
         {
             if(hint.has_value() == false && (left_literal == LiteralNumber::has_float || right_literal == LiteralNumber::has_float))
             {
                 hint = type_from_kind(TypeKind::f32);
             }
-            left_type = check(left, hint);
-            right_type = check(right, hint);
+            left_type = check_side(left, hint);
+            right_type = check_side(right, hint);
         }
         else if(left_literal != LiteralNumber::none || (is_string_or_bool_literal(left) && is_string_or_bool_literal(right) == false))
         {
-            right_type = check(right, hint);
-            left_type = check(left, right_type);
+            right_type = check_side(right, hint);
+            left_type = check_side(left, right_type);
         }
         else
         {
-            left_type = check(left, hint);
-            right_type = check(right, left_type);
+            left_type = check_side(left, hint);
+            right_type = check_side(right, left_type);
         }
 
         if(left_type.is_error() || right_type.is_error())
@@ -1933,7 +3621,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return expected_type && expected_type->kind == kind ? *expected_type : type_from_kind(kind);
         };
-        if(std::holds_alternative<bool>(x.value)) { return use_expected(TypeKind::boolean); }
+        if(const auto* value = std::get_if<bool>(&x.value))
+        {
+            auto never = state;
+            never.is_unreachable = true;
+            add_outcome(x, *value ? state : never, *value ? never : state);
+            return use_expected(TypeKind::boolean);
+        }
         if(std::holds_alternative<std::string>(x.value)) { return use_expected(TypeKind::string); }
         if(const auto* i = std::get_if<u64>(&x.value)) { return check_int_literal(x.offset, *i, false, expected_type); }
 
@@ -1990,7 +3684,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         while(x->get_type() == ExpressionType::as_expression)
         {
             const auto& value = *static_cast<const AsExpression*>(x)->value;
-            if(result->conversions.contains(value.uid.value))
+            if(code->conversions.contains(value.uid.value))
             {
                 // the conversion is a copy
                 break;
@@ -2014,7 +3708,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto id = next_pipeline_id++;
-        result->pipelines.insert({x.uid.value, id});
+        code->pipelines.insert({x.uid.value, id});
 
         pipelines.emplace_back(Pipeline{id, type, false, narrow_pipelines ? find_unnamed(*x.left) : std::nullopt});
         const auto result_type = check(*x.right, expected);
@@ -2028,6 +3722,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     Type
+    on_variantname_expression(const VariantNameExpression& x) override
+    {
+        reporter->error(x.offset, fmt::format("'.{}' can only be compared with a union, add {{}} after it to create a value", x.name));
+        return {};
+    }
+
+    Type
     on_placeholder_expression(const PlaceholderExpression& x) override
     {
         if(pipelines.empty())
@@ -2038,10 +3739,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         auto& pipeline = pipelines.back();
         pipeline.is_used = true;
-        result->pipelines.insert({x.uid.value, pipeline.id});
+        code->pipelines.insert({x.uid.value, pipeline.id});
         if(pipeline.unnamed)
         {
-            unnamed_from_expression.insert({x.uid.value, *pipeline.unnamed});
+            unnamed_from_expression.insert_or_assign(x.uid.value, *pipeline.unnamed);
             if(expected_type)
             {
                 add_expected_to_unnamed(x, *expected_type);
@@ -2053,7 +3754,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_grouping_expression(const GroupingExpression& x) override
     {
-        return check(*x.expression, expected_type);
+        const auto type = check(*x.expression, expected_type);
+        if(const auto found = outcomes.find(x.expression->uid.value); found != outcomes.end())
+        {
+            const auto outcome = found->second;
+            add_outcome(x, outcome.when_true, outcome.when_false);
+        }
+        return type;
     }
 
     Type
@@ -2062,6 +3769,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(x.op == TokenType::BANG)
         {
             check_convertible(*x.right, type_from_kind(TypeKind::boolean));
+            const auto outcome = find_outcome(*x.right);
+            add_outcome(x, outcome.when_false, outcome.when_true);
             return type_from_kind(TypeKind::boolean);
         }
 
@@ -2074,7 +3783,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(const auto* i = std::get_if<u64>(&value))
             {
                 const auto type = check_int_literal(x.offset, *i, true, expected_type);
-                result->expression_types[x.right->uid.value] = type;
+                code->expression_types[x.right->uid.value] = type;
                 return type;
             }
         }
@@ -2095,8 +3804,69 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                x.op == TokenType::PLUS || x.op == TokenType::MINUS
             || x.op == TokenType::STAR || x.op == TokenType::SLASH || x.op == TokenType::PERCENT;
         const auto hint = is_calculation ? expected_type : std::nullopt;
+        const auto is_equality = x.op == TokenType::EQUAL_EQUAL || x.op == TokenType::BANG_EQUAL;
+        if(is_equality && x.right->get_type() == ExpressionType::variantname_expression)
+        {
+            return check_variant_test(x, *x.left, static_cast<const VariantNameExpression&>(*x.right));
+        }
+        if(is_equality && x.left->get_type() == ExpressionType::variantname_expression)
+        {
+            return check_variant_test(x, *x.right, static_cast<const VariantNameExpression&>(*x.left));
+        }
+
         const auto type = check_operands(*x.left, x.op, x.op_offset, *x.right, hint);
+        if(is_equality && type.kind == TypeKind::boolean)
+        {
+            // `value == true` is the same as only `value`
+            const auto add_from = [&](const Expression& value, const Expression& other)
+            {
+                const auto& literal = skip_grouping(other);
+                const auto* is_true = literal.get_type() == ExpressionType::literal_expression
+                    ? std::get_if<bool>(&static_cast<const LiteralExpression&>(literal).value)
+                    : nullptr;
+                if(is_true != nullptr)
+                {
+                    const auto outcome = find_outcome(value);
+                    const auto is_same = *is_true == (x.op == TokenType::EQUAL_EQUAL);
+                    add_outcome(x, is_same ? outcome.when_true : outcome.when_false, is_same ? outcome.when_false : outcome.when_true);
+                }
+                return is_true != nullptr;
+            };
+            if(add_from(*x.left, *x.right) == false)
+            {
+                add_from(*x.right, *x.left);
+            }
+        }
         return check_operator(x.op, x.op_offset, type);
+    }
+
+    /// `value == .Variant`
+    Type
+    check_variant_test(const BinaryExpression& x, const Expression& value, const VariantNameExpression& name)
+    {
+        const auto type = check(value, std::nullopt);
+        if(type.is_error())
+        {
+            return {};
+        }
+        if(type.kind != TypeKind::onion)
+        {
+            reporter->error(name.offset, fmt::format("Only unions have variants, but this is compared with {}", type.to_string()));
+            return {};
+        }
+        const auto variant = type.onion->find_variant(name.name);
+        if(variant.has_value() == false)
+        {
+            reporter->error(name.offset, fmt::format("There is no variant named '{}' in {}", name.name, type.to_string()));
+            return {};
+        }
+
+        code->variant_tests.insert({x.uid.value, *variant});
+        if(const auto place = find_place(value))
+        {
+            add_comparison_outcome(x, to_state_path(*place), *variant, type.onion->variants.size(), x.op == TokenType::EQUAL_EQUAL);
+        }
+        return type_from_kind(TypeKind::boolean);
     }
 
     Type
@@ -2104,7 +3874,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto boolean = type_from_kind(TypeKind::boolean);
         check_convertible(*x.left, boolean);
+        const auto left = find_outcome(*x.left);
+
+        // the right side is only used if the left side didn't decide the result
+        const auto is_and = x.op == TokenType::AND;
+        state = is_and ? left.when_true : left.when_false;
         check_convertible(*x.right, boolean);
+        const auto right = find_outcome(*x.right);
+
+        auto when_true = is_and ? right.when_true : join(left.when_true, right.when_true);
+        auto when_false = is_and ? join(left.when_false, right.when_false) : right.when_false;
+        state = join(when_true, when_false);
+        add_outcome(x, std::move(when_true), std::move(when_false));
         return boolean;
     }
 
@@ -2121,7 +3902,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 usages[*local->listed_usage].is_used = true;
             }
-            result->variables.insert({x.uid.value, VariableInfo{nullptr, local->narrow_id}});
+            code->variables.insert({x.uid.value, VariableInfo{nullptr, local->narrow_id}});
+            add_outcome_of_place(x, local->type);
             return local->type;
         }
 
@@ -2132,7 +3914,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(const auto* constant = find_symbol<ConstInfo>(x.name))
         {
-            result->variables.insert({x.uid.value, VariableInfo{constant, std::nullopt}});
+            code->variables.insert({x.uid.value, VariableInfo{constant, std::nullopt}});
             if(constant->error)
             {
                 reporter->mark_as_failed(*constant->error);
@@ -2172,9 +3954,31 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
 
+        if(const auto known = find_known_variant(*x.object, type))
+        {
+            const auto variant_path = known->structure->find_path(x.name);
+            if(variant_path.empty())
+            {
+                reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type_from_struct(known->structure).to_string()));
+                return {};
+            }
+            code->variant_accesses.insert({x.uid.value, *known});
+            const auto field_type = variant_path.back()->type;
+            add_outcome_of_place(x, field_type);
+            return field_type;
+        }
+        if(type.kind == TypeKind::onion && is_ok_if_ordered([&]() { return find_known_variant(*x.object, type).has_value(); }))
+        {
+            reporter->error(x.object->offset, "This could be changed to another variant by a function that is called in the same statement");
+            return {};
+        }
         if(type.kind == TypeKind::onion)
         {
-            reporter->error(x.name_offset, fmt::format("Use a switch with case X(name) to get values from the union '{}'", type.to_string()));
+            reporter->error
+            (
+                x.name_offset,
+                fmt::format("Use a switch with case X(name), or check that it is == .X first, to get values from the union '{}'", type.to_string())
+            );
             return {};
         }
 
@@ -2186,16 +3990,23 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 // the error is already reported
                 return {};
             }
-            if(type.kind == TypeKind::structure && type.structure->find_function(x.name).function != nullptr)
+            if(type.kind == TypeKind::structure && type.structure->find_function(x.name).member != nullptr)
             {
                 reporter->error(x.name_offset, fmt::format("'{}' is a function, add () after it to call it", x.name));
+                return {};
+            }
+            if(find_hint_variable(type, x.name).first != nullptr)
+            {
+                reporter->error(x.name_offset, fmt::format("'{}' can only be used in state hints, it has no value", x.name));
                 return {};
             }
             reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type.to_string()));
             return {};
         }
 
-        return path.back()->type;
+        const auto field_type = path.back()->type;
+        add_outcome_of_place(x, field_type);
+        return field_type;
     }
 
     /// The type is decided by where the literal is used. Returns a struct or a error.
@@ -2226,6 +4037,35 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return type;
     }
 
+    /// The type of `.name{}`, returns a error if it isn't a variant of what is expected
+    Type
+    find_expected_variant(const TypeName& name)
+    {
+        if(expected_type.has_value() == false)
+        {
+            reporter->error(name.offset, "It isn't known what union this is, add the name before '.' or write the type");
+            return {};
+        }
+
+        const auto type = *expected_type;
+        if(type.is_error())
+        {
+            return {};
+        }
+        if(type.kind != TypeKind::onion)
+        {
+            reporter->error(name.offset, fmt::format("Expected {} but found a variant", type.to_string()));
+            return {};
+        }
+        const auto variant = type.onion->find_variant(name.name);
+        if(variant.has_value() == false)
+        {
+            reporter->error(name.offset, fmt::format("There is no variant named '{}' in {}", name.name, type.to_string()));
+            return {};
+        }
+        return type_from_struct(type.onion->variants[*variant]);
+    }
+
     void
     check_missing_fields(const StructInfo& structure, const StructInfo* spread, const std::unordered_set<std::string>& names, const Offset& offset)
     {
@@ -2252,7 +4092,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
-        const auto type = x.type ? resolve_type(*x.type) : find_type_of_anonymous_literal(x);
+        const auto type =
+            x.type.has_value() == false ? find_type_of_anonymous_literal(x) :
+            x.type->kind == TypeNameKind::variant ? find_expected_variant(*x.type) :
+            resolve_type(*x.type);
         const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
 
         if(type.is_error() == false && structure == nullptr)
@@ -2266,7 +4109,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->mark_as_failed(describe_error(x.offset, "This depends on something that has a error"));
         }
 
-        const auto spread_type = x.spread ? check(*x.spread, std::nullopt) : Type{};
+        std::vector<const Expression*> values;
+        if(x.spread)
+        {
+            values.emplace_back(x.spread.get());
+        }
+        for(const auto& field: x.fields)
+        {
+            values.emplace_back(field.value.get());
+        }
+        auto group = begin_unordered(std::move(values));
+
+        const auto spread_type = x.spread
+            ? check_unordered(&group, *x.spread, [&]() { return check(*x.spread, std::nullopt); })
+            : Type{};
         auto is_spread_ok = x.spread == nullptr;
         if(spread_type.is_error() == false && structure != nullptr)
         {
@@ -2286,7 +4142,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             const auto path = structure != nullptr ? structure->find_path(field.name) : FieldPath{};
             const auto* info = path.empty() ? nullptr : path.back();
-            check_convertible(*field.value, info != nullptr ? info->type : Type{});
+            check_unordered(&group, *field.value, [&]()
+            {
+                check_convertible(*field.value, info != nullptr ? info->type : Type{});
+                return true;
+            });
 
             if(info != nullptr && info->is_embedded)
             {
@@ -2313,7 +4173,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_missing_fields(*structure, spread_type.structure, names, x.type ? x.type->offset : x.offset);
         }
 
-        result->struct_literals.insert({x.uid.value, structure});
+        code->struct_literals.insert({x.uid.value, structure});
         return type;
     }
 
@@ -2323,8 +4183,24 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto* member = x.callee->get_type() == ExpressionType::getproperty_expression
             ? static_cast<const GetPropertyExpression*>(x.callee.get())
             : nullptr;
-        const auto found_member = member != nullptr ? find_member_function(*member) : FoundFunction{};
-        const auto* function = member != nullptr ? found_member.function : find_callee(*x.callee);
+        std::vector<const Expression*> values;
+        if(member != nullptr)
+        {
+            values.emplace_back(member->object.get());
+        }
+        for(const auto& argument: x.arguments)
+        {
+            values.emplace_back(argument.value.get());
+        }
+        auto group = begin_unordered(std::move(values));
+
+        const auto found_member = member != nullptr
+            ? check_unordered(&group, *member->object, [&]() { return find_member_function(*member); })
+            : FoundFunction{};
+        const auto* function = member == nullptr ? find_callee(*x.callee)
+            : found_member.member == nullptr ? nullptr
+            : found_member.member->function != nullptr ? found_member.member->function
+            : declare_generic_function(found_member.structure, member->name);
         if(function == nullptr)
         {
             // still check the arguments to find more errors
@@ -2335,7 +4211,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
 
-        result->calls.insert({x.uid.value, function});
+        code->calls.insert({x.uid.value, function});
         if(current_function != nullptr)
         {
             current_function->calls.emplace_back(CallSite{function, x.offset, current_statement});
@@ -2395,9 +4271,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     reporter->error(*argument.mut, fmt::format("'{}' doesn't modify '{}', remove mut", name, parameter.name));
                 }
 
-                check_convertible(value, parameter.type);
+                check_unordered(&group, value, [&]()
+                {
+                    check_convertible(value, parameter.type);
+                    return true;
+                });
 
-                const auto is_copy = parameter.type.is_passed_by_value() || result->conversions.contains(value.uid.value);
+                const auto is_copy = parameter.type.is_passed_by_value() || code->conversions.contains(value.uid.value);
                 if(auto place = find_place(skip_casts(value)); place && is_copy == false)
                 {
                     references.emplace_back(Reference{std::move(*place), false, value.offset});
@@ -2411,7 +4291,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
 
             // a converted value would be a copy, so it has to be the exact type
-            const auto type = check(value, parameter.type);
+            const auto type = check_unordered(&group, value, [&]() { return check(value, parameter.type); });
             if(parameter.type.is_error())
             {
                 mark_as_dependent(value);
@@ -2445,6 +4325,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 }
             }
         }
+
+        for(const auto& argument: x.arguments)
+        {
+            check_variants_are_same(*argument.value);
+        }
+        if(member != nullptr)
+        {
+            check_variants_are_same(*member);
+        }
+        const auto* object = member != nullptr ? member->object.get() : nullptr;
+        check_required_hints(*function, x, object, found_member.path, group);
+        std::vector<StatePath> changed;
+        for(const auto& reference: references)
+        {
+            if(reference.is_mutable)
+            {
+                changed.emplace_back(to_state_path(reference.place));
+                state.forget(changed.back());
+            }
+        }
+        add_result_hints(*function, x, object, found_member.path, group, changed);
 
         return find_return_type(function, x.offset);
     }
@@ -2507,7 +4408,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto name = place ? (place->path.empty() ? place->name : place->path.back()) : "";
             if(argument.mut)
             {
-                check_mutable(value, "modify");
+                if(const auto changed = check_mutable(value, "modify"))
+                {
+                    state.forget(to_state_path(*changed));
+                }
             }
 
             const auto& source = value.offset.source->source;
@@ -2523,7 +4427,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             });
         }
 
-        unnamed_from_expression.insert({x.uid.value, unnamed.calls.size()});
+        // the same call in a generic type is only reported once
+        const auto known = std::find_if(unnamed.calls.begin(), unnamed.calls.end(), [&x](const UnnamedCall& other)
+        {
+            return other.offset.start == x.offset.start;
+        });
+        if(known != unnamed.calls.end())
+        {
+            unnamed_from_expression.insert_or_assign(x.uid.value, static_cast<std::size_t>(known - unnamed.calls.begin()));
+            return {};
+        }
+
+        unnamed_from_expression.insert_or_assign(x.uid.value, unnamed.calls.size());
         unnamed.calls.emplace_back(std::move(call));
         return {};
     }
@@ -2556,9 +4471,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
 
-        const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
+        const auto known = find_known_variant(*callee.object, type);
+        if(known)
+        {
+            code->variant_accesses.insert({callee.uid.value, *known});
+        }
+        const auto* structure = known ? known->structure : type.kind == TypeKind::structure ? type.structure : nullptr;
         auto found = structure != nullptr ? structure->find_function(callee.name) : FoundFunction{};
-        if(found.function != nullptr)
+        if(found.member != nullptr)
         {
             return found;
         }
@@ -2597,7 +4517,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto is_known = find_local(name) != nullptr || symbols.contains(name) || local_types.contains(name);
         const auto* function = find_local(name) == nullptr ? find_symbol<FunctionInfo>(name) : nullptr;
         const auto* structure = current_structure();
-        if(is_known == false && structure != nullptr && structure->find_function(name).function != nullptr)
+        if(is_known == false && structure != nullptr && structure->find_function(name).member != nullptr)
         {
             reporter->error(callee.offset, fmt::format("There is no function named '{}', write this.{}() to call the one in the struct", name, name));
         }
@@ -2637,7 +4557,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(failure)
         {
-            result->failed_statements.insert({statement.uid.value, std::move(*failure)});
+            code->failed_statements.insert({statement.uid.value, std::move(*failure)});
         }
     }
 
@@ -2721,7 +4641,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         for(std::size_t index = 0; index < x.exports.size(); index += 1)
         {
             const auto& variable = *x.exports[index];
-            result->variable_types.insert({variable.uid.value, types[index]});
+            code->variable_types.insert({variable.uid.value, types[index]});
             declare_local
             (
                 variable.name,
@@ -2754,22 +4674,42 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     on_if_statement(const IfStatement& x) override
     {
         check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
+        const auto outcome = find_outcome(*x.condition);
+        state = outcome.when_true;
         check_statement(*x.then_branch);
+        const auto after_then = std::exchange(state, outcome.when_false);
         if(x.else_branch)
         {
             check_statement(*x.else_branch);
         }
+        state = join(after_then, state);
     }
 
     void
     on_while_statement(const WhileStatement& x) override
     {
+        forget_changes(x);
         check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
+        const auto outcome = find_outcome(*x.condition);
+        state = outcome.when_true;
         check_statement(*x.body);
+        state = outcome.when_false;
     }
 
     void
     on_return_statement(const ReturnStatement& x) override
+    {
+        check_return(x);
+        if(x.value)
+        {
+            check_result_hints(*x.value);
+        }
+        check_after_hints(x.offset);
+        state.is_unreachable = true;
+    }
+
+    void
+    check_return(const ReturnStatement& x)
     {
         if(is_returning_auto(*current_function->declaration))
         {
@@ -2849,8 +4789,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             x.kind == VariableKind::let_variable ? LocalKind::let_variable :
             LocalKind::const_variable;
 
-        result->variable_types.insert({x.uid.value, type});
+        code->variable_types.insert({x.uid.value, type});
         declare_local(x.name, Local{kind, type, x.name_offset, kind == LocalKind::var_variable, std::nullopt, std::nullopt}, check_attributes(x.attributes));
+        assign_state({x.name}, x.initializer.get());
     }
 
     void
@@ -2882,6 +4823,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(x.op == TokenType::EQUAL)
         {
             check_convertible(*x.value, type);
+            check_variants_are_same(*x.target);
+            if(const auto changed = find_place(*x.target))
+            {
+                assign_state(to_state_path(*changed), x.value.get());
+            }
             return;
         }
 
@@ -2900,6 +4846,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(check_operator(op, x.target->offset, type).is_error() == false)
         {
             check_convertible(*x.value, type);
+            check_variants_are_same(*x.target);
         }
         else
         {
@@ -2940,8 +4887,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         auto info = SwitchInfo{next_switch_id++, {}};
         std::unordered_set<std::string> handled;
 
+        const auto subject_place = onion != nullptr ? find_place(*x.subject) : std::nullopt;
+        const auto before = state;
+        auto after = state;
+        after.is_unreachable = true;
+
         for(const auto& c: x.cases)
         {
+            state = before;
             const auto variant = onion != nullptr ? onion->find_variant(c.variant) : std::nullopt;
             if(onion != nullptr && variant.has_value() == false)
             {
@@ -2954,6 +4907,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             const auto variant_type = variant ? type_from_struct(onion->variants[*variant]) : Type{};
             auto case_info = SwitchCaseInfo{variant.value_or(0), std::nullopt};
+
+            if(variant && subject_place)
+            {
+                state.learn(to_state_path(*subject_place), *variant, onion->variants.size(), true);
+            }
 
             scopes.emplace_back();
             if(c.binding)
@@ -2977,7 +4935,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             scopes.pop_back();
 
             info.cases.emplace_back(case_info);
+            after = join(after, state);
         }
+        state = x.cases.empty() ? before : after;
 
         if(onion != nullptr)
         {
@@ -2990,7 +4950,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
 
-        result->switches.insert({x.uid.value, std::move(info)});
+        code->switches.insert({x.uid.value, std::move(info)});
     }
 };
 
@@ -3080,7 +5040,7 @@ check_purity(CheckedProgram& program, const ImpureProcs& impure, Reporter* repor
                 reporter->error(call.offset, message);
                 if(call.statement)
                 {
-                    module->failed_statements.try_emplace(*call.statement, describe_error(call.offset, message));
+                    function->code.failed_statements.try_emplace(*call.statement, describe_error(call.offset, message));
                 }
                 while(found->second != nullptr)
                 {
@@ -3117,12 +5077,19 @@ check_unnamed_calls
     std::map<std::string, ModuleExports> exports_from_module,
     std::vector<const CheckedModule*> modules,
     const SuggestionOptions& options,
+    GenericState* generic_state,
     ErrorHandler* error_handler
 )
 {
     // the program doesn't use these modules, so errors in them only mean that they can't be suggested
     IgnoreErrors ignore_errors;
     std::vector<std::unique_ptr<CheckedModule>> not_imported;
+    std::vector<std::unique_ptr<Reporter>> reporters;
+    std::vector<std::unique_ptr<ModuleChecker>> other_checkers; // others could use the generic types in them
+    for(const auto& checker: checkers)
+    {
+        checker->is_done = true;
+    }
     for(const auto& module: program.not_imported)
     {
         const auto has_imports = std::all_of(module->imports.begin(), module->imports.end(), [&](const ImportDeclaration& import)
@@ -3136,15 +5103,18 @@ check_unnamed_calls
 
         auto checked = std::make_unique<CheckedModule>();
         checked->module = module;
-        auto reporter = Reporter{&ignore_errors};
-        auto checker = ModuleChecker{&reporter, exports_from_module, checked.get(), false, options.narrow_pipelines};
-        checker.run();
-        if(reporter.errors == 0)
+        reporters.emplace_back(std::make_unique<Reporter>(Reporter{&ignore_errors}));
+        other_checkers.emplace_back(std::make_unique<ModuleChecker>
+        (
+            reporters.back().get(), exports_from_module, checked.get(), false, options.narrow_pipelines, generic_state
+        ));
+        other_checkers.back()->run();
+        if(reporters.back()->errors == 0)
         {
-            exports_from_module.insert({module->name, std::move(checker.exports)});
+            exports_from_module.insert({module->name, other_checkers.back()->exports});
             modules.emplace_back(checked.get());
-            not_imported.emplace_back(std::move(checked));
         }
+        not_imported.emplace_back(std::move(checked));
     }
 
     auto area = SearchArea{modules, {}};
@@ -3224,6 +5194,7 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
     auto reporter = Reporter{error_handler};
     std::map<std::string, ModuleExports> exports_from_module;
     std::vector<std::unique_ptr<ModuleChecker>> checkers;
+    GenericState generic_state;
 
     for(const auto& module: program.modules)
     {
@@ -3231,7 +5202,7 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
         result.modules.back()->module = module;
 
         const auto is_main = module == program.modules.back();
-        checkers.emplace_back(std::make_unique<ModuleChecker>(&reporter, exports_from_module, result.modules.back().get(), is_main, options.narrow_pipelines));
+        checkers.emplace_back(std::make_unique<ModuleChecker>(&reporter, exports_from_module, result.modules.back().get(), is_main, options.narrow_pipelines, &generic_state));
         checkers.back()->run();
         exports_from_module.insert({module->name, checkers.back()->exports});
     }
@@ -3249,7 +5220,7 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
     });
     if(has_unnamed)
     {
-        reporter.errors += check_unnamed_calls(program, checkers, exports_from_module, std::move(modules), options, error_handler);
+        reporter.errors += check_unnamed_calls(program, checkers, exports_from_module, std::move(modules), options, &generic_state, error_handler);
     }
 
     if(result.modules.empty() == false)

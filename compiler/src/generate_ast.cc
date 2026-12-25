@@ -305,6 +305,13 @@ write_code
                 }
             },
             {
+                // `.name`, a variant to compare with
+                "VariantName",
+                {
+                    {"std::string", "name"}
+                }
+            },
+            {
                 "Grouping",
                 {
                     {"Expression", "expression"}

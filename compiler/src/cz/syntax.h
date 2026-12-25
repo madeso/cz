@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "cz/ints.h"
@@ -45,11 +46,14 @@ struct Attribute
 };
 
 struct FieldDeclaration;
+struct UnionDeclaration;
 
 enum class TypeNameKind
 {
     named, // `name` or `scope.name`
     anonymous, // `struct { x: int; }`, declares a new struct
+    anonymous_union, // `enum union { A {}, B {} }`, declares a new union
+    variant, // `.name`, a variant in the union that is expected
     automatic // `#auto`, use the type of the value
 };
 
@@ -61,6 +65,8 @@ struct TypeName
     Offset offset;
     TypeNameKind kind = TypeNameKind::named;
     std::shared_ptr<const std::vector<FieldDeclaration>> fields = nullptr; // only if anonymous
+    std::shared_ptr<const UnionDeclaration> onion = nullptr; // only if anonymous_union
+    std::vector<TypeName> arguments = {}; // `name<a, b>`, they belong to the union if there is a scope
 };
 
 struct FieldDeclaration
@@ -70,6 +76,58 @@ struct FieldDeclaration
     TypeName type;
     bool is_embedded = false; // from `#extend`, always first and has the same name as the type
     bool is_let = false; // can only change if the whole struct is replaced, the default is `var`
+};
+
+/// The T in `struct Name<T>`
+struct TypeParameter
+{
+    std::string name;
+    Offset offset;
+};
+
+struct HintName
+{
+    std::string name;
+    Offset offset;
+};
+
+/// `a.b == .Variant` or `a.b == true`
+struct HintComparison
+{
+    std::vector<HintName> path; // starts with `this`, the name of a parameter, or something in the struct
+    bool is_equal;
+    std::variant<std::string, bool> value; // name of the variant, or the value of a bool
+    Offset offset;
+};
+
+/// All of the comparisons are true
+struct HintCondition
+{
+    std::vector<HintComparison> comparisons;
+    Offset offset;
+};
+
+/// `#imply_var {name: bool => condition;}`, only used by other hints
+struct HintVariable
+{
+    std::string name;
+    Offset offset;
+    HintCondition condition;
+};
+
+enum class HintKind
+{
+    require, // `#imply_require(condition)`, needs to be true to call the function
+    result, // `#imply_result(return == true => condition)`, is true if the function returns the value
+    after // `#imply_after(condition)`, is always true after the call
+};
+
+struct FunctionHint
+{
+    HintKind kind;
+    bool result; // only if kind is result
+    HintCondition condition;
+    Offset offset;
 };
 
 struct Argument

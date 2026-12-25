@@ -170,7 +170,7 @@ TEST_CASE("checker structs", "[checker]")
     CHECK(StringEq(check_shapes("let p = P{x: 1, y: 2, x: 3};"), {"main.cz:3:23 'x' already has a value"}));
     CHECK(StringEq(check_shapes("let p = P{x: 1, y: true};"), {"main.cz:3:20 Expected i64 but found bool"}));
     CHECK(StringEq(check_shapes("let p = S.X{};"), {"main.cz:3:9 There is no variant named 'X' in 'S'"}));
-    CHECK(StringEq(check_shapes("let p = s().x;"), {"main.cz:3:13 Use a switch with case X(name) to get values from the union 'S'"}));
+    CHECK(StringEq(check_shapes("let p = s().x;"), {"main.cz:3:13 Use a switch with case X(name), or check that it is == .X first, to get values from the union 'S'"}));
     CHECK(StringEq(check_errors("struct A { a: int; a: int; } func main() {}"), {"main.cz:1:20 There is already a field named 'a'"}));
     CHECK(StringEq(check_errors("struct A { b: B; } struct B { a: A; } func main() {}"), {"main.cz:1:27 'B' contains itself"}));
     CHECK(StringEq(check_errors("enum union A { B { a: A } } func main() {}"), {"main.cz:1:12 'A' contains itself"}));
@@ -764,7 +764,7 @@ TEST_CASE("checker unions", "[checker]")
     CHECK(StringEq(check_files({{"main.cz", shapes + "func main() { switch(s()) { case P: case C(a): let b = a; main(); case E: } }"}}).warnings,
         {"main.cz:2:52 error: The variable 'b' is never used"}));
     CHECK(StringEq(check_errors(shapes + "struct H { s: S; } func main() { let h = H{s: s()}; switch(h.s) { case P: let x = h.s.x; case C: case E: } }"),
-        {"main.cz:2:87 Use a switch with case X(name) to get values from the union 'S'"}));
+        {}));
 
     CHECK(StringEq(check_errors("enum union A {} func main() {}"), {"main.cz:1:12 A union needs at least one variant"}));
     CHECK(StringEq(check_errors("enum union A { B } func main() {}"),
@@ -1124,4 +1124,347 @@ TEST_CASE("checker let fields", "[checker]")
 
     // the whole value can be replaced, even if there is a let field in it
     CHECK(StringEq(check_let("var a = make(); a = make(); a = A{...a, id: 2}; var c = C{a: a}; c.a = make(); c = C{a: a}; var u: U = a; u = P{x: 2}; u = make();"), {}));
+}
+
+
+TEST_CASE("checker generic types", "[checker]")
+{
+    const std::string generic =
+        "struct Pair<A, B> { a: A; b: B; func swap(): Pair<B, A> { return Pair<B, A>{a: this.b, b: this.a}; }"
+        " func nest(): Pair<Pair<A, B>, int> { return Pair<Pair<A, B>, int>{a: this, b: 1}; } func sum(): #auto { return this.a + this.b; }"
+        " proc mut set(a: A) { this.a = a; } }"
+        " enum union Maybe<T> { None {}, Some { value: T } }\n";
+    const auto check_generic = [&](const std::string& body)
+    {
+        return check_errors(generic + "proc main() {\n" + body + "\n}");
+    };
+
+    CHECK(StringEq(check_generic("var p = Pair<int, string>{a: 1, b: \"\"}; let q: Pair<string, int> = p.swap(); p = q.swap(); p.set(3); let n: Pair<Pair<int, string>, int> = p.nest();"), {}));
+    CHECK(StringEq(check_generic("let a: Maybe<int> = .Some{value: 1}; var b = Maybe<int>.None{} #as Maybe<int>; b = a; switch(a) { case None: case Some: let c: int = a.value; }"), {}));
+    CHECK(StringEq(check_generic("let a: int = Pair<int, int>{a: 1, b: 2}.sum(); struct L { x: int; } let b = Maybe<L>.Some{value: L{x: 1}};"), {}));
+    CHECK(StringEq(check_errors("struct A<T> { x: T; } struct B<T> #extend A<T> { y: A<T>; } alias I = B<int>; type S = I; const i = I{x: 1, y: A<int>{x: 2}}; func main() { let s = i #as S; let x: int = s.A.x + s.y.x; }"), {}));
+
+    // different arguments are different types
+    CHECK(StringEq(check_generic("let a: Maybe<int> = Maybe<string>.Some{value: \"\"};"), {"main.cz:3:21 Expected Maybe<i64> but found Maybe<string>.Some"}));
+
+    // arguments
+    CHECK(StringEq(check_generic("let a: Pair = 1; let b: Pair<int> = 1; let c: int<int> = 1; let d: X<int> = 1; let e: Pair<X, int> = 1;"),
+    {
+        "main.cz:3:8 'Pair' needs 2 type argument(s) but got 0",
+        "main.cz:3:25 'Pair' needs 2 type argument(s) but got 1",
+        "main.cz:3:47 Type arguments can only be used with generic types, not 'int'",
+        "main.cz:3:68 There is no generic type named 'X'",
+        "main.cz:3:92 There is no type named 'X'"
+    }));
+
+    // functions only need to work for the types they are used with
+    CHECK(StringEq(check_generic("let a = Pair<int, bool>{a: 1, b: true}; let b = a.a;"), {}));
+    CHECK(StringEq(check_generic("let a = Pair<int, bool>{a: 1, b: true}.sum();"),
+    {
+        "main.cz:1:220 '+' needs the same type on both sides, but found i64 and bool",
+        "main.cz:3:9 note: in 'Pair<i64, bool>' that is used here"
+    }));
+
+    // the same error isn't repeated for each type
+    CHECK(StringEq(check_errors("struct A<T> { x: Unknown; func f() { missing(); } }\nfunc main() { A<int>{x: 1}.f(); A<string>{x: 1}.f(); }"),
+    {
+        "main.cz:1:18 There is no type named 'Unknown'",
+        "main.cz:2:15 note: in 'A<i64>' that is used here",
+        "main.cz:1:38 There is no function named 'missing'",
+        "main.cz:2:15 note: in 'A<i64>' that is used here"
+    }));
+
+    // names
+    CHECK(StringEq(check_errors("struct A<T, T, B, int> {} struct B {} enum union C { A } struct D<T> { func f() {} func f() {} f: T; } func main() { let d = D<int>{f: 1}; }"),
+    {
+        "main.cz:1:13 'T' is already declared",
+        "main.cz:1:10 note: declared here",
+        "main.cz:1:16 'B' is already declared",
+        "main.cz:1:34 note: declared here",
+        "main.cz:1:19 'int' is a built in type",
+        "main.cz:1:54 'A' is generic, so it can't be used as a variant",
+        "main.cz:1:89 There is already a function named 'f' in 'D'",
+        "main.cz:1:126 note: in 'D<i64>' that is used here",
+        "main.cz:1:77 note: declared here",
+        "main.cz:1:77 There is already a field named 'f' in 'D'",
+        "main.cz:1:126 note: in 'D<i64>' that is used here",
+        "main.cz:1:96 note: declared here",
+        "main.cz:1:89 There is already a field named 'f' in 'D'",
+        "main.cz:1:126 note: in 'D<i64>' that is used here",
+        "main.cz:1:96 note: declared here"
+    }));
+
+    // types that never end
+    CHECK(check_errors("struct A<T> { x: A<T>; } func main() { let a: A<int> = 1; }").empty() == false);
+    CHECK(check_errors("struct A<T> { x: A<A<T>>; } func main() { let a: A<int> = 1; }").empty() == false);
+    CHECK(check_errors("struct P<T, U> { x: T; } struct A<T> { x: A<P<T, T>>; } func main() { let a: A<int> = 1; }").empty() == false);
+    CHECK(check_errors("struct A<T> { func f() { A<A<T>>{}.f(); } } func main() { A<int>{}.f(); }").empty() == false);
+}
+
+
+TEST_CASE("checker generic types in modules", "[checker]")
+{
+    const std::string a = "func hidden(): int { return 1; } export struct Box<T> { value: T; func get(): T { return this.value; } func one(): int { return hidden(); } func id(): Box<T> { return this; } }"
+        " export func make(): Box<int> { return Box<int>{value: 1}; }";
+    const std::string b = "from a import Box; export struct Foo { x: int; } export func make_foo(): Box<Foo> { return Box<Foo>{value: Foo{x: 1}}; }";
+    const auto check_modules = [&](const std::string& main)
+    {
+        return check_files({{"main.cz", main}, {"a.cz", a}, {"b.cz", b}});
+    };
+
+    const auto ok = check_modules
+    (
+        "from a import Box, make; from b import Foo, make_foo; struct Mine { m: Box<Foo>; }"
+        "func main(): int { var x: Box<int> = make(); x = Box<int>{value: x.one()}; let y = Mine{m: make_foo().id()}; let z = Box<Mine>{value: y}; return z.get().m.get().x + x.get(); }"
+    );
+    CHECK(StringEq(ok.errors, {}));
+    CHECK(StringEq(ok.warnings, {}));
+
+    // unused
+    CHECK(StringEq(check_files({{"main.cz", "struct A<T> { x: T; func f() {} func g(y: T) { let z = 1; } [unused] func h() {} } struct B<T> {} func main() { A<int>{x: 1}.g(1); A<bool>{x: true}.g(true); }"}}).warnings,
+    {
+        "main.cz:1:26 The func 'A.f' is never used",
+        "main.cz:1:40 error: The parameter 'y' is never used",
+        "main.cz:1:52 error: The variable 'z' is never used",
+        "main.cz:1:91 The struct 'B' is never used"
+    }));
+
+    // files that aren't imported can't change the program, and errors in them are ignored
+    const auto unnamed = check_modules("from a import make; func main() { make().get(); .(1); }");
+    CHECK(StringEq(unnamed.errors,
+        {"main.cz:1:49 The function to call isn't decided", "main.cz:1:49 note: no function matches, it could be declared as: proc new_function(arg1: i64)"}));
+}
+
+
+TEST_CASE("checker state hints", "[checker]")
+{
+    const std::string optional =
+        "struct Optional<T> { data: enum union { None {}, Value { value: T } }; #imply_var {has: bool => .data == .Value;}\n"
+        "func has_value(): bool #imply_result(return == true => has == true) { return this.data == .Value; }\n"
+        "func get(): T #imply_require(has == true) { return this.data.value; }\n"
+        "proc mut clear() { this.data = .None{}; } }\n"
+        "func some(): Optional<int> { return Optional<int>{data: .Value{value: 1}}; } proc change(mut o: Optional<int>): bool { o.clear(); return true; } func cond(): bool { return true; }\n";
+    const auto check_state = [&](const std::string& body)
+    {
+        return check_errors(optional + "proc main() {\nvar o = some();\n" + body + "\n}");
+    };
+    const auto is_ok = [&](const std::string& body)
+    {
+        CHECK(StringEq(check_state(body), {}));
+    };
+    const auto is_unknown = [&](const std::string& body, int column)
+    {
+        const auto where = "main.cz:8:" + std::to_string(column);
+        CHECK(StringEq(check_state(body),
+        {
+            where + " 'get' can only be called when it is known that has == true",
+            "main.cz:3:15 note: required here",
+            "main.cz:2:6 note: call 'has_value' first and check that it returns true"
+        }));
+    };
+
+    is_unknown("o.get();", 1);
+    is_ok("if(o.has_value()) { o.get(); }");
+    is_unknown("if(o.has_value()) {} o.get();", 22);
+    is_unknown("if(o.has_value()) {} else { o.get(); }", 29);
+    is_ok("if(!o.has_value()) { return; } o.get();");
+    is_ok("if(o.has_value() == false) { return; } else {} o.get();");
+    is_ok("if(true != o.has_value()) return; o.get();");
+    is_ok("let a = o.has_value() && o.get() == 1; let b = !(o.has_value()) || o.get() == 1;");
+    is_unknown("let a = o.has_value() || o.get() == 1;", 26);
+    is_unknown("if(o.has_value() || cond()) { o.get(); }", 31);
+    is_ok("if(!(cond() && o.has_value())) { return; } o.get();");
+    is_ok("while(o.has_value()) { o.get(); o.clear(); }");
+    is_ok("while(!o.has_value()) { o = some(); } o.get();");
+
+    // the union itself can be checked too
+    is_ok("if(o.data == .Value) { let a: int = o.get() + o.data.value; o.data.value = 2; o.get(); }");
+    is_ok("if(o.data != .None) { o.get(); }");
+    is_ok("switch(o.data) { case None: return; case Value: o.get(); } o.get();");
+    is_ok("o.data = .Value{value: 1}; o.get(); let p = o; p.get(); let q = Optional<int>{...p}; q.get();");
+    is_ok("let p = Optional<int>{data: .Value{value: 1}}; p.get(); Optional<int>{data: .Value{value: 1}}.get();");
+
+    // changes
+    is_unknown("if(o.has_value()) { o = some(); o.get(); }", 33);
+    is_unknown("if(o.has_value()) { o.clear(); o.get(); }", 32);
+    is_unknown("if(o.has_value()) { change(mut o); o.get(); }", 36);
+    is_unknown("if(o.has_value() && change(mut o)) { o.get(); }", 38);
+    is_unknown("if(!o.has_value()) return; while(cond()) { o.get(); if(cond()) { o.clear(); } }", 44);
+    is_unknown("if(!o.has_value()) return; while(cond()) { o.get(); if(cond()) { change(mut o); } }", 44);
+    is_ok("if(!o.has_value()) return; while(cond()) { o.get(); var p = some(); p.clear(); }");
+    is_unknown("some().get();", 1);
+    is_unknown("var i = o; if(o.has_value()) { i.get(); }", 32);
+    CHECK(StringEq(check_errors
+    (
+        "enum union U { A { x: int }, B {} } proc f(mut u: U): int { u = .B{}; return 1; } proc g(a: int, b: int) {}\n"
+        "proc main() { var u: U = .A{x: 1}; if(u == .A) { u.x = f(mut u); } u = .A{x: 1}; if(u == .A) { g(u.x, f(mut u)); } }"
+    ),
+    {
+        "main.cz:2:50 This could be changed to another variant by a function that is called in the same statement",
+        "main.cz:2:98 This could be changed to another variant by a function that is called in the same statement"
+    }));
+
+    // variables that are unions, and variants with functions
+    CHECK(StringEq(check_errors("struct A { x: int; func f(): int { return this.x; } } enum union U { A, B {}, C { x: int } } func g(u: U): int { if(u == .A) return u.f() + u.x; if(u != .B) return u.x; return 0; } func main() { g(A{x: 1}); }"), {}));
+    CHECK(StringEq(check_errors("enum union U { A { x: int }, B {} } func main() { var u: U = U.A{x: 1}; let a = u.x; u = .B{}; let b = u.x; }"), {"main.cz:1:106 There is no field named 'x' in U.B"}));
+}
+
+
+TEST_CASE("checker state hints declarations", "[checker]")
+{
+    // promises are checked
+    const auto check_promise = [](const std::string& function)
+    {
+        return check_errors("enum union U { A {}, B {} } struct S { u: U; ok: bool; #imply_var {a: bool => u == .A; both: bool => a && ok;}\n" + function + "\n} func main() {}");
+    };
+    CHECK(StringEq(check_promise("func f(): bool #imply_result(return => a) { if(this.u == .A) return true; return false; }"), {}));
+    CHECK(StringEq(check_promise("func f(): bool #imply_result(return => both) { return this.ok && this.u != .B; }"), {}));
+    CHECK(StringEq(check_promise("func f(): bool #imply_result(return == false => !a) { return this.u == .A; }"), {}));
+    CHECK(StringEq(check_promise("func f(): bool #imply_result(return => a) { return true; }"),
+        {"main.cz:2:52 This could be true, but it isn't known that a", "main.cz:2:16 note: promised here"}));
+    CHECK(StringEq(check_promise("func f(): bool #imply_result(return => a) { return this.u == .B; }"),
+        {"main.cz:2:52 This could be true, but it isn't known that a", "main.cz:2:16 note: promised here"}));
+
+    CHECK(StringEq(check_promise("func f(): int #imply_result(return => a) { return 1; }"), {"main.cz:2:15 'f' needs to have the return type bool to use #imply_result"}));
+    CHECK(StringEq(check_promise("func f() #imply_require(c && u == .C && ok == .A && u && a.b) {}"),
+    {
+        "main.cz:2:25 There is no field or hint variable named 'c' in S",
+        "main.cz:2:30 There is no variant named 'C' in U",
+        "main.cz:2:41 Only unions have variants, but this is bool",
+        "main.cz:2:53 Expected bool but found U",
+        "main.cz:2:58 'a' is a bool, so it has no fields"
+    }));
+    CHECK(StringEq(check_promise("func f() #imply_require(!both) { this.a; }"),
+    {
+        "main.cz:2:25 'both' has more than one condition, so nothing is known when it is false",
+        "main.cz:2:39 'a' can only be used in state hints, it has no value",
+        "main.cz:2:34 This does nothing, only calls can be used as statements"
+    }));
+    CHECK(StringEq(check_errors("struct S { x: bool; #imply_var {a: bool => b; b: bool => a; x: bool => a;} } func main() {}"),
+    {
+        "main.cz:1:47 The condition for 'b' uses itself",
+        "main.cz:1:33 The condition for 'a' uses itself",
+        "main.cz:1:61 'x' is already declared",
+        "main.cz:1:12 note: declared here"
+    }));
+
+    // parameters
+    const auto check_parameter = [](const std::string& body)
+    {
+        return check_errors("enum union U { A { x: int }, B {} } struct S { u: U; #imply_var {a: bool => u == .A;} } struct E #extend S {}\n"
+            "func f(u: U): int #imply_require(u == .A) { return u.x; } func g(s: S): int #imply_require(s.a) { return s.u.x; }\nfunc main() {\n" + body + "\n}");
+    };
+    CHECK(StringEq(check_parameter("f(U.A{x: 1}); let e = E{u: .A{x: 1}}; g(e.S); g(S{u: .A{x: 1}});"), {}));
+    CHECK(StringEq(check_parameter("f(U.B{});"), {"main.cz:4:1 'f' can only be called when it is known that u == .A", "main.cz:2:19 note: required here"}));
+    CHECK(StringEq(check_errors("func f() #imply_require(a) {} func main() {}"), {"main.cz:1:25 There is no parameter named 'a'"}));
+}
+
+
+TEST_CASE("checker variants without a union name", "[checker]")
+{
+    CHECK(StringEq(check_errors("enum union U { A { x: int }, B {} } func f(u: U): U { return u; } func g(): U { return .B{}; } func main() { var u: U = .A{x: 1}; u = .B{}; f(.A{x: 1}); let a = u == .A || .B == u; }"), {}));
+    CHECK(StringEq(check_body("let a = .A{}; let b: int = .A{}; let c: enum union { A {} } = .B{}; let d = 1 == .A;"),
+    {
+        "main.cz:2:9 It isn't known what union this is, add the name before '.' or write the type",
+        "main.cz:2:28 Expected i64 but found a variant",
+        "main.cz:2:63 There is no variant named 'B' in enum union { A }",
+        "main.cz:2:82 Only unions have variants, but this is compared with i64"
+    }));
+}
+
+
+TEST_CASE("checker state hints after a call", "[checker]")
+{
+    const std::string box =
+        "struct Box { u: enum union { Empty {}, Full { x: int } }; #imply_var {full: bool => u == .Full;}\n"
+        "func get(): int #imply_require(full) { return this.u.x; }\n"
+        "proc mut set(x: int) #imply_after(full) { this.u = .Full{x: x}; }\n"
+        "proc mut clear() #imply_after(!full) { this.u = .Empty{}; }\n"
+        "proc mut take(): bool #imply_after(!full) #imply_result(return => !full) { this.clear(); return true; } }\n"
+        "proc fill(mut b: Box, x: int): int #imply_after(b.full) { if(x == 1) { b.set(x); return 1; } while(b.u != .Full) { b.set(2); } return b.get(); }\n";
+    const auto check_box = [&](const std::string& body)
+    {
+        return check_errors(box + "proc main() {\nvar b = Box{u: .Empty{}};\n" + body + "\n}");
+    };
+    const auto is_unknown = [&](const std::string& body, int column)
+    {
+        CHECK(StringEq(check_box(body),
+            {"main.cz:9:" + std::to_string(column) + " 'get' can only be called when it is known that full", "main.cz:2:17 note: required here"}));
+    };
+
+    CHECK(StringEq(check_box("b.set(1); b.get(); let x = b.u.x;"), {}));
+    CHECK(StringEq(check_box("fill(mut b, 1); b.get();"), {}));
+    CHECK(StringEq(check_box("while(true) { b.set(1); b.get(); b.clear(); }"), {}));
+    CHECK(StringEq(check_box("if(fill(mut b, 1) == 1 && b.get() == 1) { b.get(); }"), {}));
+    is_unknown("b.set(1); b.clear(); b.get();", 22);
+    is_unknown("b.set(1); b.take(); b.get();", 21);
+    is_unknown("if(b.u == .Empty) { } else { b.set(1); } b.get();", 42);
+
+    // promises are checked
+    const auto check_promise = [&](const std::string& function)
+    {
+        return check_errors(box + function + "\nfunc main() {}");
+    };
+    const auto is_broken = [&](const std::string& function, int column)
+    {
+        CHECK(StringEq(check_promise(function),
+            {"main.cz:7:" + std::to_string(column) + " 'f' could end here, but it isn't known that b.full", "main.cz:7:20 note: promised here"}));
+    };
+    is_broken("proc f(mut b: Box) #imply_after(b.full) { _ = b; }", 6);
+    is_broken("proc f(mut b: Box) #imply_after(b.full) { b.set(1); b.clear(); }", 6);
+    is_broken("proc f(mut b: Box) #imply_after(b.full) { if(b.u == .Empty) { return; } b.set(1); }", 63);
+    CHECK(StringEq(check_promise("proc f(mut b: Box) #imply_after(b.full) { if(b.u == .Full) { return; } b = Box{u: .Full{x: 1}}; }"), {}));
+    CHECK(StringEq(check_promise("func f(b: Box) #imply_require(b.full) #imply_after(b.full) { _ = b; }"), {}));
+}
+
+
+TEST_CASE("checker state hints when the order isn't decided", "[checker]")
+{
+    const std::string box =
+        "struct Box { u: enum union { Empty {}, Full { x: int } }; ok: bool;\n"
+        "func get(): int #imply_require(u == .Full) { return this.u.x; }\n"
+        "proc mut set(x: int): int #imply_after(u == .Full) { this.u = .Full{x: x}; return x; }\n"
+        "proc mut clear(): int { this.u = .Empty{}; return 1; } }\n"
+        "func add(a: int, b: int): int { return a + b; } struct Two { a: int; b: int; } struct Copy { b: Box; x: int; }\n"
+        "func need(b: Box, x: int): int #imply_require(b.u == .Full) { return b.get() + x; } func copied(c: Copy) #imply_require(c.b.u == .Full) { _ = c; }\n"
+        "func is_true(b: bool, x: int): bool #imply_result(return => b) { _ = x; return b; } func need_ok(b: Box) #imply_require(b.ok) { _ = b; } proc not_ok(mut b: Box): int { b.ok = false; return 1; }\n";
+    const auto check_box = [&](const std::string& body)
+    {
+        return check_errors(box + "proc main() {\nvar b = Box{u: .Empty{}, ok: true};\n" + body + "\n}");
+    };
+    const auto is_ok = [&](const std::string& body)
+    {
+        CHECK(StringEq(check_box(body), {}));
+    };
+    const auto is_unordered = [&](const std::string& body, int column)
+    {
+        const auto where = "main.cz:10:" + std::to_string(column);
+        CHECK(StringEq(check_box(body),
+        {
+            where + " 'get' can only be called when it is known that u == .Full",
+            "main.cz:2:17 note: required here",
+            where + " note: something else in the same statement changes this, and the order isn't decided"
+        }));
+    };
+
+    is_unordered("add(b.set(1), b.get());", 15);
+    is_unordered("b.set(1); add(b.get(), b.clear());", 15);
+    is_unordered("b.set(1); let x = b.clear() + b.get();", 31);
+    is_unordered("let x = Two{a: b.set(1), b: b.get()};", 29);
+    CHECK(StringEq(check_box("b.set(1); let x = b.u.x + b.clear();"),
+        {"main.cz:10:19 This could be changed to another variant by a function that is called in the same statement"}));
+
+    // all of it is known afterwards
+    is_ok("add(b.set(1), 2); b.get(); let x = b.get() + b.get() + b.u.x;");
+    is_ok("var c = b; add(b.set(1), c.set(1)); add(b.get(), c.get()); add(b.get(), c.clear()); b.get();");
+    is_ok("if(b.set(1) == 1 && b.get() == 1) {} b.set(1) |> add($, b.get());");
+    CHECK(check_box("add(b.set(1), b.clear()); b.get();").empty() == false);
+    CHECK(check_box("add(b.clear(), b.set(1)); b.get();").empty() == false);
+
+    // references see the change, but copies might not
+    is_ok("need(b, b.set(1));");
+    CHECK(check_box("copied(Copy{b: b, x: b.set(1)});").empty() == false);
+    CHECK(check_box("let c = Copy{b: b, x: b.set(1)}; copied(c);").empty() == false);
+    is_ok("if(is_true(b.ok, 1)) { need_ok(b); }");
+    CHECK(check_box("if(is_true(b.ok, not_ok(mut b))) { need_ok(b); }").empty() == false);
 }

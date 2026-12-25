@@ -207,6 +207,8 @@ struct Parser
         const auto& name = consume(TokenType::IDENTIFIER, "Expected struct name");
         auto ret = StructDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
 
+        ret.type_parameters = parse_type_parameters();
+
         std::optional<FieldDeclaration> embedded;
         if(match({TokenType::HASH_EXTEND}))
         {
@@ -217,6 +219,11 @@ struct Parser
         consume(TokenType::LEFT_BRACE, embedded ? "Expected '{' after the extended struct" : "Expected '{' or #extend after struct name");
         while(check(TokenType::RIGHT_BRACE) == false)
         {
+            if(match({TokenType::HASH_IMPLY_VAR}))
+            {
+                parse_hint_variables(&ret.hint_variables);
+                continue;
+            }
             auto function_attributes = parse_attributes();
             if(match({TokenType::FUNC, TokenType::PROC}))
             {
@@ -344,20 +351,160 @@ struct Parser
         consume(TokenType::UNION, "Expected 'union' after 'enum'");
         const auto& name = consume(TokenType::IDENTIFIER, "Expected union name");
         auto ret = UnionDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
+        ret.type_parameters = parse_type_parameters();
 
         consume(TokenType::LEFT_BRACE, "Expected '{' after union name");
+        ret.variants = parse_variants();
+        return ret;
+    }
+
+    std::vector<VariantDeclaration>
+    parse_variants()
+    {
+        std::vector<VariantDeclaration> variants;
         while(check(TokenType::RIGHT_BRACE) == false)
         {
-            ret.variants.emplace_back(parse_variant());
+            variants.emplace_back(parse_variant());
             if(match({TokenType::COMMA}) == false)
             {
                 break;
             }
         }
         consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after union variant");
+        return variants;
+    }
 
+    /// The part after the name in `struct Name<T, U>`, empty if it isn't generic.
+    std::vector<TypeParameter>
+    parse_type_parameters()
+    {
+        std::vector<TypeParameter> ret;
+        if(match({TokenType::LESS}))
+        {
+            do
+            {
+                const auto& name = consume(TokenType::IDENTIFIER, "Expected the name of a type parameter");
+                ret.emplace_back(TypeParameter{std::string{name.lexeme}, name.offset});
+            } while(match({TokenType::COMMA}));
+            consume(TokenType::GREATER, "Expected ',' or '>' after type parameter");
+        }
         return ret;
     }
+
+
+    // --------------------------------------------------------------------------------------------
+    // state hints
+
+    /// `{name: bool => condition; ...}`
+    void
+    parse_hint_variables(std::vector<HintVariable>* variables)
+    {
+        consume(TokenType::LEFT_BRACE, "Expected '{' after #imply_var");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            const auto& name = consume(TokenType::IDENTIFIER, "Expected the name of the hint variable");
+            consume(TokenType::COLON, "Expected ':' after the name");
+            const auto& type = consume(TokenType::IDENTIFIER, "Expected type");
+            if(type.lexeme != "bool")
+            {
+                error(type.offset, "Only bool can be used in #imply_var");
+            }
+            consume(TokenType::ARROW, "Expected '=>' after the type");
+            variables->emplace_back(HintVariable{std::string{name.lexeme}, name.offset, parse_hint_condition()});
+            consume_semicolon("hint variable");
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected '}' after hint variables");
+    }
+
+    /// The hints between the return type and the body
+    std::vector<FunctionHint>
+    parse_function_hints()
+    {
+        std::vector<FunctionHint> ret;
+        while(match({TokenType::HASH_IMPLY_AFTER, TokenType::HASH_IMPLY_REQUIRE, TokenType::HASH_IMPLY_RESULT}))
+        {
+            const auto start = previous_offset();
+            const auto kind =
+                previous().type == TokenType::HASH_IMPLY_AFTER ? HintKind::after :
+                previous().type == TokenType::HASH_IMPLY_RESULT ? HintKind::result :
+                HintKind::require;
+            consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {}", tokentype_to_string(previous().type)));
+
+            auto result = true;
+            if(kind == HintKind::result)
+            {
+                consume(TokenType::RETURN, "Expected 'return'");
+                if(match({TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL}))
+                {
+                    const auto is_equal = previous().type == TokenType::EQUAL_EQUAL;
+                    if(match({TokenType::TRUE, TokenType::FALSE}) == false)
+                    {
+                        throw error(peek().offset, fmt::format("Expected true or false but found {}", token_to_string(peek())));
+                    }
+                    result = (previous().type == TokenType::TRUE) == is_equal;
+                }
+                consume(TokenType::ARROW, "Expected '=>' after what is returned");
+            }
+
+            auto condition = parse_hint_condition();
+            consume(TokenType::RIGHT_PAREN, "Expected ')' after the condition");
+            ret.emplace_back(FunctionHint{kind, result, std::move(condition), offset_start_end(start, previous_offset())});
+        }
+        return ret;
+    }
+
+    HintCondition
+    parse_hint_condition()
+    {
+        const auto start = peek().offset;
+        std::vector<HintComparison> comparisons;
+        do
+        {
+            comparisons.emplace_back(parse_hint_comparison());
+        } while(match({TokenType::AND}));
+        return HintCondition{std::move(comparisons), offset_start_end(start, previous_offset())};
+    }
+
+    HintComparison
+    parse_hint_comparison()
+    {
+        const auto start = peek().offset;
+        auto ret = HintComparison{{}, match({TokenType::BANG}) == false, true, start};
+
+        // `.name` is the same as `this.name`
+        match({TokenType::DOT});
+        do
+        {
+            const auto& name = consume(TokenType::IDENTIFIER, "Expected a name in the condition");
+            ret.path.emplace_back(HintName{std::string{name.lexeme}, name.offset});
+        } while(match({TokenType::DOT}));
+
+        if(match({TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL}))
+        {
+            if(previous().type == TokenType::BANG_EQUAL)
+            {
+                ret.is_equal = ret.is_equal == false;
+            }
+            if(match({TokenType::DOT}))
+            {
+                ret.value = std::string{consume(TokenType::IDENTIFIER, "Expected variant name after '.'").lexeme};
+            }
+            else if(match({TokenType::TRUE, TokenType::FALSE}))
+            {
+                ret.value = previous().type == TokenType::TRUE;
+            }
+            else
+            {
+                throw error(peek().offset, fmt::format("Expected .Variant, true or false but found {}", token_to_string(peek())));
+            }
+        }
+        ret.offset = offset_start_end(start, previous_offset());
+        return ret;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // types
 
     TypedefDeclaration
     parse_typedef(std::vector<Attribute> attributes, bool is_exported)
@@ -410,6 +557,18 @@ struct Parser
             return TypeName{"", "", offset_start_end(start, previous_offset()), TypeNameKind::anonymous, std::move(fields)};
         }
 
+        if(match({TokenType::ENUM}))
+        {
+            const auto start = previous_offset();
+            consume(TokenType::UNION, "Expected 'union' after 'enum'");
+            consume(TokenType::LEFT_BRACE, "Expected '{' after union");
+            auto variants = parse_variants();
+            const auto offset = offset_start_end(start, previous_offset());
+            auto ret = TypeName{"", "", offset, TypeNameKind::anonymous_union};
+            ret.onion = std::make_shared<UnionDeclaration>(UnionDeclaration{{}, false, "", offset, std::move(variants)});
+            return ret;
+        }
+
         if(match({TokenType::HASH_AUTO}))
         {
             if(use == TypeUse::field || use == TypeUse::parameter)
@@ -422,16 +581,104 @@ struct Parser
         return parse_named_type();
     }
 
+    /// In a expression the < could also be a operator
     TypeName
-    parse_named_type()
+    parse_named_type(bool is_in_expression = false)
     {
-        const auto& first = consume(TokenType::IDENTIFIER, "Expected type");
+        const auto first = consume(TokenType::IDENTIFIER, "Expected type");
+        auto ret = TypeName{"", std::string{first.lexeme}, first.offset};
+        if(check(TokenType::LESS) && (is_in_expression == false || find_type_arguments_end(current)))
+        {
+            ret.arguments = parse_type_arguments();
+            ret.offset = offset_start_end(first.offset, previous_offset());
+        }
         if(match({TokenType::DOT}))
         {
             const auto& second = consume(TokenType::IDENTIFIER, "Expected variant name after '.'");
-            return TypeName{std::string{first.lexeme}, std::string{second.lexeme}, offset_start_end(first.offset, second.offset)};
+            ret.scope = std::exchange(ret.name, std::string{second.lexeme});
+            ret.offset = offset_start_end(first.offset, second.offset);
         }
-        return TypeName{"", std::string{first.lexeme}, first.offset};
+        return ret;
+    }
+
+    std::vector<TypeName>
+    parse_type_arguments()
+    {
+        std::vector<TypeName> ret;
+        consume(TokenType::LESS, "Expected '<'");
+        do
+        {
+            ret.emplace_back(parse_named_type());
+        } while(match({TokenType::COMMA}));
+
+        if(check(TokenType::GREATER_EQUAL))
+        {
+            // the = belongs to what is after the type, there was no space between them
+            auto& token = tokens[current];
+            token.type = TokenType::EQUAL;
+            token.lexeme = token.lexeme.substr(1);
+            token.offset.start += 1;
+            return ret;
+        }
+        consume(TokenType::GREATER, "Expected ',' or '>' after type argument");
+        return ret;
+    }
+
+    /// Start is the < after a name. Returns the index of what is after the >, or nullopt if this can't be type arguments.
+    std::optional<std::size_t>
+    find_type_arguments_end(std::size_t start) const
+    {
+        std::size_t depth = 0;
+        for(auto index = start; index < tokens.size(); index += 1)
+        {
+            switch(tokens[index].type)
+            {
+            case TokenType::LESS:
+                depth += 1;
+                break;
+            case TokenType::GREATER:
+                depth -= 1;
+                if(depth == 0)
+                {
+                    return index + 1;
+                }
+                break;
+            case TokenType::IDENTIFIER:
+            case TokenType::COMMA:
+            case TokenType::DOT:
+                break;
+            default:
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// Is there a struct literal here? Like `Name{`, `Name.Variant{` or `Name<T>{`
+    bool
+    is_at_struct_literal() const
+    {
+        auto index = current + 1;
+        const auto is_type = [&](TokenType type) { return index < tokens.size() && tokens[index].type == type; };
+        if(is_type(TokenType::LESS))
+        {
+            const auto end = find_type_arguments_end(index);
+            if(end.has_value() == false)
+            {
+                return false;
+            }
+            index = *end;
+        }
+        if(is_type(TokenType::DOT))
+        {
+            index += 1;
+            if(is_type(TokenType::IDENTIFIER) == false)
+            {
+                return false;
+            }
+            index += 1;
+        }
+        return is_type(TokenType::LEFT_BRACE);
     }
 
     std::vector<Attribute>
@@ -532,6 +779,7 @@ struct Parser
         {
             ret.return_type = parse_type(TypeUse::return_type);
         }
+        ret.hints = parse_function_hints();
 
         ret.syntax_error = take_scan_error();
         if(match({TokenType::SEMICOLON}) == false)
@@ -624,12 +872,16 @@ struct Parser
 
         if(match({TokenType::STRUCT}))
         {
-            local_structs.emplace_back(parse_struct(std::move(attributes), false));
+            auto structure = parse_struct(std::move(attributes), false);
+            check_is_not_generic(structure.type_parameters);
+            local_structs.emplace_back(std::move(structure));
             return nullptr;
         }
         if(match({TokenType::ENUM}))
         {
-            local_unions.emplace_back(parse_union(std::move(attributes), false));
+            auto onion = parse_union(std::move(attributes), false);
+            check_is_not_generic(onion.type_parameters);
+            local_unions.emplace_back(std::move(onion));
             return nullptr;
         }
         if(match({TokenType::TYPE, TokenType::ALIAS}))
@@ -646,6 +898,15 @@ struct Parser
         if(match({TokenType::USE})) { return parse_use_statement(); }
 
         return parse_statement();
+    }
+
+    void
+    check_is_not_generic(const std::vector<TypeParameter>& parameters)
+    {
+        if(parameters.empty() == false)
+        {
+            error(parameters[0].offset, "Generic types can't be declared in functions");
+        }
     }
 
     std::shared_ptr<Statement>
@@ -1023,7 +1284,7 @@ struct Parser
             std::optional<TypeName> type;
             if(match({TokenType::HASH_BASE}) == false)
             {
-                type = parse_named_type();
+                type = parse_named_type(true);
             }
             const auto type_offset = type ? type->offset : previous_offset();
             const auto offset = offset_start_end(value->offset, type_offset);
@@ -1095,6 +1356,12 @@ struct Parser
         return arguments;
     }
 
+    static bool
+    is_equality(TokenType type)
+    {
+        return type == TokenType::EQUAL_EQUAL || type == TokenType::BANG_EQUAL;
+    }
+
     std::shared_ptr<Expression>
     parse_primary()
     {
@@ -1105,13 +1372,7 @@ struct Parser
 
         if(check(TokenType::IDENTIFIER))
         {
-            const auto is_struct = peek(1).type == TokenType::LEFT_BRACE;
-            const auto is_variant =
-                   peek(1).type == TokenType::DOT
-                && peek(2).type == TokenType::IDENTIFIER
-                && peek(3).type == TokenType::LEFT_BRACE
-                ;
-            if(is_struct || is_variant)
+            if(is_at_struct_literal())
             {
                 auto type = parse_named_type();
                 const auto start = type.offset;
@@ -1127,7 +1388,18 @@ struct Parser
         {
             // a call to a function that isn't decided yet, the name is optional
             const auto start = previous_offset();
+            const auto is_after_comparison = current > 1 && is_equality(tokens[current - 2].type);
             const auto name = match({TokenType::IDENTIFIER}) ? std::string{previous().lexeme} : "";
+            if(name.empty() == false && (check(TokenType::LEFT_BRACE) || (check(TokenType::LEFT_PAREN) == false && (is_after_comparison || is_equality(peek().type)))))
+            {
+                // a variant in the union that is expected here
+                const auto offset = offset_start_end(start, previous_offset());
+                if(match({TokenType::LEFT_BRACE}))
+                {
+                    return parse_struct_literal(start, TypeName{"", name, offset, TypeNameKind::variant});
+                }
+                return std::make_shared<VariantNameExpression>(offset, new_expr(), name);
+            }
             consume(TokenType::LEFT_PAREN, name.empty() ? "Expected a name or '(' after '.'" : "Expected '(' after the name");
             auto arguments = parse_arguments();
             has_unnamed_calls = true;
