@@ -287,7 +287,7 @@ run(const Arguments& arguments)
     }
     if(error_count > 0)
     {
-        std::cerr << "WARNING: " << error_count << " error(s) were allowed, the program stops if it reaches one of them\n";
+        std::cerr << "WARNING: " << error_count << " error(s) were allowed, the program stops if it reaches code that doesn't work\n";
     }
 
     const auto files = cz::generate_cpp(checked);

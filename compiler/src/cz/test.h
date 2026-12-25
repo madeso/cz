@@ -10,6 +10,8 @@
 #include "cz/printhandler.h"
 
 
+/// Unused variables are errors, but they are added to the warnings with a "error: " before the message.
+/// Most tests have some, and don't care about them.
 /// Collects errors and warnings as `file:line:column message`, notes have a "note: " before the message.
 struct CollectErrors : cz::ErrorHandler
 {
@@ -41,7 +43,7 @@ struct CheckOutput
 CheckOutput
 check_files(const Files& files, const cz::SuggestionOptions& options = {}, cz::AllowedErrors allowed = cz::AllowedErrors::none);
 
-/// Check a single file and ignore the warnings, it can import print from io
+/// Check a single file and ignore the warnings and unused variables, it can import print from io
 std::vector<std::string>
 check_errors(const std::string& source);
 

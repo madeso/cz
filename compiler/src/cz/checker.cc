@@ -48,6 +48,7 @@ struct Usage
     std::string description; // for the warning
     Offset offset;
     bool is_used = false;
+    bool is_variable = false; // it is a error if it isn't used
     bool is_assigned = false; // only for variables
 };
 
@@ -309,9 +310,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     std::size_t
-    add_usage(std::string description, const Offset& offset)
+    add_usage(std::string description, const Offset& offset, bool is_variable = false)
     {
-        usages.emplace_back(Usage{std::move(description), offset});
+        usages.emplace_back(Usage{std::move(description), offset, false, is_variable});
         return usages.size() - 1;
     }
 
@@ -336,11 +337,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             if(usage.is_used == false)
             {
-                reporter->error_handler->on_warning
-                (
-                    usage.offset,
-                    fmt::format("{} is {}", usage.description, usage.is_assigned ? "assigned but never read" : "never used")
-                );
+                const auto message = fmt::format("{} is {}", usage.description, usage.is_assigned ? "assigned but never read" : "never used");
+                if(usage.is_variable)
+                {
+                    reporter->error(usage.offset, message);
+                }
+                else
+                {
+                    reporter->error_handler->on_warning(usage.offset, message);
+                }
             }
         }
     }
@@ -355,6 +360,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(name.starts_with("cz_"))
         {
             reporter->error(offset, "Names starting with 'cz_' are reserved for the compiler");
+        }
+        if(name == ignored_name)
+        {
+            reporter->error(offset, "'_' can't be used as a name here, it is only for things that are ignored");
         }
     }
 
@@ -1350,10 +1359,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return nullptr;
     }
 
-    /// Returns true if the name is a variable outside of the use section, and reports it.
+    /// Returns true if the name can't be read, and reports it.
+    /// It is either ignored or a variable outside of the use section.
     bool
     report_if_hidden(const std::string& name, const Offset& offset)
     {
+        if(name == ignored_name)
+        {
+            reporter->error(offset, "'_' is ignored, so it has no value");
+            return true;
+        }
+
         const auto* hidden = find_local(name) == nullptr ? find_local_or_hidden(name) : nullptr;
         if(hidden == nullptr)
         {
@@ -1385,6 +1401,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     declare_local(const std::string& name, Local local, bool is_unused)
     {
+        if(name == ignored_name)
+        {
+            if(local.kind != LocalKind::parameter && local.kind != LocalKind::case_binding)
+            {
+                reporter->error(local.offset, "A variable can't be named '_', write _ = value; to ignore a value");
+            }
+            return;
+        }
         check_name(name, local.offset);
         if(const auto* found = find_local_or_hidden(name); found != nullptr)
         {
@@ -1401,7 +1425,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(is_unused == false)
         {
             const auto kind = local.kind == LocalKind::parameter ? "parameter" : "variable";
-            local.usage = add_usage(fmt::format("The {} '{}'", kind, name), local.offset);
+            local.usage = add_usage(fmt::format("The {} '{}'", kind, name), local.offset, true);
         }
         scopes.back().insert({name, local});
     }
@@ -2409,7 +2433,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             local.is_mutable = variable.is_mutable;
             local.listed_usage = is_unused
                 ? std::nullopt
-                : std::optional{add_usage(fmt::format("The variable '{}' in the use section", variable.name), variable.offset)};
+                : std::optional{add_usage(fmt::format("The variable '{}' in the use section", variable.name), variable.offset, true)};
             listed.insert({variable.name, local});
         }
 
@@ -2563,6 +2587,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_assign_statement(const AssignStatement& x) override
     {
+        if(is_ignored(x))
+        {
+            if(check(*x.value, std::nullopt).kind == TypeKind::nothing)
+            {
+                reporter->error(x.value->offset, "This doesn't return a value, so there is nothing to ignore");
+            }
+            return;
+        }
+
         // assigning to a local variable isn't a use, but a mut parameter is visible to the caller
         const auto place = find_place(*x.target);
         const auto usage = place && place->root->kind != LocalKind::parameter ? place->root->usage : std::nullopt;

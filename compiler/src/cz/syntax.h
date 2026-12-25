@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cz/ints.h"
@@ -17,6 +18,9 @@ namespace cz
 
 struct Expression;
 struct Statement;
+
+/// The name of a parameter or value that isn't used, it can be used many times but it can't be read.
+constexpr std::string_view ignored_name = "_";
 
 enum class VariableKind
 {

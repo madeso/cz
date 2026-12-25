@@ -67,4 +67,4 @@ func foo(x: int, y: int): int
 - `with` can be skipped if there is nothing to export.
 - A variable in the section can't have the same name as one outside of it, even if it isn't listed.
 - A section has to be directly in a block, `if(a) use (b) {}` needs `{}` around the section.
-- A listed variable that isn't used in the section gives a warning, unless it has the `[unused]` attribute.
+- A listed variable that isn't used in the section is a error, unless it has the `[unused]` attribute.

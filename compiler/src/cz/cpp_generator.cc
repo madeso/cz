@@ -352,7 +352,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 parameter.type.is_passed_by_value() ? type :
                 "const " + type + "&",
                 // the names could be the error
-                x.error ? "" : " " + cpp_name(parameter.name)
+                x.error || parameter.name == ignored_name ? "" : " " + cpp_name(parameter.name)
             ));
         }
         return fmt::format("{} {}({})", type_name(x.return_type), cpp_name(x.declaration->name), fmt::join(parameters, ", "));
@@ -627,6 +627,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_assign_statement(const AssignStatement& x) override
     {
+        if(is_ignored(x))
+        {
+            out.line(fmt::format("static_cast<void>({});", generate(*x.value)));
+            return;
+        }
         out.line(fmt::format("{} {} {};", generate(*x.target), tokentype_to_string(x.op), generate(*x.value)));
     }
 
@@ -654,7 +659,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
             out.line(fmt::format("case {}: // {}", case_info.variant_index, c.variant));
             out.begin();
-            if(c.binding)
+            if(c.binding && c.binding->name == ignored_name)
+            {
+                // nothing to declare
+            }
+            else if(c.binding)
             {
                 out.line(fmt::format("[[maybe_unused]] const auto {} = {};", cpp_name(c.binding->name), value));
             }

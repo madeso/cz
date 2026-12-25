@@ -24,7 +24,7 @@ fun fun_c([in, out] f32 x);
 
 ### Unused things
 
-The proof of concept compiler warns about private things that are never used: functions, types, consts, imports, parameters and local variables. The `[unused]` attribute removes the warning.
+The proof of concept compiler warns about private things that are never used: functions, types, consts and imports. Parameters and local variables that are never used are errors. The `[unused]` attribute removes both.
 
 ```c
 func on_click(x: int, [unused] y: int): bool { return x > 10; }

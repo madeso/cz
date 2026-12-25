@@ -485,6 +485,15 @@ always_returns(const std::vector<std::shared_ptr<Statement>>& statements)
 }
 
 
+bool
+is_ignored(const AssignStatement& statement)
+{
+    return statement.op == TokenType::EQUAL
+        && statement.target->get_type() == ExpressionType::variable_expression
+        && static_cast<const VariableExpression&>(*statement.target).name == ignored_name;
+}
+
+
 const Expression&
 skip_grouping(const Expression& expression)
 {

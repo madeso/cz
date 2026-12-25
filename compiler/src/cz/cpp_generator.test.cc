@@ -346,6 +346,16 @@ TEST_CASE("generate structs in functions and fields", "[generator]")
 }
 
 
+TEST_CASE("generate ignored", "[generator]")
+{
+    const auto source = find_file(generate({{"main.cz", "func f(_: int, a: string, _: string): int { _ = a; return 1; } func main() { _ = f(1, \"\", \"\"); }"}}), "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("f([[maybe_unused]] std::int64_t, [[maybe_unused]] const std::string& a, [[maybe_unused]] const std::string&)") != std::string::npos);
+    CHECK(source.find("        static_cast<void>(a);\n") != std::string::npos);
+    CHECK(source.find("        static_cast<void>(cz_main::f(std::int64_t{1}, ") != std::string::npos);
+}
+
+
 TEST_CASE("generate typedefs", "[generator]")
 {
     CHECK(StringEq(generate_body("type A = i32; alias B = A; let a: B = 1; let b = a #as #base + 2;"),

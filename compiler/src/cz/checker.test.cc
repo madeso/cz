@@ -301,7 +301,7 @@ TEST_CASE("checker structs in functions", "[checker]")
     // content
     CHECK(StringEq(check_errors("func main() { struct A { b: B; } struct B { a: struct { a: A; }; } }"), {"main.cz:1:48 This struct contains itself"}));
     CHECK(StringEq(check_files({{"main.cz", "func main() { struct A {} [unused] struct B {} struct C {} let c = C{}; }"}}).warnings,
-        {"main.cz:1:22 The struct 'A' is never used", "main.cz:1:64 The variable 'c' is never used"}));
+        {"main.cz:1:22 The struct 'A' is never used", "main.cz:1:64 error: The variable 'c' is never used"}));
 }
 
 
@@ -674,11 +674,11 @@ TEST_CASE("checker use sections", "[checker]")
     CHECK(StringEq(check_files({{"main.cz",
         "func main() { var a = 1; var b = 1; let c = 1;\nuse (a, mut b, c) { b = 1; use (c) {} let d = 1; } with (export e = 1; [unused] export f = 1;); if(a + c == 1) return; }"}}).warnings,
     {
-        "main.cz:1:30 The variable 'b' is assigned but never read",
-        "main.cz:2:6 The variable 'a' in the use section is never used",
-        "main.cz:2:33 The variable 'c' in the use section is never used",
-        "main.cz:2:43 The variable 'd' is never used",
-        "main.cz:2:65 The variable 'e' is never used"
+        "main.cz:1:30 error: The variable 'b' is assigned but never read",
+        "main.cz:2:6 error: The variable 'a' in the use section is never used",
+        "main.cz:2:33 error: The variable 'c' in the use section is never used",
+        "main.cz:2:43 error: The variable 'd' is never used",
+        "main.cz:2:65 error: The variable 'e' is never used"
     }));
 }
 
@@ -762,7 +762,7 @@ TEST_CASE("checker unions", "[checker]")
 
     // the value only needs a name if it is used
     CHECK(StringEq(check_files({{"main.cz", shapes + "func main() { switch(s()) { case P: case C(a): let b = a; main(); case E: } }"}}).warnings,
-        {"main.cz:2:52 The variable 'b' is never used"}));
+        {"main.cz:2:52 error: The variable 'b' is never used"}));
     CHECK(StringEq(check_errors(shapes + "struct H { s: S; } func main() { let h = H{s: s()}; switch(h.s) { case P: let x = h.s.x; case C: case E: } }"),
         {"main.cz:2:87 Use a switch with case X(name) to get values from the union 'S'"}));
 
@@ -878,8 +878,8 @@ TEST_CASE("checker unused", "[checker]")
         "func main() { f(); d3(c3); }"
     ),
     {
-        "main.cz:2:16 The parameter 's' is never used",
-        "main.cz:3:9 The parameter 'a' is never used"
+        "main.cz:2:16 error: The parameter 's' is never used",
+        "main.cz:3:9 error: The parameter 'a' is never used"
     }));
 
     // a function that only is used by itself
@@ -887,7 +887,7 @@ TEST_CASE("checker unused", "[checker]")
 
     // locals
     CHECK(StringEq(check_warnings("func main() {\nlet a = 1;\nvar b = 1; b = 2; b += 1;\nvar c = 1; c = c + 1;\n[unused] let d = 1;\n}"),
-        {"main.cz:2:5 The variable 'a' is never used", "main.cz:3:5 The variable 'b' is assigned but never read"}));
+        {"main.cz:2:5 error: The variable 'a' is never used", "main.cz:3:5 error: The variable 'b' is assigned but never read"}));
 
     // parameters
     CHECK(StringEq(check_warnings
@@ -896,7 +896,7 @@ TEST_CASE("checker unused", "[checker]")
         "proc d(mut e: int) { e = 1; }\n"
         "[cpp(code: \"\")] func f(g: int);\n"
         "func main() { var x = 1; d(mut x); a(1, 2); f(1); }"
-    ), {"main.cz:1:8 The parameter 'b' is never used"}));
+    ), {"main.cz:1:8 error: The parameter 'b' is never used"}));
 
     // cases
     CHECK(StringEq(check_warnings
@@ -909,10 +909,54 @@ TEST_CASE("checker unused", "[checker]")
         "case D(d): [unused] let e = d.d;\n"
         "}\n"
         "var g = f(); switch(g) { case B: g.b = 1; case C: case D: } }"
-    ), {"main.cz:4:8 The variable 'b' is never used"}));
+    ), {"main.cz:4:8 error: The variable 'b' is never used"}));
 
     // errors hide the warnings
     CHECK(StringEq(check_files({{"main.cz", "func main() { let a = 1; b(); }"}}).warnings, {}));
+}
+
+
+TEST_CASE("checker ignored", "[checker]")
+{
+    const auto check_ignored = [](const std::string& body)
+    {
+        return check_files
+        ({{
+            "main.cz",
+            "enum union U { A {}, B { x: int } } func f(_: int, _: string, c: int): int { return c; } proc nothing() {} proc inc(mut _: int) {}\n"
+            "proc main() {\n" + body + "\n}"
+        }}, {}, cz::AllowedErrors::all);
+    };
+
+    const auto ok = check_ignored("_ = f(1, \"\", 2); _ = 1 |> f($, \"\", $); let u: U = U.A{}; switch(u) { case A(_): case B(_): } var a = 1; inc(mut a); _ = 1; nothing();");
+    CHECK(StringEq(ok.errors, {}));
+    CHECK(StringEq(ok.warnings, {}));
+
+    CHECK(StringEq(check_ignored("_ = nothing();").errors, {"main.cz:3:5 This doesn't return a value, so there is nothing to ignore"}));
+    CHECK(StringEq(check_ignored("let a = _; _ += 1; _.x = 1; _(); inc(mut _); use (_) {}").errors,
+    {
+        "main.cz:3:9 '_' is ignored, so it has no value",
+        "main.cz:3:12 '_' is ignored, so it has no value",
+        "main.cz:3:20 '_' is ignored, so it has no value",
+        "main.cz:3:29 '_' is ignored, so it has no value",
+        "main.cz:3:42 '_' is ignored, so it has no value",
+        "main.cz:3:51 '_' is ignored, so it has no value"
+    }));
+    CHECK(StringEq(check_ignored("let _ = 1; var _ = 2;").errors,
+    {
+        "main.cz:3:5 A variable can't be named '_', write _ = value; to ignore a value",
+        "main.cz:3:16 A variable can't be named '_', write _ = value; to ignore a value"
+    }));
+
+    const std::string name = " '_' can't be used as a name here, it is only for things that are ignored";
+    CHECK(StringEq(check_errors("func _() {} func main() {}"), {"main.cz:1:6" + name}));
+    CHECK(StringEq(check_errors("struct S { _: int; } func main() {}"), {"main.cz:1:12" + name}));
+
+    // unused variables are errors, unlike other unused things
+    const auto unused = check_files({{"main.cz", "func f(a: int) {} func main() { let b = 1; f(1); }"}});
+    CHECK(unused.checked.errors == 2);
+    CHECK(StringEq(unused.warnings, {"main.cz:1:8 error: The parameter 'a' is never used", "main.cz:1:37 error: The variable 'b' is never used"}));
+    CHECK(check_files({{"main.cz", "func f() {} func main() {}"}}).checked.errors == 0);
 }
 
 
