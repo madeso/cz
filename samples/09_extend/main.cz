@@ -1,0 +1,35 @@
+from io import print;
+from convert import string_from_int;
+from animals import Named, Animal, greet, rename;
+
+struct Dog #extend Animal { age: int; }
+
+const default_dog = Dog{name: "Dog", legs: 4, age: 0};
+
+proc show(dog: Dog)
+{
+    // the fields from both Animal and Named can be used directly
+    print(dog.name + ": " + string_from_int(dog.legs) + " legs, " + string_from_int(dog.age) + " years\n");
+}
+
+proc main()
+{
+    show(default_dog);
+
+    let named = Named{name: "Fido"};
+    let animal = Animal{...named, legs: 4}; // copy all fields from named
+    var dog = Dog{...animal, age: 3};
+    show(dog);
+
+    dog.age += dog.legs;
+    dog.legs = 3;
+    show(dog);
+
+    // fields after ... replace the copied value
+    show(Dog{...default_dog, name: "Rex"});
+
+    // the extended struct has a name too, so it can be used in functions that don't know about dogs
+    print(greet(dog.Named) + "\n");
+    rename(mut dog.Named, "Old " + dog.name);
+    print(greet(dog.Animal.Named) + "\n");
+}

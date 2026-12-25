@@ -201,8 +201,19 @@ struct Parser
         const auto& name = consume(TokenType::IDENTIFIER, "Expected struct name");
         auto ret = StructDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
 
-        consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
+        std::optional<FieldDeclaration> embedded;
+        if(match({TokenType::HASH_EXTEND}))
+        {
+            auto type = parse_named_type();
+            embedded = FieldDeclaration{type.name, type.offset, type, true};
+        }
+
+        consume(TokenType::LEFT_BRACE, embedded ? "Expected '{' after the extended struct" : "Expected '{' or #extend after struct name");
         ret.fields = parse_struct_fields();
+        if(embedded)
+        {
+            ret.fields.insert(ret.fields.begin(), std::move(*embedded));
+        }
 
         return ret;
     }
@@ -994,9 +1005,29 @@ struct Parser
     std::shared_ptr<Expression>
     parse_struct_literal(const Offset& start, std::optional<TypeName> type)
     {
+        std::shared_ptr<Expression> spread;
+        if(match({TokenType::ELLIPSIS}))
+        {
+            spread = parse_expression();
+            if(match({TokenType::COMMA}) == false && check(TokenType::RIGHT_BRACE) == false)
+            {
+                throw error(peek().offset, fmt::format("Expected ',' or '}}' after the value to copy but found {}", token_to_string(peek())));
+            }
+        }
+
         std::vector<FieldInitializer> fields;
         while(check(TokenType::RIGHT_BRACE) == false)
         {
+            if(match({TokenType::ELLIPSIS}))
+            {
+                error(previous_offset(), "Only the first thing in a struct can be a value to copy");
+                parse_expression();
+                if(match({TokenType::COMMA}) == false)
+                {
+                    break;
+                }
+                continue;
+            }
             const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
             consume(TokenType::COLON, "Expected ':' after field name");
             fields.emplace_back(FieldInitializer{std::string{name.lexeme}, name.offset, parse_expression()});
@@ -1009,7 +1040,7 @@ struct Parser
 
         return std::make_shared<StructLiteralExpression>
         (
-            offset_start_end(start, previous_offset()), new_expr(), std::move(type), std::move(fields)
+            offset_start_end(start, previous_offset()), new_expr(), std::move(type), std::move(spread), std::move(fields)
         );
     }
 

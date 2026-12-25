@@ -121,6 +121,18 @@ TEST_CASE("parser statements", "[parser]")
 }
 
 
+TEST_CASE("parser extend", "[parser]")
+{
+    CHECK(StringEq(parse("struct A #extend B { x: int; } func f() { struct C #extend U.D {} }").ast,
+        "(module (struct A (extend B) x:int) (func f (params) (struct C (extend U.D)) ({})))"));
+    CHECK(StringEq(parse("struct A #extend { }").errors, {"main.cz:1:18 Expected type but found '{'"}));
+
+    CHECK(StringEq(parse_body("let a = A{...b, x: 1}; a = {...c.d};"), "(let a (new A (... (get b)) (x 1))) (= (get a) (new _ (... (. (get c) d))))"));
+    CHECK(StringEq(parse_body("let a = A{x: 1, ...b};"), "main.cz:1:27 Only the first thing in a struct can be a value to copy\n"));
+    CHECK(StringEq(parse_body("let a = A{...b x: 1};"), "main.cz:1:26 Expected ',' or '}' after the value to copy but found 'x'\nmain.cz:1:31 Expected a declaration but found ';'\n"));
+}
+
+
 TEST_CASE("parser use sections", "[parser]")
 {
     CHECK(StringEq(parse_body("use () {}"), "(use (variables) ({}))"));

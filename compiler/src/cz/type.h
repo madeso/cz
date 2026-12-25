@@ -48,7 +48,12 @@ struct FieldInfo
 {
     std::string name;
     Type type;
+    Offset offset;
+    bool is_embedded = false; // from #extend, the fields in it can be used as if they were declared in this struct
 };
+
+/// From a field in a struct, to a field in what it extends
+using FieldPath = std::vector<const FieldInfo*>;
 
 struct StructInfo
 {
@@ -64,7 +69,18 @@ struct StructInfo
     /// Can the name only be used in the function it was declared in, or not at all?
     bool is_local() const;
 
+    /// Doesn't look in extended structs
     const FieldInfo* find_field(const std::string& field_name) const;
+
+    /// Also looks in extended structs. Returns a empty path if there is no such field.
+    FieldPath find_path(const std::string& field_name) const;
+
+    /// The struct this extends, or null. It could be a error, then we don't know what fields there are.
+    const FieldInfo* find_embedded() const;
+    bool has_unknown_fields() const;
+
+    /// Is it the same struct, or does it extend it directly or indirectly?
+    bool is_or_extends(const StructInfo* other) const;
 };
 
 struct UnionInfo

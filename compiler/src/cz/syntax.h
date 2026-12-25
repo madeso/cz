@@ -61,6 +61,7 @@ struct FieldDeclaration
     std::string name;
     Offset offset;
     TypeName type;
+    bool is_embedded = false; // from `#extend`, always first and has the same name as the type
 };
 
 struct Argument

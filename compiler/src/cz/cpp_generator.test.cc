@@ -346,6 +346,37 @@ TEST_CASE("generate structs in functions and fields", "[generator]")
 }
 
 
+TEST_CASE("generate extend", "[generator]")
+{
+    const auto files = generate
+    ({{
+        "main.cz",
+        "struct C #extend B { z: int; } struct B #extend A { y: int; } struct A { x: int; }"
+        "const a = A{x: 1}; const b = B{...a, x: 2, y: 3};"
+        "func main() { var c = C{...b, z: 4}; c = C{...a, y: 5, z: 6}; c = C{x: 7, y: 8, z: 9}; c = C{...c, x: c.y, z: 10}; c.x = c.B.A.x; }"
+    }});
+
+    const auto header = find_file(files, "main.hpp");
+    CHECK(header.find("    struct B\n    {\n        cz_main::A A;\n        std::int64_t y;\n    };\n") != std::string::npos);
+    CHECK(header.find
+    (
+        "cz_main::B{[](cz_main::A cz_spread_0) -> cz_main::A { cz_spread_0.x = std::int64_t{2}; return cz_spread_0; }(cz_main::a), std::int64_t{3}};"
+    ) != std::string::npos);
+
+    const auto source = find_file(files, "main.cpp");
+    const auto contains = [&source](const std::string& text)
+    {
+        CAPTURE(source);
+        CHECK(source.find(text) != std::string::npos);
+    };
+    contains(" c = cz_main::C{cz_main::b, std::int64_t{4}};");
+    contains(" c = cz_main::C{cz_main::B{cz_main::a, std::int64_t{5}}, std::int64_t{6}};");
+    contains(" c = cz_main::C{cz_main::B{cz_main::A{std::int64_t{7}}, std::int64_t{8}}, std::int64_t{9}};");
+    contains("-> cz_main::C { cz_spread_3.B.A.x = c.B.y; cz_spread_3.z = std::int64_t{10}; return cz_spread_3; }(c);");
+    contains("c.B.A.x = c.B.A.x;");
+}
+
+
 TEST_CASE("generate use sections", "[generator]")
 {
     CHECK(StringEq(generate_body("var a = 1; use (mut a) { let b = a; a = 2; } with (export b = ...; export c: i32 = 3;); a = b;"),

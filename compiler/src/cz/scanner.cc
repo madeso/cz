@@ -63,7 +63,8 @@ keyword_or_identifier(std::string_view str)
         {"var", TokenType::VAR},
         {"while", TokenType::WHILE},
         {"with", TokenType::WITH},
-        {"#auto", TokenType::HASH_AUTO}
+        {"#auto", TokenType::HASH_AUTO},
+        {"#extend", TokenType::HASH_EXTEND}
     };
 
     const auto found = keywords.find(str);

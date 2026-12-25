@@ -66,6 +66,51 @@ StructInfo::find_field(const std::string& field_name) const
 }
 
 
+FieldPath
+StructInfo::find_path(const std::string& field_name) const
+{
+    if(const auto* field = find_field(field_name))
+    {
+        return {field};
+    }
+
+    const auto* embedded = find_embedded();
+    if(embedded == nullptr || embedded->type.structure == nullptr)
+    {
+        return {};
+    }
+    auto path = embedded->type.structure->find_path(field_name);
+    if(path.empty() == false)
+    {
+        path.insert(path.begin(), embedded);
+    }
+    return path;
+}
+
+
+const FieldInfo*
+StructInfo::find_embedded() const
+{
+    return fields.empty() == false && fields[0].is_embedded ? &fields[0] : nullptr;
+}
+
+
+bool
+StructInfo::has_unknown_fields() const
+{
+    const auto* embedded = find_embedded();
+    return embedded != nullptr && (embedded->type.structure == nullptr || embedded->type.structure->has_unknown_fields());
+}
+
+
+bool
+StructInfo::is_or_extends(const StructInfo* other) const
+{
+    const auto* embedded = find_embedded();
+    return this == other || (embedded != nullptr && embedded->type.structure != nullptr && embedded->type.structure->is_or_extends(other));
+}
+
+
 std::optional<std::size_t>
 UnionInfo::find_variant(const std::string& variant_name) const
 {

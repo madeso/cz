@@ -128,6 +128,7 @@ type_name(const Type& type)
 std::string narrow_name(std::size_t id) { return fmt::format("cz_case_{}", id); }
 std::string pipeline_name(std::size_t id) { return fmt::format("cz_pipe_{}", id); }
 std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", id); }
+std::string spread_name(std::size_t id) { return fmt::format("cz_spread_{}", id); }
 std::string export_name(std::size_t id) { return fmt::format("cz_export_{}", id); }
 
 
@@ -219,6 +220,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     Output out;
     bool can_capture = false; // is the current expression inside of a function?
     std::size_t next_export_id = 0;
+    std::size_t next_spread_id = 0;
     bool has_errors = false; // is there something that fails in the source?
 
     explicit ModuleGenerator(const CheckedModule& m)
@@ -792,17 +794,46 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_getproperty_expression(const GetPropertyExpression& x) override
     {
-        return fmt::format("{}.{}", generate(*x.object), cpp_name(x.name));
+        const auto type = module.expression_types.at(x.object->uid.value);
+        return generate(*x.object) + generate_path(type.structure->find_path(x.name));
+    }
+
+    static std::string
+    generate_path(const FieldPath& path)
+    {
+        std::string ret;
+        for(const auto* field: path)
+        {
+            ret += "." + cpp_name(field->name);
+        }
+        return ret;
     }
 
     std::string
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
+        const auto* spread = x.spread ? module.expression_types.at(x.spread->uid.value).structure : nullptr;
+        return generate_struct(x, module.struct_literals.at(x.uid.value), spread);
+    }
+
+    /// The structure is either what the literal creates or something it extends
+    std::string
+    generate_struct(const StructLiteralExpression& x, const StructInfo* structure, const StructInfo* spread)
+    {
+        if(structure == spread)
+        {
+            return generate_spread(x, structure);
+        }
+
         // C++ needs the values in the same order as the fields
-        const auto* structure = module.struct_literals.at(x.uid.value);
         std::vector<std::string> values;
         for(const auto& field: structure->fields)
         {
+            if(field.is_embedded)
+            {
+                values.emplace_back(generate_struct(x, field.type.structure, spread));
+                continue;
+            }
             const auto found = std::find_if(x.fields.begin(), x.fields.end(), [&](const FieldInitializer& initializer)
             {
                 return initializer.name == field.name;
@@ -811,6 +842,35 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             values.emplace_back(generate(*found->value));
         }
         return fmt::format("{}{{{}}}", type_name(type_from_struct(structure)), fmt::join(values, ", "));
+    }
+
+    /// Copy the value, and change the fields that have a new value
+    std::string
+    generate_spread(const StructLiteralExpression& x, const StructInfo* structure)
+    {
+        const auto value = generate(*x.spread);
+        const auto copy = spread_name(next_spread_id++);
+
+        // see pipeline
+        const auto capture = can_capture ? "[&]" : "[]";
+        const auto could_capture = std::exchange(can_capture, true);
+        std::string changes;
+        for(const auto& field: x.fields)
+        {
+            const auto path = structure->find_path(field.name);
+            if(path.empty() == false)
+            {
+                changes += fmt::format("{}{} = {}; ", copy, generate_path(path), generate(*field.value));
+            }
+        }
+        can_capture = could_capture;
+
+        if(changes.empty())
+        {
+            return value;
+        }
+        const auto type = type_name(type_from_struct(structure));
+        return fmt::format("{}({} {}) -> {} {{ {}return {}; }}({})", capture, type, copy, type, changes, copy, value);
     }
 
     std::string

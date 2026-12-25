@@ -44,7 +44,7 @@ TEST_CASE("checker accepts valid code", "[checker]")
         }
 
         proc grow(mut p: Point) { p.x += 1; }
-        proc swap(mut a: int, mut b: int) { let c = a; a = b; b = c; }
+        proc swap(mut x: int, mut y: int) { let z = x; x = y; y = z; }
         func forever(): int { while(true) {} }
         func sign(x: i32): i32 { if(x < 0) { return -1; } else return 1; }
 
@@ -375,6 +375,119 @@ TEST_CASE("checker continues after errors that are allowed", "[checker]")
         "main.cz:1:27 Expected expression but found ';'",
         "main.cz:1:41 #auto can only be used for variables and return types"
     }));
+}
+
+
+TEST_CASE("checker variables with the same name as a const", "[checker]")
+{
+    const std::string message = " There is already a const named 'b'";
+    const std::string note = "main.cz:1:7 note: declared here";
+    const auto check_const = [](const std::string& code)
+    {
+        return check_errors("const b = 1; enum union U { A { x: int } }\n" + code);
+    };
+
+    // the type is from the variable, so there are no other errors
+    CHECK(StringEq(check_const("func f(b: string): string { return b; } func main() {}"), {"main.cz:2:8" + message, note}));
+    CHECK(StringEq(check_const("func main() { let b = true; if(b) { } }"), {"main.cz:2:19" + message, note}));
+    CHECK(StringEq(check_const("func main() { const b = 2; }"), {"main.cz:2:21" + message, note}));
+    CHECK(StringEq(check_const("func f(u: U): int { switch(u) { case A(b): return b.x; } } func main() {}"), {"main.cz:2:40" + message, note}));
+    CHECK(StringEq(check_const("func main() { use () { } with (export b = 1;); }"), {"main.cz:2:39" + message, note}));
+
+    // fields are fine
+    CHECK(StringEq(check_const("struct S { b: int; } func main() { let s = S{b: b}; }"), {}));
+
+    // imported
+    CHECK(StringEq(check_files
+    ({
+        {"main.cz", "from a import b; func main() { let b = 2; }"},
+        {"a.cz", "export const b = 1; const c = 1; func f() { let d = c; }"}
+    }).errors, {"main.cz:1:36" + message, "main.cz:1:15 note: declared here"}));
+    CHECK(StringEq(check_files
+    ({
+        {"main.cz", "from a import b; func main() { let c = b; }"},
+        {"a.cz", "export const b = 1; const c = 1;"}
+    }).errors, {}));
+}
+
+
+TEST_CASE("checker extend", "[checker]")
+{
+    const auto check_extend = [](const std::string& body)
+    {
+        return check_errors
+        (
+            "struct A { x: int; } struct B #extend A { y: int; } struct C #extend B { z: A; } struct Other {} proc inc(mut a: A, b: int, c: A) { a.x += b + c.x; }\n"
+            "proc main() { let a = A{x: 1}; var b = B{...a, y: 2}; var c = C{...b, z: a};\n" + body + "\n}"
+        );
+    };
+
+    CHECK(StringEq(check_extend("b.x = b.y + c.x + c.A.x + c.B.A.x; b.A = a; c.B = b; b = B{x: 1, y: 2}; b = c.B; let d: A = c.A; inc(mut b.A, b.y, c.A);"), {}));
+    CHECK(StringEq(check_extend("c = C{...a, y: 1, z: a}; c = C{x: 1, y: 1, z: a}; c = C{...c}; c = C{...c, x: 3, z: A{...c.A}}; c = C{...b, x: 1, z: a};"), {}));
+    CHECK(StringEq(check_errors("struct A { x: int; } const a = A{x: 1}; const b = A{...a}; func main() { let s: struct { x: int; y: int; } = {x: 1, y: 2}; let t: #auto = s; var u = s; u = {...t, x: 2}; }"), {}));
+
+    // values
+    CHECK(StringEq(check_extend("c = C{...a}; c = C{y: 1};"),
+    {
+        "main.cz:3:5 The field 'y' needs a value",
+        "main.cz:3:5 The field 'z' needs a value",
+        "main.cz:3:18 The field 'x' needs a value",
+        "main.cz:3:18 The field 'z' needs a value"
+    }));
+    CHECK(StringEq(check_extend("b = B{...c, y: 1}; b = B{...1, y: 1}; b = B{...d, y: 1}; b = B{...Other{}, y: 1};"),
+    {
+        "main.cz:3:10 Can't copy the fields, C isn't the same as B or something it extends",
+        "main.cz:3:29 Can't copy the fields, i64 isn't the same as B or something it extends",
+        "main.cz:3:48 There is no variable named 'd'",
+        "main.cz:3:67 Can't copy the fields, Other isn't the same as B or something it extends"
+    }));
+    CHECK(StringEq(check_extend("b = B{A: a, x: 1, y: 2};"), {"main.cz:3:7 'A' is extended, start with ...value to copy all fields from it"}));
+    CHECK(StringEq(check_errors("struct A { x: int; } func f(): A { return A{x: 1}; } const a = A{...f()}; func main() { let b = a; f(); }"),
+        {"main.cz:1:69 There is no function named 'f'", "main.cz:1:69 A const can't call functions"}));
+
+    // it isn't the same type
+    CHECK(StringEq(check_extend("let d: A = c; inc(mut b, 1, a);"),
+    {
+        "main.cz:3:12 Expected A but found C",
+        "main.cz:3:12 note: C extends A, add .A after the value to use only that part",
+        "main.cz:3:23 Expected A but found B",
+        "main.cz:3:23 note: B extends A, add .A after the value to use only that part"
+    }));
+
+    // a field is a part of the extended struct
+    CHECK(StringEq(check_extend("inc(mut c.A, 1, c.B.A); inc(mut c.A, 1, c.z);"),
+        {"main.cz:3:17 'c' is used by more than one argument, and one of them is mut"}));
+    CHECK(StringEq(check_errors("struct A { s: string; } struct B #extend A {} proc f(mut a: A, s: string) { a.s = s; } func main() { var b = B{s: \"\"}; f(mut b.A, b.s); }"),
+        {"main.cz:1:131 'b' is used by more than one argument, and one of them is mut"}));
+
+    // declarations
+    CHECK(StringEq(check_errors("struct A { x: int; } struct B #extend A { } struct C #extend B { x: int; A: int; B: int; } func main() { let c = C{x: 1}; }"),
+    {
+        "main.cz:1:82 There is already a field named 'B'",
+        "main.cz:1:66 There is already a field named 'x' in the extended 'B'",
+        "main.cz:1:12 note: declared here",
+        "main.cz:1:74 There is already a field named 'A' in the extended 'B'",
+        "main.cz:1:39 note: declared here",
+        "main.cz:1:114 The field 'A' needs a value"
+    }));
+    CHECK(StringEq(check_errors("enum union U { V { x: int } } struct A #extend U {} struct B #extend int {} struct C #extend U.V {} func main() { let c = C{x: 1}; let v = c.V.x + c.x; }"),
+    {
+        "main.cz:1:48 Only structs can be extended, but U isn't a struct",
+        "main.cz:1:70 Only structs can be extended, but i64 isn't a struct"
+    }));
+    CHECK(StringEq(check_errors("struct A #extend B {} struct B #extend A {} struct C #extend C {} func main() {}"),
+        {"main.cz:1:30 'B' contains itself", "main.cz:1:52 'C' contains itself"}));
+
+    // only one error if it isn't known what is extended
+    CHECK(StringEq(check_errors("struct A #extend B { x: int; } func main() { let a = A{x: 1, y: 2}; let b = A{...a}; let c = a.z + 1; }"),
+        {"main.cz:1:18 There is no type named 'B'"}));
+
+    // structs in functions and other modules
+    CHECK(StringEq(check_files
+    ({
+        {"main.cz", "from a import B, get; func main() { struct D #extend C { d: int; } struct C #extend B { c: int; } let d = D{...get(), c: 1, d: 2}; let x: int = d.x + d.A.x + d.C.c; }"},
+        {"a.cz", "export struct A { x: int; } export struct B #extend A { y: int; } export func get(): B { return B{x: 1, y: 2}; }"}
+    }).errors, {}));
 }
 
 

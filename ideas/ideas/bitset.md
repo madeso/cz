@@ -19,7 +19,7 @@ bitset u32 c = a | b;
 ```
 
 ```cpp
-bitset enum Bits {
+bitset(u32) enum Bits {
     A,
     B,
     C

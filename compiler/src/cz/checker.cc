@@ -611,7 +611,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->error(field.offset, fmt::format("There is already a field named '{}'", field.name));
                 continue;
             }
-            info->fields.emplace_back(FieldInfo{field.name, resolve_or_declare_type(field.type, field.name)});
+            auto type = resolve_or_declare_type(field.type, field.name);
+            if(field.is_embedded && type.is_error() == false && type.kind != TypeKind::structure)
+            {
+                reporter->error(field.offset, fmt::format("Only structs can be extended, but {} isn't a struct", type.to_string()));
+                type = {};
+            }
+            info->fields.emplace_back(FieldInfo{field.name, type, field.offset, field.is_embedded});
         }
     }
 
@@ -757,6 +763,26 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         local_types.insert({name, LocalType{SymbolEntry{symbol, offset}, usage}});
     }
 
+    /// The extended struct needs to be sorted, so it has no cycles.
+    void
+    check_extended_names(const StructInfo& structure)
+    {
+        const auto* embedded = structure.find_embedded();
+        if(embedded == nullptr || embedded->type.structure == nullptr)
+        {
+            return;
+        }
+        for(const auto& field: structure.fields)
+        {
+            const auto path = embedded->type.structure->find_path(field.name);
+            if(path.empty() == false)
+            {
+                reporter->error(field.offset, fmt::format("There is already a field named '{}' in the extended '{}'", field.name, embedded->type.to_string()));
+                reporter->note(path.back()->offset, "declared here");
+            }
+        }
+    }
+
     /// returns false if the type contains itself
     bool
     sort_type(const TypeInfo& type)
@@ -799,6 +825,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             auto* onion = const_cast<UnionInfo*>(std::get<const UnionInfo*>(type));
             const auto removed = std::erase_if(onion->variants, [this](const StructInfo* variant) { return sort_type(variant) == false; });
             is_ok = removed == 0;
+        }
+
+        if(const auto* const* structure = std::get_if<const StructInfo*>(&type))
+        {
+            check_extended_names(**structure);
         }
 
         if(is_ok == false)
@@ -896,6 +927,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_constant(*static_cast<const GetPropertyExpression&>(expression).object);
             break;
         case ExpressionType::structliteral_expression:
+            if(const auto& spread = static_cast<const StructLiteralExpression&>(expression).spread)
+            {
+                check_constant(*spread);
+            }
             for(const auto& field: static_cast<const StructLiteralExpression&>(expression).fields)
             {
                 check_constant(*field.value);
@@ -1248,6 +1283,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->note(found->offset, "declared here");
             return;
         }
+        if(const auto* symbol = find_entry(symbols, name); symbol != nullptr && std::holds_alternative<const ConstInfo*>(symbol->symbol))
+        {
+            // still declare it, to not get more errors when it is used
+            reporter->error(local.offset, fmt::format("There is already a const named '{}'", name));
+            reporter->note(symbol->offset, "declared here");
+        }
         if(is_unused == false)
         {
             const auto kind = local.kind == LocalKind::parameter ? "parameter" : "variable";
@@ -1274,6 +1315,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             auto place = find_place(*property.object);
             if(place)
             {
+                // a.x could be a part of a.Extended
+                const auto type = result->expression_types.find(property.object->uid.value);
+                if(type != result->expression_types.end() && type->second.kind == TypeKind::structure)
+                {
+                    auto path = type->second.structure->find_path(property.name);
+                    if(path.empty() == false)
+                    {
+                        path.pop_back();
+                    }
+                    for(const auto* embedded: path)
+                    {
+                        place->path.emplace_back(embedded->name);
+                    }
+                }
                 place->path.emplace_back(property.name);
             }
             return place;
@@ -1353,6 +1408,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         report_wrong_type(expression, type, expected.to_string());
         explain_similar_types(type, expected);
+        explain_extended(expression, type, expected);
+    }
+
+    void
+    explain_extended(const Expression& expression, const Type& type, const Type& expected)
+    {
+        if(type.kind == TypeKind::structure && expected.kind == TypeKind::structure && type.structure->is_or_extends(expected.structure))
+        {
+            reporter->note
+            (
+                expression.offset,
+                fmt::format("{} extends {}, add .{} after the value to use only that part", type.to_string(), expected.to_string(), expected.structure->name)
+            );
+        }
     }
 
     void
@@ -1691,14 +1760,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
 
-        const auto* field = type.kind == TypeKind::structure ? type.structure->find_field(x.name) : nullptr;
-        if(field == nullptr)
+        const auto path = type.kind == TypeKind::structure ? type.structure->find_path(x.name) : FieldPath{};
+        if(path.empty())
         {
+            if(type.kind == TypeKind::structure && type.structure->has_unknown_fields())
+            {
+                // the error is already reported
+                return {};
+            }
             reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type.to_string()));
             return {};
         }
 
-        return field->type;
+        return path.back()->type;
     }
 
     /// The type is decided by where the literal is used. Returns a struct or a error.
@@ -1729,6 +1803,29 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return type;
     }
 
+    void
+    check_missing_fields(const StructInfo& structure, const StructInfo* spread, const std::unordered_set<std::string>& names, const Offset& offset)
+    {
+        if(&structure == spread)
+        {
+            return;
+        }
+        for(const auto& field: structure.fields)
+        {
+            if(field.is_embedded)
+            {
+                if(field.type.structure != nullptr)
+                {
+                    check_missing_fields(*field.type.structure, spread, names, offset);
+                }
+            }
+            else if(names.contains(field.name) == false)
+            {
+                reporter->error(offset, fmt::format("The field '{}' needs a value", field.name));
+            }
+        }
+    }
+
     Type
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
@@ -1740,13 +1837,39 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(x.type->offset, fmt::format("{} isn't a struct", type.to_string()));
         }
 
+        const auto has_unknown_fields = structure != nullptr && structure->has_unknown_fields();
+        if(has_unknown_fields)
+        {
+            reporter->mark_as_failed(describe_error(x.offset, "This depends on something that has a error"));
+        }
+
+        const auto spread_type = x.spread ? check(*x.spread, std::nullopt) : Type{};
+        auto is_spread_ok = x.spread == nullptr;
+        if(spread_type.is_error() == false && structure != nullptr)
+        {
+            is_spread_ok = spread_type.kind == TypeKind::structure && structure->is_or_extends(spread_type.structure);
+            if(is_spread_ok == false && has_unknown_fields == false)
+            {
+                reporter->error
+                (
+                    x.spread->offset,
+                    fmt::format("Can't copy the fields, {} isn't the same as {} or something it extends", spread_type.to_string(), type.to_string())
+                );
+            }
+        }
+
         std::unordered_set<std::string> names;
         for(const auto& field: x.fields)
         {
-            const auto* info = structure != nullptr ? structure->find_field(field.name) : nullptr;
+            const auto path = structure != nullptr ? structure->find_path(field.name) : FieldPath{};
+            const auto* info = path.empty() ? nullptr : path.back();
             check_convertible(*field.value, info != nullptr ? info->type : Type{});
 
-            if(structure != nullptr && info == nullptr)
+            if(info != nullptr && info->is_embedded)
+            {
+                reporter->error(field.name_offset, fmt::format("'{}' is extended, start with ...value to copy all fields from it", field.name));
+            }
+            if(structure != nullptr && info == nullptr && has_unknown_fields == false)
             {
                 reporter->error(field.name_offset, fmt::format("There is no field named '{}' in {}", field.name, type.to_string()));
             }
@@ -1761,12 +1884,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
 
-        for(const auto& field: structure->fields)
+        // if the value to copy has a error, then we don't know what is missing
+        if(is_spread_ok)
         {
-            if(names.contains(field.name) == false)
-            {
-                reporter->error(x.type ? x.type->offset : x.offset, fmt::format("The field '{}' needs a value", field.name));
-            }
+            check_missing_fields(*structure, spread_type.structure, names, x.type ? x.type->offset : x.offset);
         }
 
         result->struct_literals.insert({x.uid.value, structure});
@@ -1853,6 +1974,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(type.is_error() == false && parameter.type.is_error() == false && type != parameter.type)
             {
                 report_wrong_type(value, type, parameter.type.to_string());
+                explain_extended(value, type, parameter.type);
             }
 
             if(auto place = check_mutable(value, "modify"))

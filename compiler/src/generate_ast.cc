@@ -342,6 +342,7 @@ write_code
                 "StructLiteral",
                 {
                     {"std::optional<TypeName>", "type"},
+                    {"Expression", "spread"}, // null if there is no ...value
                     {"std::vector<FieldInitializer>", "fields"}
                 }
             }

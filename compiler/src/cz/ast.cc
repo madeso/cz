@@ -143,7 +143,9 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         for(const auto& field: fields)
         {
-            children->emplace_back(fmt::format("{}:{}", field.name, type_to_string(field.type)));
+            children->emplace_back(field.is_embedded
+                ? parenthesize("extend", {type_to_string(field.type)})
+                : fmt::format("{}:{}", field.name, type_to_string(field.type)));
         }
     }
 
@@ -382,6 +384,10 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
         std::vector<std::string> children = {x.type ? type_to_string(*x.type) : "_"};
+        if(x.spread)
+        {
+            children.emplace_back(parenthesize("...", {x.spread->accept(this)}));
+        }
         for(const auto& field: x.fields)
         {
             children.emplace_back(parenthesize(field.name, {field.value->accept(this)}));

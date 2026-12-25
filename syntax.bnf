@@ -4,7 +4,7 @@ declaration    -> import | attributes* "export"? ( struct | union | constDecl | 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* IDENTIFIER ;
 
-struct         -> "struct" IDENTIFIER "{" ( field ";" )* "}" ;
+struct         -> "struct" IDENTIFIER ( "#extend" type )? "{" ( field ";" )* "}" ;
 union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> IDENTIFIER ":" ( type | anonymous ) ;
@@ -51,6 +51,7 @@ arguments      -> argument ( "," argument )* ;
 argument       -> "mut"? expression ;
 primary        -> literal | structLiteral | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
 unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
-structLiteral  -> type? "{" ( fieldValue ( "," fieldValue )* ","? )? "}" ;
+structLiteral  -> type? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;
+spread         -> "..." expression ;
 fieldValue     -> IDENTIFIER ":" expression ;
 literal        -> "true" | "false" | NUMBER | STRING ;

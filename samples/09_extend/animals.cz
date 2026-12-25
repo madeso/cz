@@ -1,0 +1,14 @@
+export struct Named { name: string; }
+
+// has the fields from Named, and its own
+export struct Animal #extend Named { legs: int; }
+
+export func greet(named: Named): string
+{
+    return "Hello " + named.name;
+}
+
+export proc rename(mut named: Named, name: string)
+{
+    named.name = name;
+}
