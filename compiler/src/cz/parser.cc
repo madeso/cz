@@ -1,0 +1,926 @@
+#include "cz/parser.h"
+
+#include <cassert>
+#include <initializer_list>
+
+#include <fmt/format.h>
+
+#include "cz/errorhandler.h"
+
+
+namespace cz { namespace {
+
+
+struct ParseError{};
+
+
+Offset
+offset_start_end(const Offset& start, const Offset& end)
+{
+    assert(start.source == end.source);
+    return {start.source, start.start, end.end};
+}
+
+
+std::string
+token_to_string(const Token& token)
+{
+    switch(token.type)
+    {
+    case TokenType::EOF: return "end of file";
+    case TokenType::STRING: return "string";
+    default: return fmt::format("'{}'", token.lexeme);
+    }
+}
+
+
+struct Parser
+{
+    std::vector<Token> tokens;
+    ErrorHandler* error_handler;
+    std::size_t current = 0;
+    int error_count = 0;
+
+    u64 next_statement_uid = 0;
+    u64 next_expression_uid = 0;
+
+
+    // --------------------------------------------------------------------------------------------
+    // constructor
+
+    explicit Parser(std::vector<Token> t, ErrorHandler* eh)
+        : tokens(std::move(t))
+        , error_handler(eh)
+    {
+        assert(tokens.empty() == false && tokens.back().type == TokenType::EOF);
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // util functions
+
+    StatementId new_stmt() { return {next_statement_uid++}; }
+    ExpressionId new_expr() { return {next_expression_uid++}; }
+
+
+    // --------------------------------------------------------------------------------------------
+    // declarations
+
+    std::shared_ptr<Module>
+    parse_module(const std::string& name)
+    {
+        auto module = std::make_shared<Module>();
+        module->name = name;
+        module->source = tokens.back().offset.source;
+
+        while(is_at_end() == false)
+        {
+            try
+            {
+                parse_declaration(module.get());
+            }
+            catch(const ParseError&)
+            {
+                synchronize_to_declaration();
+            }
+        }
+
+        return module;
+    }
+
+    void
+    parse_declaration(Module* module)
+    {
+        if(match({TokenType::FROM}))
+        {
+            module->imports.emplace_back(parse_import());
+        }
+        else if(match({TokenType::STRUCT}))
+        {
+            module->structs.emplace_back(parse_struct());
+        }
+        else if(match({TokenType::ENUM}))
+        {
+            module->unions.emplace_back(parse_union());
+        }
+        else if(match({TokenType::CONST}))
+        {
+            module->consts.emplace_back(parse_var_declaration(VariableKind::const_variable));
+        }
+        else if(check(TokenType::LEFT_BRACKET) || check(TokenType::FUNC) || check(TokenType::PROC))
+        {
+            module->functions.emplace_back(parse_function());
+        }
+        else if(check(TokenType::LET) || check(TokenType::MUT))
+        {
+            throw error(peek().offset, "Only const variables are allowed outside of functions");
+        }
+        else
+        {
+            throw error(peek().offset, fmt::format("Expected a declaration but found {}", token_to_string(peek())));
+        }
+    }
+
+    ImportDeclaration
+    parse_import()
+    {
+        const auto& module = consume(TokenType::IDENTIFIER, "Expected module name after 'from'");
+        auto ret = ImportDeclaration{false, std::string{module.lexeme}, module.offset, {}};
+
+        if(match({TokenType::EXPORT}))
+        {
+            ret.is_export = true;
+        }
+        else
+        {
+            consume(TokenType::IMPORT, "Expected 'import' or 'export' after module name");
+        }
+
+        do
+        {
+            const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected name to {}", ret.is_export ? "export" : "import"));
+            ret.names.emplace_back(ImportedName{std::string{name.lexeme}, name.offset});
+        } while(match({TokenType::COMMA}));
+        consume_semicolon(ret.is_export ? "export" : "import");
+
+        return ret;
+    }
+
+    StructDeclaration
+    parse_struct()
+    {
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected struct name");
+        auto ret = StructDeclaration{std::string{name.lexeme}, name.offset, {}};
+
+        consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            ret.fields.emplace_back(parse_field());
+            consume_semicolon("struct field");
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected '}' after struct fields");
+
+        return ret;
+    }
+
+    FieldDeclaration
+    parse_field()
+    {
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
+        consume(TokenType::COLON, "Expected ':' after field name");
+        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type()};
+    }
+
+    UnionDeclaration
+    parse_union()
+    {
+        consume(TokenType::UNION, "Expected 'union' after 'enum'");
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected union name");
+        auto ret = UnionDeclaration{std::string{name.lexeme}, name.offset, {}};
+
+        consume(TokenType::LEFT_BRACE, "Expected '{' after union name");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            ret.variants.emplace_back(parse_variant());
+            if(match({TokenType::COMMA}) == false)
+            {
+                break;
+            }
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after union variant");
+
+        return ret;
+    }
+
+    VariantDeclaration
+    parse_variant()
+    {
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected variant name");
+        auto ret = VariantDeclaration{std::string{name.lexeme}, name.offset, std::nullopt};
+
+        if(match({TokenType::LEFT_BRACE}))
+        {
+            ret.fields.emplace();
+            while(check(TokenType::RIGHT_BRACE) == false)
+            {
+                ret.fields->emplace_back(parse_field());
+                if(match({TokenType::COMMA}) == false)
+                {
+                    break;
+                }
+            }
+            consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after variant field");
+        }
+
+        return ret;
+    }
+
+    TypeName
+    parse_type()
+    {
+        const auto& first = consume(TokenType::IDENTIFIER, "Expected type");
+        if(match({TokenType::DOT}))
+        {
+            const auto& second = consume(TokenType::IDENTIFIER, "Expected variant name after '.'");
+            return TypeName{std::string{first.lexeme}, std::string{second.lexeme}, offset_start_end(first.offset, second.offset)};
+        }
+        return TypeName{"", std::string{first.lexeme}, first.offset};
+    }
+
+    std::vector<Attribute>
+    parse_attributes()
+    {
+        std::vector<Attribute> ret;
+        while(match({TokenType::LEFT_BRACKET}))
+        {
+            do
+            {
+                ret.emplace_back(parse_attribute());
+            } while(match({TokenType::COMMA}));
+            consume(TokenType::RIGHT_BRACKET, "Expected ']' after attribute");
+        }
+        return ret;
+    }
+
+    Attribute
+    parse_attribute()
+    {
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected attribute name");
+        auto ret = Attribute{std::string{name.lexeme}, name.offset, {}};
+
+        if(match({TokenType::LEFT_PAREN}))
+        {
+            if(check(TokenType::RIGHT_PAREN) == false)
+            {
+                do
+                {
+                    const auto& argument = consume(TokenType::IDENTIFIER, "Expected attribute argument name");
+                    consume(TokenType::COLON, "Expected ':' after attribute argument name");
+                    ret.arguments.emplace_back(AttributeArgument{std::string{argument.lexeme}, argument.offset, parse_literal()});
+                } while(match({TokenType::COMMA}));
+            }
+            consume(TokenType::RIGHT_PAREN, "Expected ')' after attribute arguments");
+        }
+
+        return ret;
+    }
+
+    Literal
+    parse_literal()
+    {
+        auto literal = parse_literal_or_none();
+        if(std::holds_alternative<std::monostate>(literal))
+        {
+            throw error(peek().offset, fmt::format("Expected a string, number or bool but found {}", token_to_string(peek())));
+        }
+        return literal;
+    }
+
+    Literal
+    parse_literal_or_none()
+    {
+        if(match({TokenType::FALSE})) { return false; }
+        if(match({TokenType::TRUE})) { return true; }
+        if(match({TokenType::NUMBER_INT, TokenType::NUMBER_FLOAT, TokenType::STRING})) { return previous().literal; }
+        return std::monostate{};
+    }
+
+    FunctionDeclaration
+    parse_function()
+    {
+        auto attributes = parse_attributes();
+
+        if(match({TokenType::FUNC, TokenType::PROC}) == false)
+        {
+            throw error(peek().offset, "Expected 'func' or 'proc' after attributes");
+        }
+        const auto kind = previous().type == TokenType::FUNC ? FunctionKind::func : FunctionKind::proc;
+        const auto kind_name = kind == FunctionKind::func ? "function" : "procedure";
+
+        const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected {} name", kind_name));
+        auto ret = FunctionDeclaration
+        {
+            std::move(attributes), kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt
+        };
+
+        consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {} name", kind_name));
+        if(check(TokenType::RIGHT_PAREN) == false)
+        {
+            do
+            {
+                const auto is_mut = match({TokenType::MUT});
+                const auto& parameter = consume(TokenType::IDENTIFIER, "Expected parameter name");
+                consume(TokenType::COLON, "Expected ':' after parameter name");
+                ret.parameters.emplace_back(ParameterDeclaration
+                {
+                    is_mut, std::string{parameter.lexeme}, parameter.offset, parse_type()
+                });
+            } while(match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after parameters");
+
+        if(match({TokenType::COLON}))
+        {
+            ret.return_type = parse_type();
+        }
+
+        if(match({TokenType::SEMICOLON}) == false)
+        {
+            consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
+            ret.body = parse_block_to_statements();
+        }
+
+        return ret;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // statements
+
+    std::shared_ptr<VarStatement>
+    parse_var_declaration(VariableKind kind)
+    {
+        const auto start = previous_offset();
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected variable name");
+
+        std::optional<TypeName> type;
+        if(match({TokenType::COLON}))
+        {
+            type = parse_type();
+        }
+
+        consume(TokenType::EQUAL, "Expected '=', variables need a initial value");
+        auto initializer = parse_expression();
+
+        consume_semicolon("variable declaration");
+        return std::make_shared<VarStatement>
+        (
+            offset_start_end(start, previous_offset()), new_stmt(),
+            kind, std::string{name.lexeme}, name.offset, std::move(type), std::move(initializer)
+        );
+    }
+
+    std::shared_ptr<Statement>
+    parse_statement_or_variable()
+    {
+        if(match({TokenType::MUT})) { return parse_var_declaration(VariableKind::mut_variable); }
+        if(match({TokenType::LET})) { return parse_var_declaration(VariableKind::let_variable); }
+        if(match({TokenType::CONST})) { return parse_var_declaration(VariableKind::const_variable); }
+
+        return parse_statement();
+    }
+
+    std::shared_ptr<Statement>
+    parse_statement()
+    {
+        if(match({TokenType::IF})) { return parse_if_statement(); }
+        if(match({TokenType::RETURN})) { return parse_return_statement(); }
+        if(match({TokenType::WHILE})) { return parse_while_statement(); }
+        if(match({TokenType::SWITCH})) { return parse_switch_statement(); }
+        if(match({TokenType::LEFT_BRACE})) { return parse_block_statement(); }
+
+        return parse_expression_or_assign_statement();
+    }
+
+    std::shared_ptr<Statement>
+    parse_return_statement()
+    {
+        const auto start = previous_offset();
+
+        std::shared_ptr<Expression> value;
+        if(check(TokenType::SEMICOLON) == false)
+        {
+            value = parse_expression();
+        }
+
+        consume_semicolon("return");
+        return std::make_shared<ReturnStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(value));
+    }
+
+    std::shared_ptr<Statement>
+    parse_while_statement()
+    {
+        const auto start = previous_offset();
+        consume(TokenType::LEFT_PAREN, "Expected '(' after while");
+        auto condition = parse_expression();
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after while condition");
+
+        auto body = parse_statement();
+
+        return std::make_shared<WhileStatement>
+        (
+            offset_start_end(start, previous_offset()), new_stmt(), std::move(condition), std::move(body)
+        );
+    }
+
+    std::shared_ptr<Statement>
+    parse_if_statement()
+    {
+        const auto start = previous_offset();
+        consume(TokenType::LEFT_PAREN, "Expected '(' after if");
+        auto condition = parse_expression();
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after if condition");
+
+        auto then_branch = parse_statement();
+        std::shared_ptr<Statement> else_branch;
+        if(match({TokenType::ELSE}))
+        {
+            else_branch = parse_statement();
+        }
+
+        return std::make_shared<IfStatement>
+        (
+            offset_start_end(start, previous_offset()), new_stmt(),
+            std::move(condition), std::move(then_branch), std::move(else_branch)
+        );
+    }
+
+    std::shared_ptr<Statement>
+    parse_switch_statement()
+    {
+        const auto start = previous_offset();
+        consume(TokenType::LEFT_PAREN, "Expected '(' after switch");
+        auto subject = parse_expression();
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after switch subject");
+        const auto end = previous_offset();
+
+        consume(TokenType::LEFT_BRACE, "Expected '{' before switch cases");
+        std::vector<SwitchCase> cases;
+        while(match({TokenType::CASE}))
+        {
+            const auto& variant = consume(TokenType::IDENTIFIER, "Expected variant name after 'case'");
+            auto c = SwitchCase{std::string{variant.lexeme}, variant.offset, std::nullopt, {}};
+
+            if(match({TokenType::LEFT_PAREN}))
+            {
+                const auto& binding = consume(TokenType::IDENTIFIER, "Expected a name for the value");
+                c.binding = SwitchBinding{std::string{binding.lexeme}, binding.offset};
+                consume(TokenType::RIGHT_PAREN, "Expected ')' after the name of the value");
+            }
+
+            consume(TokenType::COLON, "Expected ':' after case");
+            c.body = parse_statements();
+            cases.emplace_back(std::move(c));
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected 'case' or '}' in switch");
+
+        // use the head as the location, since missing cases are reported there
+        return std::make_shared<SwitchStatement>(offset_start_end(start, end), new_stmt(), std::move(subject), std::move(cases));
+    }
+
+    /// parse until something that can't be in a block
+    std::vector<std::shared_ptr<Statement>>
+    parse_statements()
+    {
+        std::vector<std::shared_ptr<Statement>> statements;
+        while(check(TokenType::RIGHT_BRACE) == false && check(TokenType::CASE) == false && is_at_declaration_or_end() == false)
+        {
+            try
+            {
+                statements.emplace_back(parse_statement_or_variable());
+            }
+            catch(const ParseError&)
+            {
+                synchronize_to_statement();
+            }
+        }
+        return statements;
+    }
+
+    std::vector<std::shared_ptr<Statement>>
+    parse_block_to_statements()
+    {
+        auto statements = parse_statements();
+        consume(TokenType::RIGHT_BRACE, "Expected '}' after block");
+        return statements;
+    }
+
+    std::shared_ptr<Statement>
+    parse_block_statement()
+    {
+        const auto start = previous_offset();
+        auto statements = parse_block_to_statements();
+        return std::make_shared<BlockStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(statements));
+    }
+
+    std::shared_ptr<Statement>
+    parse_expression_or_assign_statement()
+    {
+        auto expression = parse_expression();
+        const auto start = expression->offset;
+
+        if(match
+        ({
+            TokenType::EQUAL, TokenType::PLUSEQ, TokenType::MINUSEQ,
+            TokenType::STAREQ, TokenType::SLASHEQ, TokenType::PERCENTEQ
+        }))
+        {
+            const auto op = previous().type;
+            auto value = parse_expression();
+            consume_semicolon("assignment");
+            return std::make_shared<AssignStatement>
+            (
+                offset_start_end(start, previous_offset()), new_stmt(), std::move(expression), op, std::move(value)
+            );
+        }
+
+        consume_semicolon("expression");
+        return std::make_shared<ExpressionStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(expression));
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // expressions
+
+    std::shared_ptr<Expression>
+    parse_expression()
+    {
+        return parse_or();
+    }
+
+    using ParseFunction = std::shared_ptr<Expression> (Parser::*)();
+
+    template<typename T>
+    std::shared_ptr<Expression>
+    make_binary(const Offset& offset, std::shared_ptr<Expression> left, const Token& op, std::shared_ptr<Expression> right)
+    {
+        if constexpr(std::is_same_v<T, BinaryExpression>)
+        {
+            return std::make_shared<T>(offset, new_expr(), std::move(left), op.type, op.offset, std::move(right));
+        }
+        else
+        {
+            return std::make_shared<T>(offset, new_expr(), std::move(left), op.type, std::move(right));
+        }
+    }
+
+    /// left associative operators with the same precedence
+    template<typename T>
+    std::shared_ptr<Expression>
+    parse_binary(std::initializer_list<TokenType> operators, ParseFunction parse_operand)
+    {
+        auto left = (this->*parse_operand)();
+
+        while(match(operators))
+        {
+            const auto& op = previous();
+            auto right = (this->*parse_operand)();
+            const auto offset = offset_start_end(left->offset, right->offset);
+            left = make_binary<T>(offset, std::move(left), op, std::move(right));
+        }
+
+        return left;
+    }
+
+    std::shared_ptr<Expression>
+    parse_or()
+    {
+        return parse_binary<LogicalExpression>({TokenType::OR}, &Parser::parse_and);
+    }
+
+    std::shared_ptr<Expression>
+    parse_and()
+    {
+        return parse_binary<LogicalExpression>({TokenType::AND}, &Parser::parse_equality);
+    }
+
+    std::shared_ptr<Expression>
+    parse_equality()
+    {
+        return parse_binary<BinaryExpression>({TokenType::BANG_EQUAL, TokenType::EQUAL_EQUAL}, &Parser::parse_comparison);
+    }
+
+    std::shared_ptr<Expression>
+    parse_comparison()
+    {
+        return parse_binary<BinaryExpression>
+        (
+            {TokenType::GREATER, TokenType::GREATER_EQUAL, TokenType::LESS, TokenType::LESS_EQUAL},
+            &Parser::parse_term
+        );
+    }
+
+    std::shared_ptr<Expression>
+    parse_term()
+    {
+        return parse_binary<BinaryExpression>({TokenType::MINUS, TokenType::PLUS}, &Parser::parse_factor);
+    }
+
+    std::shared_ptr<Expression>
+    parse_factor()
+    {
+        return parse_binary<BinaryExpression>({TokenType::SLASH, TokenType::STAR, TokenType::PERCENT}, &Parser::parse_unary);
+    }
+
+    std::shared_ptr<Expression>
+    parse_unary()
+    {
+        if(match({TokenType::BANG, TokenType::MINUS}))
+        {
+            const auto& op = previous();
+            auto right = parse_unary();
+            const auto offset = offset_start_end(op.offset, right->offset);
+            return std::make_shared<UnaryExpression>(offset, new_expr(), op.type, std::move(right));
+        }
+
+        return parse_call();
+    }
+
+    std::shared_ptr<Expression>
+    parse_call()
+    {
+        auto expr = parse_primary();
+
+        while(true)
+        {
+            if(match({TokenType::LEFT_PAREN}))
+            {
+                auto arguments = parse_arguments();
+                const auto offset = offset_start_end(expr->offset, previous_offset());
+                expr = std::make_shared<CallExpression>(offset, new_expr(), std::move(expr), std::move(arguments));
+            }
+            else if(match({TokenType::DOT}))
+            {
+                const auto& name = consume(TokenType::IDENTIFIER, "Expected field name after '.'");
+                const auto offset = offset_start_end(expr->offset, name.offset);
+                expr = std::make_shared<GetPropertyExpression>(offset, new_expr(), std::move(expr), std::string{name.lexeme}, name.offset);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return expr;
+    }
+
+    std::vector<Argument>
+    parse_arguments()
+    {
+        std::vector<Argument> arguments;
+        if(check(TokenType::RIGHT_PAREN) == false)
+        {
+            do
+            {
+                std::optional<Offset> mut;
+                if(match({TokenType::MUT}))
+                {
+                    mut = previous_offset();
+                }
+                arguments.emplace_back(Argument{std::move(mut), parse_expression()});
+            } while(match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after arguments");
+
+        return arguments;
+    }
+
+    std::shared_ptr<Expression>
+    parse_primary()
+    {
+        if(auto literal = parse_literal_or_none(); std::holds_alternative<std::monostate>(literal) == false)
+        {
+            return std::make_shared<LiteralExpression>(previous_offset(), new_expr(), std::move(literal));
+        }
+
+        if(check(TokenType::IDENTIFIER))
+        {
+            const auto is_struct = peek(1).type == TokenType::LEFT_BRACE;
+            const auto is_variant =
+                   peek(1).type == TokenType::DOT
+                && peek(2).type == TokenType::IDENTIFIER
+                && peek(3).type == TokenType::LEFT_BRACE
+                ;
+            if(is_struct || is_variant)
+            {
+                return parse_struct_literal();
+            }
+
+            const auto& name = advance();
+            return std::make_shared<VariableExpression>(name.offset, new_expr(), std::string{name.lexeme});
+        }
+
+        if(match({TokenType::LEFT_PAREN}))
+        {
+            const auto start = previous_offset();
+            auto expr = parse_expression();
+            consume(TokenType::RIGHT_PAREN, "Expected ')' after expression");
+            return std::make_shared<GroupingExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(expr));
+        }
+
+        throw error(peek().offset, fmt::format("Expected expression but found {}", token_to_string(peek())));
+    }
+
+    std::shared_ptr<Expression>
+    parse_struct_literal()
+    {
+        auto type = parse_type();
+        const auto start = type.offset;
+
+        std::vector<FieldInitializer> fields;
+        consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
+            consume(TokenType::COLON, "Expected ':' after field name");
+            fields.emplace_back(FieldInitializer{std::string{name.lexeme}, name.offset, parse_expression()});
+            if(match({TokenType::COMMA}) == false)
+            {
+                break;
+            }
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after field value");
+
+        return std::make_shared<StructLiteralExpression>
+        (
+            offset_start_end(start, previous_offset()), new_expr(), std::move(type), std::move(fields)
+        );
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // token functions
+
+    /// This checks to see if the current token has any of the given types.
+    /// If so, it consumes the token and returns true.
+    /// Otherwise, it returns false and leaves the current token alone.
+    bool
+    match(std::initializer_list<TokenType> types)
+    {
+        for(const TokenType type: types)
+        {
+            if(check(type))
+            {
+                advance();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool
+    check(TokenType type) const
+    {
+        return is_at_end() == false && peek().type == type;
+    }
+
+    /// consumes the current token and returns it
+    const Token&
+    advance()
+    {
+        if(is_at_end() == false)
+        {
+            current += 1;
+        }
+
+        return previous();
+    }
+
+    bool
+    is_at_end() const
+    {
+        return peek().type == TokenType::EOF;
+    }
+
+    const Token&
+    peek(std::size_t steps = 0) const
+    {
+        const auto index = current + steps;
+        return index < tokens.size() ? tokens[index] : tokens.back();
+    }
+
+    const Token&
+    previous() const
+    {
+        assert(current != 0);
+        return tokens[current - 1];
+    }
+
+    Offset
+    previous_offset() const
+    {
+        return previous().offset;
+    }
+
+    void
+    consume_semicolon(std::string_view after)
+    {
+        if(match({TokenType::SEMICOLON}) == false)
+        {
+            // point to where the semicolon should have been
+            const auto end = previous_offset();
+            throw error({end.source, end.end}, fmt::format("Missing ';' after {}", after));
+        }
+    }
+
+    const Token&
+    consume(TokenType type, const std::string& message)
+    {
+        if(check(type))
+        {
+            return advance();
+        }
+
+        throw error(peek().offset, fmt::format("{} but found {}", message, token_to_string(peek())));
+    }
+
+    ParseError
+    error(const Offset& offset, const std::string& message)
+    {
+        error_count += 1;
+        error_handler->on_error(offset, message);
+        return ParseError{};
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // error recovery
+
+    /// tokens that only can be used outside of functions
+    bool
+    is_at_declaration_or_end() const
+    {
+        switch(peek().type)
+        {
+        case TokenType::FROM:
+        case TokenType::STRUCT:
+        case TokenType::ENUM:
+        case TokenType::FUNC:
+        case TokenType::PROC:
+        case TokenType::LEFT_BRACKET:
+        case TokenType::EOF:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    void
+    synchronize_to_declaration()
+    {
+        // skip something if we haven't moved, or the same error would be reported forever
+        if(last_synchronize == current)
+        {
+            advance();
+        }
+
+        while(is_at_declaration_or_end() == false)
+        {
+            advance();
+        }
+        last_synchronize = current;
+    }
+
+    void
+    synchronize_to_statement()
+    {
+        while(is_at_declaration_or_end() == false)
+        {
+            switch(peek().type)
+            {
+            case TokenType::SEMICOLON:
+                advance();
+                return;
+            case TokenType::RIGHT_BRACE:
+            case TokenType::CASE:
+                return;
+            case TokenType::CONST:
+            case TokenType::IF:
+            case TokenType::LET:
+            case TokenType::RETURN:
+            case TokenType::SWITCH:
+            case TokenType::WHILE:
+                if(last_synchronize != current)
+                {
+                    last_synchronize = current;
+                    return;
+                }
+                break;
+            default:
+                break;
+            }
+            advance();
+        }
+    }
+
+    std::optional<std::size_t> last_synchronize; // where the last error recovery ended
+};
+
+
+}}
+
+
+namespace cz
+{
+
+
+ParseResult
+parse_module(const std::string& name, std::vector<Token> tokens, ErrorHandler* error_handler)
+{
+    auto parser = Parser{std::move(tokens), error_handler};
+    auto module = parser.parse_module(name);
+    return {parser.error_count, std::move(module)};
+}
+
+
+}

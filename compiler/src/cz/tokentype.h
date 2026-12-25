@@ -1,0 +1,108 @@
+#pragma once
+
+#ifdef EOF
+#undef EOF
+#endif
+
+#include <cassert>
+#include <string_view>
+
+
+namespace cz
+{
+    enum class TokenType
+    {
+        // Single-character tokens.
+        LEFT_PAREN, RIGHT_PAREN,
+        LEFT_BRACE, RIGHT_BRACE,
+        LEFT_BRACKET, RIGHT_BRACKET,
+        COMMA, DOT, SEMICOLON, COLON,
+
+        // One or two character tokens.
+        BANG, BANG_EQUAL,
+        EQUAL, EQUAL_EQUAL,
+        GREATER, GREATER_EQUAL,
+        LESS, LESS_EQUAL,
+
+        PLUS, PLUSEQ,
+        MINUS, MINUSEQ,
+        STAR, STAREQ,
+        SLASH, SLASHEQ,
+        PERCENT, PERCENTEQ,
+
+        AND, OR,
+
+        // Literals.
+        IDENTIFIER, STRING, NUMBER_INT, NUMBER_FLOAT,
+
+        // Keywords.
+        CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, PROC,
+        RETURN, STRUCT, SWITCH, TRUE, UNION, WHILE,
+
+        EOF
+    };
+
+    /// How the token is written in the source, or a description if that varies.
+    constexpr std::string_view
+    tokentype_to_string(TokenType tt)
+    {
+        switch(tt)
+        {
+        case TokenType::LEFT_PAREN:     return "(";
+        case TokenType::RIGHT_PAREN:    return ")";
+        case TokenType::LEFT_BRACE:     return "{";
+        case TokenType::RIGHT_BRACE:    return "}";
+        case TokenType::LEFT_BRACKET:   return "[";
+        case TokenType::RIGHT_BRACKET:  return "]";
+        case TokenType::COMMA:          return ",";
+        case TokenType::DOT:            return ".";
+        case TokenType::SEMICOLON:      return ";";
+        case TokenType::COLON:          return ":";
+        case TokenType::BANG:           return "!";
+        case TokenType::BANG_EQUAL:     return "!=";
+        case TokenType::EQUAL:          return "=";
+        case TokenType::EQUAL_EQUAL:    return "==";
+        case TokenType::GREATER:        return ">";
+        case TokenType::GREATER_EQUAL:  return ">=";
+        case TokenType::LESS:           return "<";
+        case TokenType::LESS_EQUAL:     return "<=";
+        case TokenType::PLUS:           return "+";
+        case TokenType::PLUSEQ:         return "+=";
+        case TokenType::MINUS:          return "-";
+        case TokenType::MINUSEQ:        return "-=";
+        case TokenType::STAR:           return "*";
+        case TokenType::STAREQ:         return "*=";
+        case TokenType::SLASH:          return "/";
+        case TokenType::SLASHEQ:        return "/=";
+        case TokenType::PERCENT:        return "%";
+        case TokenType::PERCENTEQ:      return "%=";
+        case TokenType::AND:            return "&&";
+        case TokenType::OR:             return "||";
+        case TokenType::IDENTIFIER:     return "identifier";
+        case TokenType::STRING:         return "string";
+        case TokenType::NUMBER_INT:     return "int number";
+        case TokenType::NUMBER_FLOAT:   return "float number";
+        case TokenType::CASE:           return "case";
+        case TokenType::CONST:          return "const";
+        case TokenType::ELSE:           return "else";
+        case TokenType::ENUM:           return "enum";
+        case TokenType::EXPORT:         return "export";
+        case TokenType::FALSE:          return "false";
+        case TokenType::FROM:           return "from";
+        case TokenType::FUNC:           return "func";
+        case TokenType::IF:             return "if";
+        case TokenType::IMPORT:         return "import";
+        case TokenType::LET:            return "let";
+        case TokenType::MUT:            return "mut";
+        case TokenType::PROC:           return "proc";
+        case TokenType::RETURN:         return "return";
+        case TokenType::STRUCT:         return "struct";
+        case TokenType::SWITCH:         return "switch";
+        case TokenType::TRUE:           return "true";
+        case TokenType::UNION:          return "union";
+        case TokenType::WHILE:          return "while";
+        case TokenType::EOF:            return "end of file";
+        default:                        assert(false); return "???";
+        }
+    }
+}

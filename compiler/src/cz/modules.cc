@@ -1,0 +1,163 @@
+#include "cz/modules.h"
+
+#include <algorithm>
+#include <map>
+
+#include <fmt/format.h>
+
+#include "cz/errorhandler.h"
+#include "cz/parser.h"
+#include "cz/scanner.h"
+
+
+namespace cz { namespace {
+
+
+bool
+is_identifier(const std::string& name)
+{
+    const auto is_letter = [](char c)
+    {
+        return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '_';
+    };
+    const auto is_letter_or_number = [&](char c)
+    {
+        return is_letter(c) || ('0' <= c && c <= '9');
+    };
+    return name.empty() == false
+        && is_letter(name[0])
+        && std::all_of(name.begin(), name.end(), is_letter_or_number);
+}
+
+
+std::string
+to_lower(std::string str)
+{
+    for(char& c: str)
+    {
+        if('A' <= c && c <= 'Z')
+        {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return str;
+}
+
+
+struct Loader
+{
+    std::filesystem::path std_dir;
+    const FileReader& read_file;
+    ErrorHandler* error_handler;
+
+    LoadResult result;
+
+    enum class Status { loading, loaded };
+    std::map<std::string, Status> status_from_path;
+
+    // lower case, since file systems may ignore the case
+    std::map<std::string, std::string> path_from_name;
+
+    void
+    load(const std::filesystem::path& path, std::string content)
+    {
+        const auto key = path.generic_string();
+        const auto name = path.stem().string();
+        status_from_path[key] = Status::loading;
+        path_from_name[to_lower(name)] = key;
+
+        const auto source = std::make_shared<Source>(key, std::move(content));
+        auto scanned = scan_tokens(source, error_handler);
+        auto parsed = parse_module(name, std::move(scanned.tokens), error_handler);
+        result.errors += scanned.errors + parsed.errors;
+
+        if(is_identifier(name) == false)
+        {
+            report_error({source, 0}, fmt::format("The filename '{}' can't be used as a module name", name));
+        }
+
+        for(const auto& import: parsed.module->imports)
+        {
+            load_import(path, import);
+        }
+
+        status_from_path[key] = Status::loaded;
+        result.program.modules.emplace_back(std::move(parsed.module));
+    }
+
+    void
+    load_import(const std::filesystem::path& importing_path, const ImportDeclaration& import)
+    {
+        const auto filename = import.module_name + ".cz";
+        const auto paths =
+        {
+            (importing_path.parent_path() / filename).lexically_normal(),
+            (std_dir / filename).lexically_normal()
+        };
+
+        for(const auto& path: paths)
+        {
+            const auto key = path.generic_string();
+            if(const auto found = status_from_path.find(key); found != status_from_path.end())
+            {
+                if(found->second == Status::loading)
+                {
+                    report_error(import.module_offset, fmt::format("Importing '{}' creates a cycle", import.module_name));
+                }
+                return;
+            }
+
+            auto content = read_file(path);
+            if(content.has_value())
+            {
+                if(const auto found = path_from_name.find(to_lower(import.module_name)); found != path_from_name.end())
+                {
+                    report_error
+                    (
+                        import.module_offset,
+                        fmt::format("There are two modules named '{}': {} and {}", import.module_name, found->second, key)
+                    );
+                    return;
+                }
+
+                load(path, std::move(*content));
+                return;
+            }
+        }
+
+        report_error(import.module_offset, fmt::format("Unable to find module '{}'", import.module_name));
+    }
+
+    void
+    report_error(const Offset& where, const std::string& message)
+    {
+        result.errors += 1;
+        error_handler->on_error(where, message);
+    }
+};
+
+
+}}
+
+
+namespace cz
+{
+
+
+LoadResult
+load_program
+(
+    const std::filesystem::path& main_path,
+    std::string main_source,
+    const std::filesystem::path& std_dir,
+    const FileReader& read_file,
+    ErrorHandler* error_handler
+)
+{
+    auto loader = Loader{std_dir, read_file, error_handler, {}, {}, {}};
+    loader.load(main_path.lexically_normal(), std::move(main_source));
+    return std::move(loader.result);
+}
+
+
+}

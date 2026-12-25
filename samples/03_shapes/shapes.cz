@@ -1,0 +1,76 @@
+// Structs and unions, used by main.cz
+
+struct Point
+{
+    x: float;
+    y: float;
+}
+
+struct Rect
+{
+    corner: Point;
+    width: float;
+    height: float;
+}
+
+// a union can use existing structs, declare its own, or do both
+enum union Shape
+{
+    Rect,
+    Circle { center: Point, radius: float },
+    Empty {}
+}
+
+const pi = 3.14;
+
+func area(shape: Shape): float
+{
+    switch(shape)
+    {
+        // shape is a Rect inside of this case
+        case Rect: return shape.width * shape.height;
+
+        // or name the value
+        case Circle(circle): return pi * circle.radius * circle.radius;
+
+        case Empty: return 0;
+    }
+}
+
+func name_of(shape: Shape): string
+{
+    switch(shape)
+    {
+        case Rect: return "rect";
+        case Circle: return "circle";
+        case Empty: return "empty";
+    }
+}
+
+// Only a proc can change its arguments.
+proc move(mut point: Point, x: float, y: float)
+{
+    point.x += x;
+    point.y += y;
+}
+
+proc grow(mut shape: Shape, factor: float)
+{
+    switch(shape)
+    {
+        case Rect:
+            shape.width *= factor;
+            shape.height *= factor;
+        case Circle:
+            shape.radius *= factor;
+        case Empty:
+    }
+}
+
+// This is still a func, since the only thing that grow changes is a local variable.
+func area_when_grown(shape: Shape, factor: float): float
+{
+    mut copy = shape;
+    grow(mut copy, factor);
+    return area(copy);
+}

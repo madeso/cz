@@ -1,0 +1,48 @@
+module         -> declaration* EOF ;
+declaration    -> import | struct | union | constDecl | function ;
+
+import         -> "from" IDENTIFIER ( "import" | "export" ) IDENTIFIER ( "," IDENTIFIER )* ";" ;
+
+struct         -> "struct" IDENTIFIER "{" ( field ";" )* "}" ;
+union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? )? "}" ;
+variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
+field          -> IDENTIFIER ":" type ;
+type           -> IDENTIFIER ( "." IDENTIFIER )? ;
+
+function       -> attributes* ( "func" | "proc" ) IDENTIFIER "(" parameters? ")" ( ":" type )? ( block | ";" ) ;
+parameters     -> parameter ( "," parameter )* ;
+parameter      -> "mut"? IDENTIFIER ":" type ;
+attributes     -> "[" attribute ( "," attribute )* "]" ;
+attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )? ;
+attributeArg   -> IDENTIFIER ":" literal ;
+
+block          -> "{" blockItem* "}" ;
+blockItem      -> varDecl | constDecl | statement ;
+varDecl        -> ( "mut" | "let" ) variable ;
+constDecl      -> "const" variable ;
+variable       -> IDENTIFIER ( ":" type )? "=" expression ";" ;
+
+statement      -> ifStmt | whileStmt | switchStmt | returnStmt | assignStmt | exprStmt | block ;
+ifStmt         -> "if" "(" expression ")" statement ( "else" statement )? ;
+whileStmt      -> "while" "(" expression ")" statement ;
+switchStmt     -> "switch" "(" expression ")" "{" case* "}" ;
+case           -> "case" IDENTIFIER ( "(" IDENTIFIER ")" )? ":" blockItem* ;
+returnStmt     -> "return" expression? ";" ;
+assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expression ";" ;
+exprStmt       -> expression ";" ;
+
+expression     -> logic_or ;
+logic_or       -> logic_and ( "||" logic_and )* ;
+logic_and      -> equality ( "&&" equality )* ;
+equality       -> comparison ( ( "!=" | "==" ) comparison )* ;
+comparison     -> term ( ( ">" | ">=" | "<" | "<=" ) term )* ;
+term           -> factor ( ( "-" | "+" ) factor )* ;
+factor         -> unary ( ( "/" | "*" | "%" ) unary )* ;
+unary          -> ( "!" | "-" ) unary | call ;
+call           -> primary ( "(" arguments? ")" | "." IDENTIFIER )* ;
+arguments      -> argument ( "," argument )* ;
+argument       -> "mut"? expression ;
+primary        -> literal | structLiteral | IDENTIFIER | "(" expression ")" ;
+structLiteral  -> type "{" ( fieldValue ( "," fieldValue )* ","? )? "}" ;
+fieldValue     -> IDENTIFIER ":" expression ;
+literal        -> "true" | "false" | NUMBER | STRING ;

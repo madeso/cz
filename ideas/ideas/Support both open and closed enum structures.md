@@ -11,27 +11,36 @@ tags:
 Closed enum structures would be encompass both classical enums and rust enums/unions. "Pattern matching"/matching on type here would be great.
 
 ```c
-struct Int { int i; };
-struct Float { float f; };
-struct AnotherFloat { float f; };
+struct Int { i: int; }
+struct Float { f: float; }
 
 enum union Var
 {
-    Int, Float, AnotherFloat
-};
-
-Var v = ...;
-switch(v) {
-    case Int:
-        print(v.i);
-        break;
-    case Float:
-        print(v.f);
-        break;
-    // compile error: AnotherFloat not matched...
+    Int, Float, AnotherFloat { f: float }
 }
 
+let v: Var = ...;
+switch(v) {
+    case Int:
+        // v is a Int in here
+        print(string_from_int(v.i));
+    case Float(value):
+        // or name the value
+        print(string_from_float(value.f));
+    // compile error: AnotherFloat not matched...
+}
 ```
+
+A variant is either the name of a existing struct, or a struct that is declared inside the union. Both can be used in the same union. A struct declared in the union is named via the union:
+
+```c
+let a: Var = Int{i: 42};
+let b: Var = Var.AnotherFloat{f: 4.2};
+```
+
+Cases don't fall through so there is no `break`.
+
+The proof of concept compiler supports closed enums.
 
 ### Open enum
 

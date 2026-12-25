@@ -1,0 +1,654 @@
+#include "cz/cpp_generator.h"
+
+#include <algorithm>
+#include <cassert>
+#include <limits>
+#include <unordered_set>
+
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+
+#include "cz/ast.h"
+
+
+namespace cz { namespace {
+
+
+// --------------------------------------------------------------------------------------------
+// names
+
+/// Rename names that mean something else in C++. The checker makes sure that no other name starts with cz_
+std::string
+cpp_name(const std::string& name)
+{
+    static const std::unordered_set<std::string> reserved =
+    {
+        "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case", "catch",
+        "char", "char16_t", "char32_t", "char8_t", "class", "co_await", "co_return", "co_yield", "compl", "concept",
+        "const", "const_cast", "consteval", "constexpr", "constinit", "continue", "decltype", "default", "delete",
+        "do", "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "float", "for",
+        "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
+        "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register", "reinterpret_cast",
+        "requires", "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct",
+        "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef", "typeid", "typename",
+        "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
+
+        // not keywords, but the generated code depends on the namespace
+        "std",
+
+        // macros
+        "assert", "errno", "stdin", "stdout", "stderr", "EOF", "NULL", "INFINITY", "NAN"
+    };
+    return reserved.contains(name) ? "cz_" + name : name;
+}
+
+
+std::string
+namespace_name(const std::string& module_name)
+{
+    return "cz_" + module_name;
+}
+
+
+std::string
+global_name(const std::string& module_name, const std::string& name)
+{
+    return fmt::format("{}::{}", namespace_name(module_name), cpp_name(name));
+}
+
+
+/// Structs declared in a union are in their own namespace, since there could be a regular struct with the same name.
+std::string
+variant_namespace(const UnionInfo& onion)
+{
+    return "cz_variants_" + onion.name;
+}
+
+
+std::string
+type_name(const Type& type)
+{
+    switch(type.kind)
+    {
+    case TypeKind::nothing:   return "void";
+    case TypeKind::i32:       return "std::int32_t";
+    case TypeKind::i64:       return "std::int64_t";
+    case TypeKind::f32:       return "float";
+    case TypeKind::f64:       return "double";
+    case TypeKind::boolean:   return "bool";
+    case TypeKind::string:    return "std::string";
+    case TypeKind::structure:
+        {
+            const auto& x = *type.structure;
+            return x.parent != nullptr
+                ? fmt::format("{}::{}::{}", namespace_name(x.module_name), variant_namespace(*x.parent), cpp_name(x.name))
+                : global_name(x.module_name, x.name);
+        }
+    case TypeKind::onion:     return global_name(type.onion->module_name, type.onion->name);
+    default:                  assert(false && "types with errors can't be generated"); return "???";
+    }
+}
+
+
+std::string narrow_name(std::size_t id) { return fmt::format("cz_case_{}", id); }
+std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", id); }
+
+
+std::string
+string_literal(const std::string& value)
+{
+    std::string ret = "\"";
+    for(const char c: value)
+    {
+        const auto code = static_cast<unsigned char>(c);
+        if(c == '\n') { ret += "\\n"; }
+        else if(c == '"' || c == '\\') { ret += '\\'; ret += c; }
+        // always 3 digits so the next character can't be a part of the escape
+        else if(code < 0x20 || code >= 0x7f) { ret += fmt::format("\\{:03o}", code); }
+        else { ret += c; }
+    }
+    ret += "\"";
+
+    // a \0 would end the string without the size
+    return value.find('\0') == std::string::npos
+        ? fmt::format("std::string({})", ret)
+        : fmt::format("std::string({}, {})", ret, value.size());
+}
+
+
+std::string
+float_literal(double value, TypeKind kind)
+{
+    // shortest string that is parsed as the same value
+    auto ret = kind == TypeKind::f32 ? fmt::format("{}", static_cast<float>(value)) : fmt::format("{}", value);
+    if(ret.find_first_of(".e") == std::string::npos)
+    {
+        ret += ".0";
+    }
+    return kind == TypeKind::f32 ? ret + "f" : ret;
+}
+
+
+// --------------------------------------------------------------------------------------------
+// output
+
+struct Output
+{
+    std::string text;
+    std::size_t indent = 0;
+
+    void
+    line(std::string_view content = "")
+    {
+        if(content.empty() == false)
+        {
+            text.append(indent * 4, ' ');
+            text += content;
+        }
+        text += '\n';
+    }
+
+    void
+    begin()
+    {
+        line("{");
+        indent += 1;
+    }
+
+    void
+    end(std::string_view after = "")
+    {
+        assert(indent > 0);
+        indent -= 1;
+        line(fmt::format("}}{}", after));
+    }
+};
+
+
+// --------------------------------------------------------------------------------------------
+// generator
+
+struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
+{
+    const CheckedModule& module;
+    const std::string& name;
+    Output out;
+
+    explicit ModuleGenerator(const CheckedModule& m)
+        : module(m)
+        , name(m.module->name)
+    {
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // header
+
+    std::string
+    generate_header()
+    {
+        out = {};
+        out.line(fmt::format("// generated from {}.cz", name));
+        out.line("#pragma once");
+        out.line();
+        out.line("#include <cstdint>");
+        out.line("#include <string>");
+        out.line("#include <variant>");
+        out.line();
+
+        if(module.module->imports.empty() == false)
+        {
+            std::vector<std::string> imports;
+            for(const auto& import: module.module->imports)
+            {
+                if(std::find(imports.begin(), imports.end(), import.module_name) == imports.end())
+                {
+                    imports.emplace_back(import.module_name);
+                    out.line(fmt::format("#include \"{}.hpp\"", import.module_name));
+                }
+            }
+            out.line();
+        }
+
+        out.line(fmt::format("namespace {}", namespace_name(name)));
+        out.begin();
+
+        for(const auto& type: module.sorted_types)
+        {
+            std::visit([this](const auto* x) { generate_type(*x); }, type);
+            out.line();
+        }
+
+        for(const auto& x: module.consts)
+        {
+            out.line(fmt::format
+            (
+                "inline const {} {} = {};",
+                type_name(x->type), cpp_name(x->declaration->name), generate(*x->declaration->initializer)
+            ));
+        }
+        if(module.consts.empty() == false)
+        {
+            out.line();
+        }
+
+        for(const auto& x: module.functions)
+        {
+            out.line(generate_function_head(*x, false) + ";");
+        }
+
+        out.end();
+        return std::move(out.text);
+    }
+
+    void
+    generate_type(const StructInfo& x)
+    {
+        if(x.parent != nullptr)
+        {
+            out.line(fmt::format("namespace {}", variant_namespace(*x.parent)));
+            out.begin();
+        }
+
+        out.line(fmt::format("struct {}", cpp_name(x.name)));
+        out.begin();
+        for(const auto& field: x.fields)
+        {
+            out.line(fmt::format("{} {};", type_name(field.type), cpp_name(field.name)));
+        }
+        out.end(";");
+
+        if(x.parent != nullptr)
+        {
+            out.end();
+        }
+    }
+
+    void
+    generate_type(const UnionInfo& x)
+    {
+        out.line(fmt::format("using {} = std::variant", cpp_name(x.name)));
+        out.line("<");
+        for(std::size_t index = 0; index < x.variants.size(); index += 1)
+        {
+            const auto comma = index + 1 < x.variants.size() ? "," : "";
+            out.line(fmt::format("    {}{}", type_name(type_from_struct(x.variants[index])), comma));
+        }
+        out.line(">;");
+    }
+
+    std::string
+    generate_function_head(const FunctionInfo& x, bool is_definition)
+    {
+        std::vector<std::string> parameters;
+        for(const auto& parameter: x.parameters)
+        {
+            const auto type = type_name(parameter.type);
+            parameters.emplace_back(fmt::format
+            (
+                "{}{} {}",
+                is_definition ? "[[maybe_unused]] " : "",
+                parameter.is_mut ? type + "&" :
+                parameter.type.is_passed_by_value() ? type :
+                "const " + type + "&",
+                cpp_name(parameter.name)
+            ));
+        }
+        return fmt::format("{} {}({})", type_name(x.return_type), cpp_name(x.declaration->name), fmt::join(parameters, ", "));
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // source
+
+    /// main is null if it isn't in this module
+    std::string
+    generate_source(const FunctionInfo* main)
+    {
+        out = {};
+        out.line(fmt::format("// generated from {}.cz", name));
+        out.line(fmt::format("#include \"{}.hpp\"", name));
+        out.line();
+        out.line("#include <cstdlib>");
+        out.line("#include <limits>");
+
+        std::vector<std::string> includes;
+        for(const auto& function: module.functions)
+        {
+            for(const auto& include: function->cpp_includes)
+            {
+                if(std::find(includes.begin(), includes.end(), include) == includes.end())
+                {
+                    includes.emplace_back(include);
+                    out.line(fmt::format("#include {}", include));
+                }
+            }
+        }
+        out.line();
+
+        out.line(fmt::format("namespace {}", namespace_name(name)));
+        out.begin();
+        auto is_first = true;
+        for(const auto& x: module.functions)
+        {
+            if(is_first == false)
+            {
+                out.line();
+            }
+            is_first = false;
+
+            out.line(generate_function_head(*x, true));
+            out.begin();
+            if(x->cpp_code)
+            {
+                out.line(*x->cpp_code);
+            }
+            else
+            {
+                generate_statements(*x->declaration->body);
+            }
+            out.end();
+        }
+        out.end();
+
+        if(main != nullptr)
+        {
+            const auto call = global_name(name, "main") + "()";
+            out.line();
+            out.line("int main()");
+            out.begin();
+            if(main->return_type.kind == TypeKind::nothing)
+            {
+                out.line(call + ";");
+                out.line("return 0;");
+            }
+            else
+            {
+                out.line(fmt::format("return static_cast<int>({});", call));
+            }
+            out.end();
+        }
+
+        return std::move(out.text);
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // statements
+
+    void
+    generate_statements(const std::vector<std::shared_ptr<Statement>>& statements)
+    {
+        for(const auto& statement: statements)
+        {
+            statement->accept(this);
+        }
+    }
+
+    /// always adds braces
+    void
+    generate_body(const Statement& statement)
+    {
+        if(statement.get_type() == StatementType::block_statement)
+        {
+            statement.accept(this);
+        }
+        else
+        {
+            out.begin();
+            statement.accept(this);
+            out.end();
+        }
+    }
+
+    void
+    on_block_statement(const BlockStatement& x) override
+    {
+        out.begin();
+        generate_statements(x.statements);
+        out.end();
+    }
+
+    void
+    on_expression_statement(const ExpressionStatement& x) override
+    {
+        out.line(generate(*x.expression) + ";");
+    }
+
+    void
+    on_if_statement(const IfStatement& x) override
+    {
+        out.line(fmt::format("if({})", generate(*x.condition)));
+        generate_body(*x.then_branch);
+        if(x.else_branch)
+        {
+            out.line("else");
+            generate_body(*x.else_branch);
+        }
+    }
+
+    void
+    on_while_statement(const WhileStatement& x) override
+    {
+        out.line(fmt::format("while({})", generate(*x.condition)));
+        generate_body(*x.body);
+    }
+
+    void
+    on_return_statement(const ReturnStatement& x) override
+    {
+        out.line(x.value ? fmt::format("return {};", generate(*x.value)) : "return;");
+    }
+
+    void
+    on_var_statement(const VarStatement& x) override
+    {
+        out.line(fmt::format
+        (
+            "[[maybe_unused]] {}{} {} = {};",
+            x.kind == VariableKind::mut_variable ? "" : "const ",
+            type_name(module.variable_types.at(x.uid.value)), cpp_name(x.name), generate(*x.initializer)
+        ));
+    }
+
+    void
+    on_assign_statement(const AssignStatement& x) override
+    {
+        out.line(fmt::format("{} {} {};", generate(*x.target), tokentype_to_string(x.op), generate(*x.value)));
+    }
+
+    void
+    on_switch_statement(const SwitchStatement& x) override
+    {
+        const auto& info = module.switches.at(x.uid.value);
+
+        // avoid evaluating the subject more than once
+        const auto is_variable = x.subject->get_type() == ExpressionType::variable_expression;
+        const auto subject = is_variable ? generate(*x.subject) : subject_name(info.id);
+        if(is_variable == false)
+        {
+            out.begin();
+            out.line(fmt::format("const auto {} = {};", subject, generate(*x.subject)));
+        }
+
+        out.line(fmt::format("switch({}.index())", subject));
+        out.begin();
+        for(std::size_t index = 0; index < x.cases.size(); index += 1)
+        {
+            const auto& c = x.cases[index];
+            const auto& case_info = info.cases[index];
+            const auto value = fmt::format("std::get<{}>({})", case_info.variant_index, subject);
+
+            out.line(fmt::format("case {}: // {}", case_info.variant_index, c.variant));
+            out.begin();
+            if(c.binding)
+            {
+                out.line(fmt::format("[[maybe_unused]] const auto {} = {};", cpp_name(c.binding->name), value));
+            }
+            else
+            {
+                assert(case_info.narrow_id.has_value());
+                out.line(fmt::format("[[maybe_unused]] auto& {} = {};", narrow_name(*case_info.narrow_id), value));
+            }
+            generate_statements(c.body);
+            if(always_returns(c.body) == false)
+            {
+                out.line("break;");
+            }
+            out.end();
+        }
+        out.line("default:");
+        out.line("    std::abort();");
+        out.end();
+
+        if(is_variable == false)
+        {
+            out.end();
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // expressions
+
+    std::string
+    generate(const Expression& x)
+    {
+        const auto code = x.accept(this);
+        const auto found = module.conversions.find(x.uid.value);
+        if(found == module.conversions.end())
+        {
+            return code;
+        }
+        return fmt::format
+        (
+            "{}(std::in_place_index<{}>, {})",
+            type_name(type_from_union(found->second.onion)), found->second.variant_index, code
+        );
+    }
+
+    std::string
+    on_binary_expression(const BinaryExpression& x) override
+    {
+        return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
+    }
+
+    std::string
+    on_logical_expression(const LogicalExpression& x) override
+    {
+        return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
+    }
+
+    std::string
+    on_unary_expression(const UnaryExpression& x) override
+    {
+        // C++ has no negative literals, so the smallest int has to be written in another way
+        if(x.op == TokenType::MINUS && x.right->get_type() == ExpressionType::literal_expression)
+        {
+            const auto* value = std::get_if<u64>(&static_cast<const LiteralExpression&>(*x.right).value);
+            const auto type = module.expression_types.at(x.uid.value);
+            const auto max = type.kind == TypeKind::i32
+                ? static_cast<u64>(std::numeric_limits<std::int32_t>::max())
+                : static_cast<u64>(std::numeric_limits<std::int64_t>::max());
+            if(value != nullptr && type.is_int() && *value > max)
+            {
+                return fmt::format("std::numeric_limits<{}>::min()", type_name(type));
+            }
+        }
+
+        return fmt::format("({}{})", tokentype_to_string(x.op), generate(*x.right));
+    }
+
+    std::string
+    on_literal_expression(const LiteralExpression& x) override
+    {
+        if(const auto* b = std::get_if<bool>(&x.value)) { return *b ? "true" : "false"; }
+        if(const auto* s = std::get_if<std::string>(&x.value)) { return string_literal(*s); }
+
+        const auto kind = module.expression_types.at(x.uid.value).kind;
+        if(const auto* f = std::get_if<double>(&x.value)) { return float_literal(*f, kind); }
+
+        const auto i = std::get<u64>(x.value);
+        switch(kind)
+        {
+        case TypeKind::i32: return fmt::format("{}", i);
+        case TypeKind::i64: return fmt::format("std::int64_t{{{}}}", i);
+        default: return float_literal(static_cast<double>(i), kind);
+        }
+    }
+
+    std::string
+    on_grouping_expression(const GroupingExpression& x) override
+    {
+        // operators already add parentheses
+        return generate(*x.expression);
+    }
+
+    std::string
+    on_variable_expression(const VariableExpression& x) override
+    {
+        const auto& info = module.variables.at(x.uid.value);
+        if(info.constant != nullptr) { return global_name(info.constant->module_name, x.name); }
+        if(info.narrow_id) { return narrow_name(*info.narrow_id); }
+        return cpp_name(x.name);
+    }
+
+    std::string
+    on_getproperty_expression(const GetPropertyExpression& x) override
+    {
+        return fmt::format("{}.{}", generate(*x.object), cpp_name(x.name));
+    }
+
+    std::string
+    on_structliteral_expression(const StructLiteralExpression& x) override
+    {
+        // C++ needs the values in the same order as the fields
+        const auto* structure = module.struct_literals.at(x.uid.value);
+        std::vector<std::string> values;
+        for(const auto& field: structure->fields)
+        {
+            const auto found = std::find_if(x.fields.begin(), x.fields.end(), [&](const FieldInitializer& initializer)
+            {
+                return initializer.name == field.name;
+            });
+            assert(found != x.fields.end());
+            values.emplace_back(generate(*found->value));
+        }
+        return fmt::format("{}{{{}}}", type_name(type_from_struct(structure)), fmt::join(values, ", "));
+    }
+
+    std::string
+    on_call_expression(const CallExpression& x) override
+    {
+        const auto* function = module.calls.at(x.uid.value);
+        std::vector<std::string> arguments;
+        for(const auto& argument: x.arguments)
+        {
+            arguments.emplace_back(generate(*argument.value));
+        }
+        return fmt::format("{}({})", global_name(function->module_name, function->declaration->name), fmt::join(arguments, ", "));
+    }
+};
+
+
+}}
+
+
+namespace cz
+{
+
+
+std::vector<GeneratedFile>
+generate_cpp(const CheckedProgram& program)
+{
+    assert(program.errors == 0);
+
+    std::vector<GeneratedFile> ret;
+    for(const auto& module: program.modules)
+    {
+        const auto is_main = module == program.modules.back();
+        auto generator = ModuleGenerator{*module};
+        ret.emplace_back(GeneratedFile{module->module->name + ".hpp", generator.generate_header()});
+        ret.emplace_back(GeneratedFile{module->module->name + ".cpp", generator.generate_source(is_main ? program.main : nullptr)});
+    }
+    return ret;
+}
+
+
+}

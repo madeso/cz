@@ -1,0 +1,366 @@
+#include "cz/ast.h"
+
+#include <algorithm>
+#include <cassert>
+
+#include <fmt/format.h>
+
+
+namespace cz { namespace {
+
+
+std::string
+parenthesize(std::string_view name, const std::vector<std::string>& children)
+{
+    std::string ret = fmt::format("({}", name);
+    for(const auto& child: children)
+    {
+        ret += " ";
+        ret += child;
+    }
+    ret += ")";
+    return ret;
+}
+
+
+struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
+{
+    // --------------------------------------------------------------------------------------------
+    // declarations
+
+    std::string
+    run(const Module& module)
+    {
+        std::vector<std::string> ret;
+
+        for(const auto& x: module.imports)
+        {
+            std::vector<std::string> names = {x.module_name};
+            for(const auto& name: x.names)
+            {
+                names.emplace_back(name.name);
+            }
+            ret.emplace_back(parenthesize(x.is_export ? "export" : "import", names));
+        }
+
+        for(const auto& x: module.structs)
+        {
+            std::vector<std::string> children = {x.name};
+            add_fields(&children, x.fields);
+            ret.emplace_back(parenthesize("struct", children));
+        }
+
+        for(const auto& x: module.unions)
+        {
+            std::vector<std::string> children = {x.name};
+            for(const auto& variant: x.variants)
+            {
+                if(variant.fields.has_value())
+                {
+                    std::vector<std::string> fields;
+                    add_fields(&fields, *variant.fields);
+                    children.emplace_back(parenthesize(variant.name, fields));
+                }
+                else
+                {
+                    children.emplace_back(variant.name);
+                }
+            }
+            ret.emplace_back(parenthesize("union", children));
+        }
+
+        for(const auto& x: module.consts)
+        {
+            ret.emplace_back(x->accept(this));
+        }
+
+        for(const auto& x: module.functions)
+        {
+            ret.emplace_back(print_function(x));
+        }
+
+        return parenthesize("module", ret);
+    }
+
+    void
+    add_fields(std::vector<std::string>* children, const std::vector<FieldDeclaration>& fields)
+    {
+        for(const auto& field: fields)
+        {
+            children->emplace_back(fmt::format("{}:{}", field.name, field.type.to_string()));
+        }
+    }
+
+    std::string
+    print_function(const FunctionDeclaration& x)
+    {
+        std::vector<std::string> children = {x.name};
+
+        for(const auto& attribute: x.attributes)
+        {
+            std::vector<std::string> arguments;
+            for(const auto& argument: attribute.arguments)
+            {
+                arguments.emplace_back(fmt::format("{}:{}", argument.name, literal_to_string(argument.value)));
+            }
+            children.emplace_back(fmt::format("[{}]", parenthesize(attribute.name, arguments)));
+        }
+
+        std::vector<std::string> parameters;
+        for(const auto& parameter: x.parameters)
+        {
+            parameters.emplace_back(fmt::format
+            (
+                "{}{}:{}", parameter.is_mut ? "mut " : "", parameter.name, parameter.type.to_string()
+            ));
+        }
+        children.emplace_back(parenthesize("params", parameters));
+
+        if(x.return_type)
+        {
+            children.emplace_back(parenthesize("returns", {x.return_type->to_string()}));
+        }
+        if(x.body)
+        {
+            children.emplace_back(parenthesize("{}", print_statements(*x.body)));
+        }
+
+        return parenthesize(x.kind == FunctionKind::func ? "func" : "proc", children);
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // statements
+
+    std::vector<std::string>
+    print_statements(const std::vector<std::shared_ptr<Statement>>& statements)
+    {
+        std::vector<std::string> ret;
+        for(const auto& statement: statements)
+        {
+            ret.emplace_back(statement->accept(this));
+        }
+        return ret;
+    }
+
+    std::string
+    on_block_statement(const BlockStatement& x) override
+    {
+        return parenthesize("{}", print_statements(x.statements));
+    }
+
+    std::string
+    on_expression_statement(const ExpressionStatement& x) override
+    {
+        return parenthesize("expr", {x.expression->accept(this)});
+    }
+
+    std::string
+    on_if_statement(const IfStatement& x) override
+    {
+        std::vector<std::string> children = {x.condition->accept(this), x.then_branch->accept(this)};
+        if(x.else_branch)
+        {
+            children.emplace_back(x.else_branch->accept(this));
+        }
+        return parenthesize("if", children);
+    }
+
+    std::string
+    on_return_statement(const ReturnStatement& x) override
+    {
+        if(x.value)
+        {
+            return parenthesize("return", {x.value->accept(this)});
+        }
+        return parenthesize("return", {});
+    }
+
+    std::string
+    on_var_statement(const VarStatement& x) override
+    {
+        const auto kind =
+            x.kind == VariableKind::mut_variable ? "mut" :
+            x.kind == VariableKind::let_variable ? "let" :
+            "const";
+        const auto name = x.type.has_value()
+            ? fmt::format("{}:{}", x.name, x.type->to_string())
+            : x.name;
+        return parenthesize(kind, {name, x.initializer->accept(this)});
+    }
+
+    std::string
+    on_while_statement(const WhileStatement& x) override
+    {
+        return parenthesize("while", {x.condition->accept(this), x.body->accept(this)});
+    }
+
+    std::string
+    on_assign_statement(const AssignStatement& x) override
+    {
+        return parenthesize(tokentype_to_string(x.op), {x.target->accept(this), x.value->accept(this)});
+    }
+
+    std::string
+    on_switch_statement(const SwitchStatement& x) override
+    {
+        std::vector<std::string> children = {x.subject->accept(this)};
+        for(const auto& c: x.cases)
+        {
+            std::vector<std::string> case_children =
+            {
+                c.binding.has_value() ? fmt::format("{}({})", c.variant, c.binding->name) : c.variant
+            };
+            for(auto& statement: print_statements(c.body))
+            {
+                case_children.emplace_back(std::move(statement));
+            }
+            children.emplace_back(parenthesize("case", case_children));
+        }
+        return parenthesize("switch", children);
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // expressions
+
+    std::string
+    on_binary_expression(const BinaryExpression& x) override
+    {
+        return parenthesize(tokentype_to_string(x.op), {x.left->accept(this), x.right->accept(this)});
+    }
+
+    std::string
+    on_logical_expression(const LogicalExpression& x) override
+    {
+        return parenthesize(tokentype_to_string(x.op), {x.left->accept(this), x.right->accept(this)});
+    }
+
+    std::string
+    on_unary_expression(const UnaryExpression& x) override
+    {
+        return parenthesize(tokentype_to_string(x.op), {x.right->accept(this)});
+    }
+
+    std::string
+    on_literal_expression(const LiteralExpression& x) override
+    {
+        return literal_to_string(x.value);
+    }
+
+    std::string
+    on_grouping_expression(const GroupingExpression& x) override
+    {
+        return parenthesize("group", {x.expression->accept(this)});
+    }
+
+    std::string
+    on_variable_expression(const VariableExpression& x) override
+    {
+        return parenthesize("get", {x.name});
+    }
+
+    std::string
+    on_getproperty_expression(const GetPropertyExpression& x) override
+    {
+        return parenthesize(".", {x.object->accept(this), x.name});
+    }
+
+    std::string
+    on_call_expression(const CallExpression& x) override
+    {
+        std::vector<std::string> children = {x.callee->accept(this)};
+        for(const auto& argument: x.arguments)
+        {
+            const auto value = argument.value->accept(this);
+            children.emplace_back(argument.mut ? parenthesize("mut", {value}) : value);
+        }
+        return parenthesize("call", children);
+    }
+
+    std::string
+    on_structliteral_expression(const StructLiteralExpression& x) override
+    {
+        std::vector<std::string> children = {x.type.to_string()};
+        for(const auto& field: x.fields)
+        {
+            children.emplace_back(parenthesize(field.name, {field.value->accept(this)}));
+        }
+        return parenthesize("new", children);
+    }
+};
+
+
+bool
+always_returns(const Statement& statement)
+{
+    switch(statement.get_type())
+    {
+    case StatementType::return_statement:
+        return true;
+    case StatementType::block_statement:
+        return cz::always_returns(static_cast<const BlockStatement&>(statement).statements);
+    case StatementType::if_statement:
+        {
+            const auto& x = static_cast<const IfStatement&>(statement);
+            return x.else_branch != nullptr
+                && always_returns(*x.then_branch)
+                && always_returns(*x.else_branch);
+        }
+    case StatementType::while_statement:
+        {
+            // there is no break, so a while(true) can only be left with a return
+            const auto& condition = skip_grouping(*static_cast<const WhileStatement&>(statement).condition);
+            return condition.get_type() == ExpressionType::literal_expression
+                && static_cast<const LiteralExpression&>(condition).value == Literal{true};
+        }
+    case StatementType::switch_statement:
+        {
+            // the checker requires that all variants are handled
+            const auto& cases = static_cast<const SwitchStatement&>(statement).cases;
+            return std::all_of(cases.begin(), cases.end(), [](const SwitchCase& c)
+            {
+                return cz::always_returns(c.body);
+            });
+        }
+    default:
+        return false;
+    }
+}
+
+
+}}
+
+
+namespace cz
+{
+
+
+std::string
+print_ast(const Module& module)
+{
+    return AstPrinter{}.run(module);
+}
+
+
+bool
+always_returns(const std::vector<std::shared_ptr<Statement>>& statements)
+{
+    return std::any_of(statements.begin(), statements.end(), [](const std::shared_ptr<Statement>& statement)
+    {
+        return always_returns(*statement);
+    });
+}
+
+
+const Expression&
+skip_grouping(const Expression& expression)
+{
+    const Expression* ret = &expression;
+    while(ret->get_type() == ExpressionType::grouping_expression)
+    {
+        ret = static_cast<const GroupingExpression*>(ret)->expression.get();
+    }
+    return *ret;
+}
+
+
+}

@@ -1,0 +1,36 @@
+from io import print;
+from convert import string_from_int;
+
+const count = 10;
+
+func recursive(n: int): int
+{
+    if(n < 2) return n;
+    return recursive(n - 1) + recursive(n - 2);
+}
+
+// a func can change its own variables, just not the arguments
+func iterative(n: int): int
+{
+    mut current = 0;
+    mut next = 1;
+    mut index = 0;
+    while(index < n)
+    {
+        let sum = current + next;
+        current = next;
+        next = sum;
+        index += 1;
+    }
+    return current;
+}
+
+proc main()
+{
+    mut n = 0;
+    while(n < count)
+    {
+        print(string_from_int(recursive(n)) + " " + string_from_int(iterative(n)) + "\n");
+        n += 1;
+    }
+}

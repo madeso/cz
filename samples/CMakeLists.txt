@@ -1,0 +1,18 @@
+# Build a sample and check that it prints what is in expected.txt
+function(add_sample folder)
+    set(name "sample_${folder}")
+    cz_add_executable(${name} ${folder}/main.cz ${ARGN})
+    target_link_libraries(${name} PRIVATE cz_project_warnings)
+    set_target_properties(${name} PROPERTIES FOLDER "Samples")
+    add_test(NAME ${name}
+        COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:${name}>
+            -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/${folder}/expected.txt
+            -P ${PROJECT_SOURCE_DIR}/data/cmake/CheckOutput.cmake
+    )
+endfunction()
+
+add_sample(01_hello_world MODULES io)
+add_sample(02_fibonacci MODULES io convert)
+add_sample(03_shapes MODULES io convert shapes)
+add_sample(04_modules MODULES io convert geometry vector)

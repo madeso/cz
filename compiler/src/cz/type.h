@@ -1,0 +1,82 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cz/source.h"
+
+
+namespace cz
+{
+
+struct StructInfo;
+struct UnionInfo;
+
+enum class TypeKind
+{
+    error, // something is wrong and it is already reported
+    nothing, // no return value
+    i32, i64, f32, f64,
+    boolean,
+    string,
+    structure,
+    onion // union is a keyword
+};
+
+struct Type
+{
+    TypeKind kind = TypeKind::error;
+    const StructInfo* structure = nullptr; // only if kind is structure
+    const UnionInfo* onion = nullptr; // only if kind is onion
+
+    bool operator==(const Type&) const = default;
+
+    bool is_error() const;
+    bool is_int() const;
+    bool is_float() const;
+    bool is_number() const;
+
+    /// Passed by value when used as a argument, other types are passed by reference.
+    bool is_passed_by_value() const;
+
+    /// The name to use in error messages
+    std::string to_string() const;
+};
+
+struct FieldInfo
+{
+    std::string name;
+    Type type;
+};
+
+struct StructInfo
+{
+    std::string module_name;
+    std::string name;
+    Offset offset;
+    const UnionInfo* parent; // the union this was declared in, or null
+    std::vector<FieldInfo> fields;
+
+    const FieldInfo* find_field(const std::string& field_name) const;
+};
+
+struct UnionInfo
+{
+    std::string module_name;
+    std::string name;
+    Offset offset;
+    std::vector<const StructInfo*> variants;
+
+    std::optional<std::size_t> find_variant(const std::string& variant_name) const;
+    std::optional<std::size_t> find_variant(const StructInfo* structure) const;
+};
+
+Type type_from_kind(TypeKind kind);
+Type type_from_struct(const StructInfo* structure);
+Type type_from_union(const UnionInfo* onion);
+
+/// returns nullopt if it isn't the name of a built in type
+std::optional<Type> find_builtin_type(const std::string& name);
+
+}

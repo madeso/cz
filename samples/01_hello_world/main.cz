@@ -1,8 +1,8 @@
 // this is a comment
 /* also a comment */
 
-from console import print;
+from io import print;
 
-func main() {
+proc main() {
     print("hello world\n");
 }

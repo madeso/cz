@@ -1,0 +1,148 @@
+#include "catch2/catch_test_macros.hpp"
+#include "catchy/stringeq.h"
+
+#include "cz/ast.h"
+#include "cz/parser.h"
+#include "cz/scanner.h"
+#include "cz/test.h"
+
+using namespace catchy;
+
+
+namespace
+{
+    struct ParseOutput
+    {
+        std::string ast;
+        std::vector<std::string> errors;
+    };
+
+    ParseOutput
+    parse(const std::string& source)
+    {
+        CollectErrors errors;
+        auto scanned = cz::scan_tokens(std::make_shared<cz::Source>("main.cz", source), &errors);
+        const auto parsed = cz::parse_module("main", std::move(scanned.tokens), &errors);
+        CHECK(static_cast<std::size_t>(scanned.errors + parsed.errors) == errors.errors.size());
+        return {cz::print_ast(*parsed.module), errors.errors};
+    }
+
+    /// returns the ast of the statements, or the errors
+    std::string
+    parse_body(const std::string& body)
+    {
+        const auto out = parse("func f() {" + body + "}");
+        std::string ret;
+        for(const auto& error: out.errors)
+        {
+            ret += error + "\n";
+        }
+        if(ret.empty() == false)
+        {
+            return ret;
+        }
+
+        const std::string start = "(module (func f (params) ({} ";
+        const std::string end = ")))";
+        REQUIRE(out.ast.starts_with(start));
+        return out.ast.substr(start.size(), out.ast.size() - start.size() - end.size());
+    }
+}
+
+
+TEST_CASE("parser declarations", "[parser]")
+{
+    const auto out = parse
+    (R"cz(
+        from io import print, read;
+        from io export write;
+        struct Point { x: int; y: int; }
+        struct Nothing {}
+        enum union Shape { Point, Circle { center: Point, radius: float }, Empty {}, }
+        const a: i32 = 1;
+        [cpp(include: "<a>", code: "b")]
+        proc native(mut a: Point, b: Shape.Circle): bool;
+        func f() {}
+    )cz");
+    CHECK(StringEq(out.errors, {}));
+    CHECK(StringEq(out.ast,
+        "(module (import io print read) (export io write) (struct Point x:int y:int) (struct Nothing) "
+        "(union Shape Point (Circle center:Point radius:float) (Empty)) (const a:i32 1) "
+        "(proc native [(cpp include:\"<a>\" code:\"b\")] (params mut a:Point b:Shape.Circle) (returns bool)) "
+        "(func f (params) ({})))"));
+}
+
+
+TEST_CASE("parser precedence", "[parser]")
+{
+    CHECK(StringEq(parse_body("let a = 1 + 2 * 3 - 4;"), "(let a (- (+ 1 (* 2 3)) 4))"));
+    CHECK(StringEq(parse_body("let a = (1 + 2) % 3;"), "(let a (% (group (+ 1 2)) 3))"));
+    CHECK(StringEq(parse_body("let a = !b || c && d == 1 < 2;"), "(let a (|| (! (get b)) (&& (get c) (== (get d) (< 1 2)))))"));
+    CHECK(StringEq(parse_body("let a = --b.c;"), "(let a (- (- (. (get b) c))))"));
+}
+
+
+TEST_CASE("parser statements", "[parser]")
+{
+    CHECK(StringEq(parse_body("mut a: int = 1; a += 2; a.b = 3;"), "(mut a:int 1) (+= (get a) 2) (= (. (get a) b) 3)"));
+    CHECK(StringEq(parse_body("if(a) return; else if(b) { return 1; }"), "(if (get a) (return) (if (get b) ({} (return 1))))"));
+    CHECK(StringEq(parse_body("while(true) f(mut a, b.c);"), "(while true (expr (call (get f) (mut (get a)) (. (get b) c))))"));
+    CHECK(StringEq(parse_body("let a = Point{x: 1, y: Shape.Empty{}};"), "(let a (new Point (x 1) (y (new Shape.Empty))))"));
+    CHECK(StringEq
+    (
+        parse_body("switch(a) { case B: f(); return; case C(c): }"),
+        "(switch (get a) (case B (expr (call (get f))) (return)) (case C(c)))"
+    ));
+}
+
+
+TEST_CASE("parser errors", "[parser]")
+{
+    CHECK(StringEq(parse_body("let a = 1 return a;"), "main.cz:1:20 Missing ';' after variable declaration\n"));
+    CHECK(StringEq(parse_body("let a;"), "main.cz:1:16 Expected '=', variables need a initial value but found ';'\n"));
+    CHECK(StringEq(parse_body("return +;"), "main.cz:1:18 Expected expression but found '+'\n"));
+    CHECK(StringEq(parse("from a b;").errors, {"main.cz:1:8 Expected 'import' or 'export' after module name but found 'b'"}));
+    CHECK(StringEq(parse("let a = 1;").errors, {"main.cz:1:1 Only const variables are allowed outside of functions"}));
+    CHECK(StringEq(parse("func f() {").errors, {"main.cz:1:11 Expected '}' after block but found end of file"}));
+}
+
+
+TEST_CASE("parser reports errors after the first", "[parser]")
+{
+    const auto out = parse
+    (
+        "func a() {\n"
+        "  let b = ;\n"
+        "  let c = 1;\n"
+        "  let d = ;\n"
+        "}\n"
+        "struct 1 {}\n"
+        "func e( {}\n"
+        "func f() {}\n"
+    );
+    CHECK(StringEq(out.errors,
+    {
+        "main.cz:2:11 Expected expression but found ';'",
+        "main.cz:4:11 Expected expression but found ';'",
+        "main.cz:6:8 Expected struct name but found '1'",
+        "main.cz:7:9 Expected parameter name but found '{'"
+    }));
+}
+
+
+TEST_CASE("parser never gets stuck", "[parser]")
+{
+    // cut a valid program everywhere, and remove each token
+    const std::string source =
+        "from a import b; from a export c; struct A { x: int; } enum union B { A, C { y: int } } [cpp(code: \"\")] proc p(mut a: A);"
+        "func f(b: B): int { switch(b) { case A: return A{x: 1}.x; case C(c): if(true) { return 2; } else while(1 < 2) f(b); } }";
+    for(std::size_t index = 0; index < source.size(); index += 1)
+    {
+        CollectErrors errors;
+        for(const auto& text: {source.substr(0, index), source.substr(index), source.substr(0, index) + " " + source.substr(index + 1)})
+        {
+            auto scanned = cz::scan_tokens(std::make_shared<cz::Source>("main.cz", text), &errors);
+            CHECK(cz::parse_module("main", std::move(scanned.tokens), &errors).module != nullptr);
+        }
+    }
+}

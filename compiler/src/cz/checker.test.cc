@@ -1,0 +1,246 @@
+#include "catch2/catch_test_macros.hpp"
+#include "catchy/stringeq.h"
+
+#include "cz/test.h"
+
+using namespace catchy;
+using Errors = std::vector<std::string>;
+
+
+namespace
+{
+    const std::string shapes =
+        "struct P { x: int; y: int; } enum union S { P, C { r: int }, E {} } func s(): S { return P{x: 1, y: 2}; }\n";
+
+    /// the body is on line 3
+    Errors
+    check_shapes(const std::string& body)
+    {
+        return check_errors(shapes + "proc main() {\n" + body + "\n}");
+    }
+}
+
+
+TEST_CASE("checker accepts valid code", "[checker]")
+{
+    CHECK(StringEq(check_errors
+    (R"cz(
+        from io import print;
+
+        const a = 1 + 2;
+        const b: f64 = 2 * 1.5;
+
+        struct Point { x: int; y: int; }
+        enum union Shape { Point, Circle { radius: int }, Empty {} }
+
+        func area(s: Shape): int
+        {
+            switch(s)
+            {
+                case Point: return s.x * s.y;
+                case Circle(c): return c.radius * 3;
+                case Empty: return 0;
+            }
+        }
+
+        proc grow(mut p: Point) { p.x += 1; }
+        proc swap(mut a: int, mut b: int) { let c = a; a = b; b = c; }
+        func forever(): int { while(true) {} }
+        func sign(x: i32): i32 { if(x < 0) { return -1; } else return 1; }
+
+        proc main()
+        {
+            mut p = Point{y: a, x: 2};
+            grow(mut p);
+            swap(mut p.x, mut p.y);
+            mut s: Shape = p;
+            s = Shape.Circle{radius: area(p)};
+            switch(s) { case Point: s.x = 1; grow(mut s); case Circle: s.radius -= 1; case Empty: }
+            let same: Shape.Circle = Shape.Circle{radius: -(1)};
+            if(area(same) == 3 && !(sign(1) != 1) || "a" + "b" == "ab") print("ok");
+            let c = b / 2;
+            let d: f32 = 1;
+        }
+    )cz"), {}));
+}
+
+
+TEST_CASE("checker names", "[checker]")
+{
+    CHECK(StringEq(check_body("let a = b;"), {"main.cz:2:9 There is no variable named 'b'"}));
+    CHECK(StringEq(check_body("f();"), {"main.cz:2:1 There is no function named 'f'"}));
+    CHECK(StringEq(check_body("let a = 1; a();"), {"main.cz:2:12 'a' isn't a function"}));
+    CHECK(StringEq(check_body("let a: A = 1;"), {"main.cz:2:8 There is no type named 'A'"}));
+    CHECK(StringEq(check_body("let a = 1;\n{ let a = 2; }"),
+        {"main.cz:3:7 There is already a variable named 'a'", "main.cz:2:5 note: declared here"}));
+    CHECK(StringEq(check_body("let cz_a = 1;"), {"main.cz:2:5 Names starting with 'cz_' are reserved for the compiler"}));
+    CHECK(StringEq(check_body("{ let a = 1; } let b = a;"), {"main.cz:2:24 There is no variable named 'a'"}));
+    CHECK(StringEq(check_errors("func main() {}\nstruct main {}"),
+        {"main.cz:1:6 'main' is already declared", "main.cz:2:8 note: declared here"}));
+    CHECK(StringEq(check_errors("func main() {} struct int {}"), {"main.cz:1:23 'int' is a built in type"}));
+}
+
+
+TEST_CASE("checker types", "[checker]")
+{
+    CHECK(StringEq(check_body("let a: int = \"b\";"), {"main.cz:2:14 Expected i64 but found string"}));
+    CHECK(StringEq(check_body("let a: int = 1.5;"), {"main.cz:2:14 Expected i64 but found f32"}));
+    CHECK(StringEq(check_body("let a: i32 = 1; let b = a + 1; let c: i64 = b;"), {"main.cz:2:45 Expected i64 but found i32"}));
+    CHECK(StringEq(check_body("let a: i64 = 1; let b: int = a; let c: float = 1; let d: f32 = c;"), {}));
+    CHECK(StringEq(check_body("let a = 1 + true;"), {"main.cz:2:11 '+' needs the same type on both sides, but found i64 and bool"}));
+    CHECK(StringEq(check_body("let a = 1 < 1.5; let b = 1.5 % 2;"), {"main.cz:2:30 '%' can't be used with f32"}));
+    CHECK(StringEq(check_body("let a = 1 && true;"), {"main.cz:2:9 Expected bool but found i64"}));
+    CHECK(StringEq(check_body("if(1) {}"), {"main.cz:2:4 Expected bool but found i64"}));
+    CHECK(StringEq(check_body("let a = -true;"), {"main.cz:2:10 Expected a number but found bool"}));
+    CHECK(StringEq(check_body("mut a = true; a += true;"), {"main.cz:2:15 '+' can't be used with bool"}));
+    CHECK(StringEq(check_body("let a = main();"), {"main.cz:2:9 This doesn't return a value"}));
+    CHECK(StringEq(check_body("1 + 2;"), {"main.cz:2:1 This does nothing, only calls can be used as statements"}));
+}
+
+
+TEST_CASE("checker literals", "[checker]")
+{
+    CHECK(StringEq(check_body("let a: i32 = 2147483647; let b: i32 = -2147483648;"), {}));
+    CHECK(StringEq(check_body("let a: i32 = 2147483648;"), {"main.cz:2:14 2147483648 doesn't fit in i32"}));
+    CHECK(StringEq(check_body("let a: i32 = -2147483649;"), {"main.cz:2:14 -2147483649 doesn't fit in i32"}));
+    CHECK(StringEq(check_body("let a = 9223372036854775808;"), {"main.cz:2:9 9223372036854775808 doesn't fit in i64"}));
+    CHECK(StringEq(check_body("let a: f32 = 16777217;"), {"main.cz:2:14 16777217 doesn't fit in f32"}));
+}
+
+
+TEST_CASE("checker consts", "[checker]")
+{
+    CHECK(StringEq(check_errors("func f(): int { return 1; } const a = f(); func main() {}"),
+        {"main.cz:1:39 There is no function named 'f'", "main.cz:1:39 A const can't call functions"}));
+    CHECK(StringEq(check_body("let a = 1; const b = a;"), {"main.cz:2:22 'a' isn't a const, so it can't be used in one"}));
+}
+
+
+TEST_CASE("checker mutability", "[checker]")
+{
+    CHECK(StringEq(check_body("let a = 1; a = 2;"), {"main.cz:2:12 Can't change 'a', it is declared with let"}));
+    CHECK(StringEq(check_body("const a = 1; a += 2;"), {"main.cz:2:14 Can't change 'a', it is declared with const"}));
+    CHECK(StringEq(check_body("1 = 2;"), {"main.cz:2:1 Can't change this, it isn't a mut variable"}));
+    CHECK(StringEq(check_errors("proc f(a: int) { a = 1; } func main() {}"),
+        {"main.cz:1:18 Can't change 'a', the parameter isn't marked with mut"}));
+    CHECK(StringEq(check_shapes("switch(s()) { case P(p): p.x = 1; case C(c): case E(e): }"),
+        {"main.cz:3:26 Can't change 'p', it is a copy of the value in the switch"}));
+    CHECK(StringEq(check_shapes("let a = s(); switch(a) { case P: a.x = 1; case C: case E: }"),
+        {"main.cz:3:34 Can't change 'a', it is declared with let"}));
+}
+
+
+TEST_CASE("checker mut arguments", "[checker]")
+{
+    const auto check_call = [](const std::string& body)
+    {
+        return check_errors
+        (
+            "struct P { x: int; y: int; } proc f(mut a: int, b: int) {} proc g(mut a: P, b: P) {} proc h(mut a: P, mut b: int) {}\n"
+            "proc main() { mut p = P{x: 1, y: 2}; mut i = 1; let l = 1;\n" + body + "\n}"
+        );
+    };
+
+    CHECK(StringEq(check_call("f(mut i, 1); f(mut p.x, p.x); f(mut i, i);"), {}));
+    CHECK(StringEq(check_call("f(i, 1);"), {"main.cz:3:3 'f' modifies 'a', add mut before the argument"}));
+    CHECK(StringEq(check_call("f(mut i, mut i);"), {"main.cz:3:10 'f' doesn't modify 'b', remove mut"}));
+    CHECK(StringEq(check_call("f(mut l, 1);"), {"main.cz:3:7 Can't modify 'l', it is declared with let"}));
+    CHECK(StringEq(check_call("f(mut 1, 1);"), {"main.cz:3:7 Can't modify this, it isn't a mut variable"}));
+    CHECK(StringEq(check_call("f(mut i);"), {"main.cz:3:1 'f' needs 2 argument(s) but got 1"}));
+    CHECK(StringEq(check_call("f(mut p, 1);"), {"main.cz:3:7 Expected i64 but found P"}));
+    CHECK(StringEq(check_call("g(mut p, p);"), {"main.cz:3:10 'p' is used by more than one argument, and one of them is mut"}));
+    CHECK(StringEq(check_call("g(mut p, (p));"), {"main.cz:3:10 'p' is used by more than one argument, and one of them is mut"}));
+    CHECK(StringEq(check_call("h(mut p, mut p.x);"), {"main.cz:3:14 'p' is used by more than one argument, and one of them is mut"}));
+}
+
+
+TEST_CASE("checker returns", "[checker]")
+{
+    CHECK(StringEq(check_errors("func f(a: bool): int { if(a) return 1; } func main() {}"),
+        {"main.cz:1:6 'f' doesn't always return a value"}));
+    CHECK(StringEq(check_errors("func f(): int { return; } func main() {}"), {"main.cz:1:17 'f' needs to return i64"}));
+    CHECK(StringEq(check_body("return 1;"), {"main.cz:2:8 'main' has no return type, so it can't return a value"}));
+}
+
+
+TEST_CASE("checker structs", "[checker]")
+{
+    CHECK(StringEq(check_shapes("let p = P{x: 1};"), {"main.cz:3:9 The field 'y' needs a value"}));
+    CHECK(StringEq(check_shapes("let p = P{x: 1, y: 2, z: 3};"), {"main.cz:3:23 There is no field named 'z' in P"}));
+    CHECK(StringEq(check_shapes("let p = P{x: 1, y: 2, x: 3};"), {"main.cz:3:23 'x' already has a value"}));
+    CHECK(StringEq(check_shapes("let p = P{x: 1, y: true};"), {"main.cz:3:20 Expected i64 but found bool"}));
+    CHECK(StringEq(check_shapes("let p = S.X{};"), {"main.cz:3:9 There is no variant named 'X' in 'S'"}));
+    CHECK(StringEq(check_shapes("let p = s().x;"), {"main.cz:3:13 Use a switch to get values from the union 'S'"}));
+    CHECK(StringEq(check_errors("struct A { a: int; a: int; } func main() {}"), {"main.cz:1:20 There is already a field named 'a'"}));
+    CHECK(StringEq(check_errors("struct A { b: B; } struct B { a: A; } func main() {}"), {"main.cz:1:27 'B' contains itself"}));
+    CHECK(StringEq(check_errors("enum union A { B { a: A } } func main() {}"), {"main.cz:1:12 'A' contains itself"}));
+}
+
+
+TEST_CASE("checker unions", "[checker]")
+{
+    CHECK(StringEq(check_shapes("let a = s(); switch(a) { case P: case P: case X: case C: }"),
+    {
+        "main.cz:3:39 There is already a case for 'P'",
+        "main.cz:3:47 There is no variant named 'X' in 'S'",
+        "main.cz:3:14 The switch has no case for 'E'"
+    }));
+    CHECK(StringEq(check_shapes("switch(1) {}"), {"main.cz:3:8 Expected a union but found i64"}));
+    CHECK(StringEq(check_shapes("switch(s()) { case P: case C(a): case E(a): }"),
+        {"main.cz:3:20 The switch isn't on a variable, so name the value: case P(name)"}));
+    CHECK(StringEq(check_errors("enum union A {} func main() {}"), {"main.cz:1:12 A union needs at least one variant"}));
+    CHECK(StringEq(check_errors("enum union A { B } func main() {}"),
+        {"main.cz:1:16 There is no struct named 'B', add {} after the name to declare it here"}));
+    CHECK(StringEq(check_errors("enum union A { B {}, B {} } func main() {}"), {"main.cz:1:22 There is already a variant named 'B'"}));
+}
+
+
+TEST_CASE("checker purity", "[checker]")
+{
+    CHECK(StringEq(check_errors("func f(mut a: int) {} func main() {}"),
+        {"main.cz:1:12 A func can't modify its arguments, make 'f' a proc to use mut"}));
+    CHECK(StringEq(check_errors("from io import print; func main() { print(\"\"); }"),
+        {"main.cz:1:37 func 'main' can't call proc 'print', since it affects more than its arguments"}));
+    CHECK(StringEq(check_errors
+    (
+        "from io import print;\n"
+        "func main() { a(); }\n"
+        "proc a() { b(); }\n"
+        "proc b() { a(); print(\"\"); }\n"
+    ),
+    {
+        "main.cz:2:15 func 'main' can't call proc 'a', since it affects more than its arguments",
+        "main.cz:3:6 note: 'a' calls 'b'",
+        "main.cz:4:6 note: 'b' calls 'print'"
+    }));
+
+    // a proc that only changes its arguments is ok, and so is a func in C++
+    CHECK(StringEq(check_errors
+    (
+        "[cpp(code: \"\")] func native(); proc inc(mut a: int) { native(); a += 1; } func main() { mut a = 1; inc(mut a); }"
+    ), {}));
+}
+
+
+TEST_CASE("checker attributes", "[checker]")
+{
+    const auto check_function = [](const std::string& function) { return check_errors("func main() {}\n" + function); };
+    CHECK(StringEq(check_function("func f();"), {"main.cz:2:6 'f' needs a body, or a cpp attribute with code"}));
+    CHECK(StringEq(check_function("[cpp(include: '<a>')] func f();"), {"main.cz:2:28 The cpp attribute for 'f' has no code"}));
+    CHECK(StringEq(check_function("[cpp(code: '')] func f() {}"), {"main.cz:2:22 'f' can't have a body, since it is implemented in C++"}));
+    CHECK(StringEq(check_function("[cpp(code: 1)] func f();"),
+        {"main.cz:2:6 'code' needs to be a string", "main.cz:2:21 The cpp attribute for 'f' has no code"}));
+    CHECK(StringEq(check_function("[cpp(include: 'a', code: '')] func f();"),
+        {"main.cz:2:6 The include needs to be surrounded by <> or \"\""}));
+    CHECK(StringEq(check_function("[a] func f() {}"), {"main.cz:2:2 Unknown attribute 'a'"}));
+    CHECK(StringEq(check_function("[cpp(a: 1, code: '')] func f();"), {"main.cz:2:6 Unknown argument 'a', cpp has include and code"}));
+}
+
+
+TEST_CASE("checker main", "[checker]")
+{
+    CHECK(StringEq(check_errors(""), {"main.cz:1:1 There is no 'main' function"}));
+    CHECK(StringEq(check_errors("func main(a: int) {}"), {"main.cz:1:6 'main' can't have parameters"}));
+    CHECK(StringEq(check_errors("func main(): bool { return true; }"), {"main.cz:1:6 'main' can only return i32, i64 or nothing"}));
+    CHECK(StringEq(check_errors("func main(): i32 { return 1; }"), {}));
+}

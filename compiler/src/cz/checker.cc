@@ -1,0 +1,1562 @@
+#include "cz/checker.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <unordered_set>
+
+#include <fmt/format.h>
+
+#include "cz/ast.h"
+#include "cz/errorhandler.h"
+
+
+namespace cz { namespace {
+
+
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const ConstInfo*, const FunctionInfo*>;
+
+struct SymbolEntry
+{
+    Symbol symbol;
+    Offset offset;
+};
+
+using SymbolTable = std::map<std::string, SymbolEntry>;
+
+
+struct Reporter
+{
+    ErrorHandler* error_handler;
+    int errors = 0;
+
+    void
+    error(const Offset& where, const std::string& message)
+    {
+        errors += 1;
+        error_handler->on_error(where, message);
+    }
+
+    void
+    note(const Offset& where, const std::string& message)
+    {
+        error_handler->on_note(where, message);
+    }
+};
+
+
+std::string
+describe_function(const FunctionInfo& function)
+{
+    const auto kind = function.declaration->kind == FunctionKind::func ? "func" : "proc";
+    return fmt::format("{} '{}'", kind, function.declaration->name);
+}
+
+
+enum class LocalKind
+{
+    mut_variable, let_variable, const_variable, parameter, case_binding
+};
+
+struct Local
+{
+    LocalKind kind;
+    Type type;
+    Offset offset;
+    bool is_mut;
+    std::optional<std::size_t> narrow_id;
+};
+
+/// A variable, or a field in one.
+struct Place
+{
+    const Local* root;
+    std::string name;
+    std::vector<std::string> path;
+};
+
+
+/// Is one of the places a part of the other?
+bool
+is_overlapping(const Place& lhs, const Place& rhs)
+{
+    if(lhs.root != rhs.root)
+    {
+        return false;
+    }
+    const auto size = std::min(lhs.path.size(), rhs.path.size());
+    return std::equal(lhs.path.begin(), lhs.path.begin() + static_cast<std::ptrdiff_t>(size), rhs.path.begin());
+}
+
+
+enum class LiteralNumber
+{
+    none, only_ints, has_float
+};
+
+/// Number literals, and calculations with them, take the type from the context.
+LiteralNumber
+find_literal_number(const Expression& expression)
+{
+    const auto& x = skip_grouping(expression);
+    switch(x.get_type())
+    {
+    case ExpressionType::literal_expression:
+        {
+            const auto& value = static_cast<const LiteralExpression&>(x).value;
+            if(std::holds_alternative<u64>(value)) { return LiteralNumber::only_ints; }
+            if(std::holds_alternative<double>(value)) { return LiteralNumber::has_float; }
+            return LiteralNumber::none;
+        }
+    case ExpressionType::unary_expression:
+        {
+            const auto& unary = static_cast<const UnaryExpression&>(x);
+            return unary.op == TokenType::MINUS ? find_literal_number(*unary.right) : LiteralNumber::none;
+        }
+    case ExpressionType::binary_expression:
+        {
+            const auto& binary = static_cast<const BinaryExpression&>(x);
+            switch(binary.op)
+            {
+            case TokenType::PLUS: case TokenType::MINUS: case TokenType::STAR: case TokenType::SLASH: case TokenType::PERCENT:
+                {
+                    const auto left = find_literal_number(*binary.left);
+                    const auto right = find_literal_number(*binary.right);
+                    if(left == LiteralNumber::none || right == LiteralNumber::none) { return LiteralNumber::none; }
+                    return left == LiteralNumber::has_float ? left : right;
+                }
+            default:
+                return LiteralNumber::none;
+            }
+        }
+    default:
+        return LiteralNumber::none;
+    }
+}
+
+
+struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
+{
+    Reporter* reporter;
+    const std::map<std::string, SymbolTable>& exports_from_module;
+    CheckedModule* result;
+    const Module& module;
+
+    SymbolTable symbols; // everything that can be used in this module
+    SymbolTable exports; // everything that other modules can import from this module
+
+    std::vector<std::map<std::string, Local>> scopes;
+    FunctionInfo* current_function = nullptr;
+    std::optional<Type> expected_type; // input to the expression visitors
+    std::size_t next_narrow_id = 0;
+    std::size_t next_switch_id = 0;
+
+
+    explicit ModuleChecker(Reporter* r, const std::map<std::string, SymbolTable>& e, CheckedModule* m)
+        : reporter(r)
+        , exports_from_module(e)
+        , result(m)
+        , module(*m->module)
+    {
+    }
+
+    void
+    run()
+    {
+        import_symbols();
+        declare_types();
+        resolve_types();
+        sort_types();
+        check_consts();
+        declare_functions();
+        check_functions();
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // symbols
+
+    void
+    check_name(const std::string& name, const Offset& offset)
+    {
+        if(name.starts_with("cz_"))
+        {
+            reporter->error(offset, "Names starting with 'cz_' are reserved for the compiler");
+        }
+    }
+
+    bool
+    add_symbol(const std::string& name, const Offset& offset, Symbol symbol)
+    {
+        const auto [found, was_added] = symbols.try_emplace(name, SymbolEntry{symbol, offset});
+        if(was_added == false)
+        {
+            reporter->error(offset, fmt::format("'{}' is already declared", name));
+            reporter->note(found->second.offset, "declared here");
+        }
+        return was_added;
+    }
+
+    void
+    declare_symbol(const std::string& name, const Offset& offset, Symbol symbol)
+    {
+        check_name(name, offset);
+        if(add_symbol(name, offset, symbol))
+        {
+            export_symbol(name, offset, symbol);
+        }
+    }
+
+    void
+    export_symbol(const std::string& name, const Offset& offset, Symbol symbol)
+    {
+        const auto [found, was_added] = exports.try_emplace(name, SymbolEntry{symbol, offset});
+        if(was_added == false)
+        {
+            reporter->error(offset, fmt::format("'{}' is already exported", name));
+            reporter->note(found->second.offset, "exported here");
+        }
+    }
+
+    template<typename T>
+    const T*
+    find_symbol(const std::string& name) const
+    {
+        const auto found = symbols.find(name);
+        if(found == symbols.end())
+        {
+            return nullptr;
+        }
+        const auto* symbol = std::get_if<const T*>(&found->second.symbol);
+        return symbol != nullptr ? *symbol : nullptr;
+    }
+
+    void
+    import_symbols()
+    {
+        for(const auto& import: module.imports)
+        {
+            const auto& exported = exports_from_module.at(import.module_name);
+            for(const auto& name: import.names)
+            {
+                const auto found = exported.find(name.name);
+                if(found == exported.end())
+                {
+                    reporter->error(name.offset, fmt::format("There is no '{}' in module '{}'", name.name, import.module_name));
+                }
+                else if(import.is_export)
+                {
+                    export_symbol(name.name, name.offset, found->second.symbol);
+                }
+                else
+                {
+                    add_symbol(name.name, name.offset, found->second.symbol);
+                }
+            }
+        }
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // types
+
+    void
+    declare_type(const std::string& name, const Offset& offset, Symbol symbol)
+    {
+        if(find_builtin_type(name))
+        {
+            reporter->error(offset, fmt::format("'{}' is a built in type", name));
+        }
+        declare_symbol(name, offset, symbol);
+    }
+
+    StructInfo*
+    add_struct(const std::string& name, const Offset& offset, const UnionInfo* parent)
+    {
+        result->structs.emplace_back(std::make_unique<StructInfo>(StructInfo{module.name, name, offset, parent, {}}));
+        return result->structs.back().get();
+    }
+
+    // the infos that belong to the declarations in the module
+    std::vector<StructInfo*> declared_structs;
+    std::vector<UnionInfo*> declared_unions;
+
+    void
+    declare_types()
+    {
+        for(const auto& x: module.structs)
+        {
+            auto* info = add_struct(x.name, x.offset, nullptr);
+            declared_structs.emplace_back(info);
+            declare_type(x.name, x.offset, info);
+        }
+
+        for(const auto& x: module.unions)
+        {
+            result->unions.emplace_back(std::make_unique<UnionInfo>(UnionInfo{module.name, x.name, x.offset, {}}));
+            auto* info = result->unions.back().get();
+            declared_unions.emplace_back(info);
+            declare_type(x.name, x.offset, info);
+        }
+    }
+
+    void
+    resolve_types()
+    {
+        // all variants need to be known before a field can refer to one
+        std::vector<std::pair<StructInfo*, const std::vector<FieldDeclaration>*>> structs;
+        for(std::size_t index = 0; index < declared_structs.size(); index += 1)
+        {
+            structs.emplace_back(declared_structs[index], &module.structs[index].fields);
+        }
+
+        for(std::size_t index = 0; index < declared_unions.size(); index += 1)
+        {
+            const auto& declaration = module.unions[index];
+            auto* info = declared_unions[index];
+
+            if(declaration.variants.empty())
+            {
+                reporter->error(declaration.offset, "A union needs at least one variant");
+            }
+
+            for(const auto& variant: declaration.variants)
+            {
+                if(info->find_variant(variant.name))
+                {
+                    reporter->error(variant.offset, fmt::format("There is already a variant named '{}'", variant.name));
+                }
+                else if(variant.fields)
+                {
+                    check_name(variant.name, variant.offset);
+                    auto* structure = add_struct(variant.name, variant.offset, info);
+                    structs.emplace_back(structure, &*variant.fields);
+                    info->variants.emplace_back(structure);
+                }
+                else if(const auto* structure = find_symbol<StructInfo>(variant.name); structure != nullptr)
+                {
+                    info->variants.emplace_back(structure);
+                }
+                else
+                {
+                    reporter->error
+                    (
+                        variant.offset,
+                        fmt::format("There is no struct named '{}', add {{}} after the name to declare it here", variant.name)
+                    );
+                }
+            }
+        }
+
+        for(const auto& [info, fields]: structs)
+        {
+            for(const auto& field: *fields)
+            {
+                check_name(field.name, field.offset);
+                if(info->find_field(field.name) != nullptr)
+                {
+                    reporter->error(field.offset, fmt::format("There is already a field named '{}'", field.name));
+                    continue;
+                }
+                info->fields.emplace_back(FieldInfo{field.name, resolve_type(field.type)});
+            }
+        }
+    }
+
+    Type
+    resolve_type(const TypeName& type)
+    {
+        if(type.scope.empty() == false)
+        {
+            const auto* onion = find_symbol<UnionInfo>(type.scope);
+            if(onion == nullptr)
+            {
+                reporter->error(type.offset, fmt::format("There is no union named '{}'", type.scope));
+                return {};
+            }
+
+            const auto variant = onion->find_variant(type.name);
+            if(variant.has_value() == false)
+            {
+                reporter->error(type.offset, fmt::format("There is no variant named '{}' in '{}'", type.name, type.scope));
+                return {};
+            }
+
+            return type_from_struct(onion->variants[*variant]);
+        }
+
+        if(const auto builtin = find_builtin_type(type.name)) { return *builtin; }
+        if(const auto* structure = find_symbol<StructInfo>(type.name)) { return type_from_struct(structure); }
+        if(const auto* onion = find_symbol<UnionInfo>(type.name)) { return type_from_union(onion); }
+
+        reporter->error(type.offset, fmt::format("There is no type named '{}'", type.name));
+        return {};
+    }
+
+    enum class SortStatus { sorting, sorted };
+    std::map<TypeInfo, SortStatus> sort_status;
+
+    void
+    sort_types()
+    {
+        for(const auto& x: result->structs) { sort_type(x.get()); }
+        for(const auto& x: result->unions) { sort_type(x.get()); }
+    }
+
+    /// returns false if the type contains itself
+    bool
+    sort_type(const TypeInfo& type)
+    {
+        const auto& [module_name, name, offset] = std::visit([](const auto* x)
+        {
+            return std::make_tuple(x->module_name, x->name, x->offset);
+        }, type);
+
+        if(module_name != module.name)
+        {
+            // imported types can't refer to this module
+            return true;
+        }
+
+        if(const auto [found, was_added] = sort_status.try_emplace(type, SortStatus::sorting); was_added == false)
+        {
+            return found->second == SortStatus::sorted;
+        }
+
+        auto is_ok = true;
+        if(const auto* const* structure = std::get_if<const StructInfo*>(&type))
+        {
+            for(const auto& field: (*structure)->fields)
+            {
+                if(field.type.kind == TypeKind::structure) { is_ok = sort_type(field.type.structure) && is_ok; }
+                if(field.type.kind == TypeKind::onion) { is_ok = sort_type(field.type.onion) && is_ok; }
+            }
+        }
+        else
+        {
+            for(const auto* variant: std::get<const UnionInfo*>(type)->variants)
+            {
+                is_ok = sort_type(variant) && is_ok;
+            }
+        }
+
+        if(is_ok == false)
+        {
+            reporter->error(offset, fmt::format("'{}' contains itself", name));
+        }
+
+        // only report a cycle once
+        sort_status[type] = SortStatus::sorted;
+        result->sorted_types.emplace_back(type);
+        return true;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // consts
+
+    void
+    check_consts()
+    {
+        for(const auto& x: module.consts)
+        {
+            const auto type = check_initializer(*x);
+            result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{module.name, x.get(), type}));
+            declare_symbol(x->name, x->name_offset, result->consts.back().get());
+        }
+    }
+
+    /// returns the type of the variable
+    Type
+    check_initializer(const VarStatement& x)
+    {
+        auto type = Type{};
+        if(x.type)
+        {
+            type = resolve_type(*x.type);
+            check_convertible(*x.initializer, type);
+        }
+        else
+        {
+            type = check(*x.initializer, std::nullopt);
+            if(type.kind == TypeKind::nothing)
+            {
+                reporter->error(x.initializer->offset, "This doesn't return a value");
+                type = {};
+            }
+        }
+
+        if(x.kind == VariableKind::const_variable)
+        {
+            check_constant(*x.initializer);
+        }
+
+        return type;
+    }
+
+    void
+    check_constant(const Expression& expression)
+    {
+        switch(expression.get_type())
+        {
+        case ExpressionType::literal_expression:
+            break;
+        case ExpressionType::grouping_expression:
+            check_constant(*static_cast<const GroupingExpression&>(expression).expression);
+            break;
+        case ExpressionType::unary_expression:
+            check_constant(*static_cast<const UnaryExpression&>(expression).right);
+            break;
+        case ExpressionType::binary_expression:
+            check_constant(*static_cast<const BinaryExpression&>(expression).left);
+            check_constant(*static_cast<const BinaryExpression&>(expression).right);
+            break;
+        case ExpressionType::logical_expression:
+            check_constant(*static_cast<const LogicalExpression&>(expression).left);
+            check_constant(*static_cast<const LogicalExpression&>(expression).right);
+            break;
+        case ExpressionType::getproperty_expression:
+            check_constant(*static_cast<const GetPropertyExpression&>(expression).object);
+            break;
+        case ExpressionType::structliteral_expression:
+            for(const auto& field: static_cast<const StructLiteralExpression&>(expression).fields)
+            {
+                check_constant(*field.value);
+            }
+            break;
+        case ExpressionType::variable_expression:
+            {
+                const auto& name = static_cast<const VariableExpression&>(expression).name;
+                const auto* local = find_local(name);
+                if(local != nullptr && local->kind != LocalKind::const_variable)
+                {
+                    reporter->error(expression.offset, fmt::format("'{}' isn't a const, so it can't be used in one", name));
+                }
+            }
+            break;
+        case ExpressionType::call_expression:
+            reporter->error(expression.offset, "A const can't call functions");
+            break;
+        }
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // functions
+
+    void
+    declare_functions()
+    {
+        for(const auto& x: module.functions)
+        {
+            auto info = std::make_unique<FunctionInfo>();
+            info->module_name = module.name;
+            info->declaration = &x;
+            info->return_type = x.return_type ? resolve_type(*x.return_type) : type_from_kind(TypeKind::nothing);
+
+            for(const auto& parameter: x.parameters)
+            {
+                if(parameter.is_mut && x.kind == FunctionKind::func)
+                {
+                    reporter->error
+                    (
+                        parameter.offset,
+                        fmt::format("A func can't modify its arguments, make '{}' a proc to use mut", x.name)
+                    );
+                }
+                info->parameters.emplace_back(ParameterInfo{parameter.name, resolve_type(parameter.type), parameter.is_mut});
+            }
+
+            check_attributes(x, info.get());
+
+            declare_symbol(x.name, x.offset, info.get());
+            result->functions.emplace_back(std::move(info));
+        }
+    }
+
+    void
+    check_attributes(const FunctionDeclaration& x, FunctionInfo* info)
+    {
+        auto has_cpp = false;
+
+        for(const auto& attribute: x.attributes)
+        {
+            if(attribute.name != "cpp")
+            {
+                reporter->error(attribute.offset, fmt::format("Unknown attribute '{}'", attribute.name));
+                continue;
+            }
+
+            has_cpp = true;
+            for(const auto& argument: attribute.arguments)
+            {
+                const auto* value = std::get_if<std::string>(&argument.value);
+                if(argument.name != "include" && argument.name != "code")
+                {
+                    reporter->error(argument.offset, fmt::format("Unknown argument '{}', cpp has include and code", argument.name));
+                }
+                else if(value == nullptr)
+                {
+                    reporter->error(argument.offset, fmt::format("'{}' needs to be a string", argument.name));
+                }
+                else if(argument.name == "code")
+                {
+                    if(info->cpp_code)
+                    {
+                        reporter->error(argument.offset, "There is already code for this function");
+                    }
+                    info->cpp_code = *value;
+                }
+                else
+                {
+                    if(value->starts_with('<') == false && value->starts_with('"') == false)
+                    {
+                        reporter->error(argument.offset, "The include needs to be surrounded by <> or \"\"");
+                    }
+                    info->cpp_includes.emplace_back(*value);
+                }
+            }
+        }
+
+        if(has_cpp && x.body)
+        {
+            reporter->error(x.offset, fmt::format("'{}' can't have a body, since it is implemented in C++", x.name));
+        }
+        else if(has_cpp && info->cpp_code.has_value() == false)
+        {
+            reporter->error(x.offset, fmt::format("The cpp attribute for '{}' has no code", x.name));
+        }
+        else if(has_cpp == false && x.body.has_value() == false)
+        {
+            reporter->error(x.offset, fmt::format("'{}' needs a body, or a cpp attribute with code", x.name));
+        }
+    }
+
+    void
+    check_functions()
+    {
+        assert(module.functions.size() == result->functions.size());
+        for(const auto& info: result->functions)
+        {
+            const auto& x = *info->declaration;
+            current_function = info.get();
+            scopes.emplace_back();
+
+            for(std::size_t index = 0; index < x.parameters.size(); index += 1)
+            {
+                const auto& parameter = x.parameters[index];
+                declare_local
+                (
+                    parameter.name,
+                    Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mut, std::nullopt}
+                );
+            }
+
+            if(x.body)
+            {
+                check_statements(*x.body);
+
+                if(info->return_type.kind != TypeKind::nothing && always_returns(*x.body) == false)
+                {
+                    reporter->error(x.offset, fmt::format("'{}' doesn't always return a value", x.name));
+                }
+            }
+
+            scopes.pop_back();
+        }
+        current_function = nullptr;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // locals
+
+    const Local*
+    find_local(const std::string& name) const
+    {
+        for(auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
+        {
+            if(const auto found = scope->find(name); found != scope->end())
+            {
+                return &found->second;
+            }
+        }
+        return nullptr;
+    }
+
+    void
+    declare_local(const std::string& name, const Local& local)
+    {
+        check_name(name, local.offset);
+        if(const auto* found = find_local(name); found != nullptr)
+        {
+            reporter->error(local.offset, fmt::format("There is already a variable named '{}'", name));
+            reporter->note(found->offset, "declared here");
+            return;
+        }
+        scopes.back().insert({name, local});
+    }
+
+    std::optional<Place>
+    find_place(const Expression& expression) const
+    {
+        if(expression.get_type() == ExpressionType::variable_expression)
+        {
+            const auto& name = static_cast<const VariableExpression&>(expression).name;
+            const auto* local = find_local(name);
+            if(local != nullptr)
+            {
+                return Place{local, name, {}};
+            }
+        }
+        else if(expression.get_type() == ExpressionType::getproperty_expression)
+        {
+            const auto& property = static_cast<const GetPropertyExpression&>(expression);
+            auto place = find_place(*property.object);
+            if(place)
+            {
+                place->path.emplace_back(property.name);
+            }
+            return place;
+        }
+        return std::nullopt;
+    }
+
+    /// Report a error if the expression can't be modified. Returns nullopt if it isn't a place.
+    std::optional<Place>
+    check_mutable(const Expression& expression, std::string_view action)
+    {
+        auto place = find_place(expression);
+        if(place.has_value() == false)
+        {
+            // unknown variables are already reported
+            if(result->expression_types[expression.uid.value].is_error() == false)
+            {
+                reporter->error(expression.offset, fmt::format("Can't {} this, it isn't a mut variable", action));
+            }
+            return std::nullopt;
+        }
+
+        if(place->root->is_mut == false)
+        {
+            const auto reason = [&]() -> std::string_view
+            {
+                switch(place->root->kind)
+                {
+                case LocalKind::let_variable: return "it is declared with let";
+                case LocalKind::const_variable: return "it is declared with const";
+                case LocalKind::parameter: return "the parameter isn't marked with mut";
+                case LocalKind::case_binding: return "it is a copy of the value in the switch";
+                default: assert(false); return "???";
+                }
+            }();
+            reporter->error(expression.offset, fmt::format("Can't {} '{}', {}", action, place->name, reason));
+        }
+        return place;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // expression utils
+
+    /// Calculate the type of a expression, expected is only a hint.
+    Type
+    check(const Expression& expression, const std::optional<Type>& expected)
+    {
+        expected_type = expected;
+        const auto type = expression.accept(this);
+        result->expression_types[expression.uid.value] = type;
+        return type;
+    }
+
+    /// The expression needs to be of the type, or be a variant of it.
+    void
+    check_convertible(const Expression& expression, const Type& expected)
+    {
+        const auto type = check(expression, expected);
+        if(type == expected || type.is_error() || expected.is_error())
+        {
+            return;
+        }
+
+        if(type.kind == TypeKind::structure && expected.kind == TypeKind::onion)
+        {
+            if(const auto variant = expected.onion->find_variant(type.structure))
+            {
+                result->conversions.insert({expression.uid.value, Conversion{expected.onion, *variant}});
+                return;
+            }
+        }
+
+        report_wrong_type(expression, type, expected.to_string());
+    }
+
+    void
+    report_wrong_type(const Expression& expression, const Type& type, const std::string& expected)
+    {
+        reporter->error(expression.offset, fmt::format("Expected {} but found {}", expected, type.to_string()));
+    }
+
+    /// Check both sides of a operator, and return their type if they agree
+    Type
+    check_operands(const Expression& left, TokenType op, const Offset& op_offset, const Expression& right, const std::optional<Type>& expected)
+    {
+        const auto left_literal = find_literal_number(left);
+        const auto right_literal = find_literal_number(right);
+        auto hint = expected && expected->is_number() ? expected : std::nullopt;
+
+        auto left_type = Type{};
+        auto right_type = Type{};
+        if(left_literal != LiteralNumber::none && right_literal != LiteralNumber::none)
+        {
+            if(hint.has_value() == false && (left_literal == LiteralNumber::has_float || right_literal == LiteralNumber::has_float))
+            {
+                hint = type_from_kind(TypeKind::f32);
+            }
+            left_type = check(left, hint);
+            right_type = check(right, hint);
+        }
+        else if(left_literal != LiteralNumber::none)
+        {
+            right_type = check(right, hint);
+            left_type = check(left, right_type);
+        }
+        else
+        {
+            left_type = check(left, hint);
+            right_type = check(right, left_type);
+        }
+
+        if(left_type.is_error() || right_type.is_error())
+        {
+            return {};
+        }
+
+        if(left_type != right_type)
+        {
+            reporter->error
+            (
+                op_offset,
+                fmt::format("'{}' needs the same type on both sides, but found {} and {}",
+                    tokentype_to_string(op), left_type.to_string(), right_type.to_string())
+            );
+            return {};
+        }
+
+        return left_type;
+    }
+
+    /// Returns the result of the operator, or a error
+    Type
+    check_operator(TokenType op, const Offset& op_offset, const Type& type)
+    {
+        if(type.is_error())
+        {
+            return {};
+        }
+
+        const auto [is_ok, result_type] = [&]() -> std::pair<bool, Type>
+        {
+            const auto boolean = type_from_kind(TypeKind::boolean);
+            switch(op)
+            {
+            case TokenType::PLUS:
+                return {type.is_number() || type.kind == TypeKind::string, type};
+            case TokenType::MINUS: case TokenType::STAR: case TokenType::SLASH:
+                return {type.is_number(), type};
+            case TokenType::PERCENT:
+                return {type.is_int(), type};
+            case TokenType::LESS: case TokenType::LESS_EQUAL: case TokenType::GREATER: case TokenType::GREATER_EQUAL:
+                return {type.is_number(), boolean};
+            case TokenType::EQUAL_EQUAL: case TokenType::BANG_EQUAL:
+                return {type.is_number() || type.kind == TypeKind::string || type.kind == TypeKind::boolean, boolean};
+            default:
+                assert(false && "unhandled operator");
+                return {false, {}};
+            }
+        }();
+
+        if(is_ok == false)
+        {
+            reporter->error(op_offset, fmt::format("'{}' can't be used with {}", tokentype_to_string(op), type.to_string()));
+            return {};
+        }
+
+        return result_type;
+    }
+
+    Type
+    check_int_literal(const Offset& offset, u64 value, bool is_negative, const std::optional<Type>& expected)
+    {
+        const auto type = expected && expected->is_number() ? *expected : type_from_kind(TypeKind::i64);
+
+        const auto max = [&]() -> u64
+        {
+            // negative numbers have room for one more
+            const u64 extra = is_negative ? 1 : 0;
+            switch(type.kind)
+            {
+            case TypeKind::i32: return static_cast<u64>(std::numeric_limits<std::int32_t>::max()) + extra;
+            case TypeKind::i64: return static_cast<u64>(std::numeric_limits<std::int64_t>::max()) + extra;
+            // all integers up to this can be stored without rounding
+            case TypeKind::f32: return u64{1} << std::numeric_limits<float>::digits;
+            case TypeKind::f64: return u64{1} << std::numeric_limits<double>::digits;
+            default: assert(false); return 0;
+            }
+        }();
+
+        if(value > max)
+        {
+            reporter->error(offset, fmt::format("{}{} doesn't fit in {}", is_negative ? "-" : "", value, type.to_string()));
+        }
+        return type;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // expressions
+
+    Type
+    on_literal_expression(const LiteralExpression& x) override
+    {
+        if(std::holds_alternative<bool>(x.value)) { return type_from_kind(TypeKind::boolean); }
+        if(std::holds_alternative<std::string>(x.value)) { return type_from_kind(TypeKind::string); }
+        if(const auto* i = std::get_if<u64>(&x.value)) { return check_int_literal(x.offset, *i, false, expected_type); }
+
+        const auto type = expected_type && expected_type->is_float() ? *expected_type : type_from_kind(TypeKind::f32);
+        if(type.kind == TypeKind::f32 && std::get<double>(x.value) > static_cast<double>(std::numeric_limits<float>::max()))
+        {
+            reporter->error(x.offset, "The number doesn't fit in f32");
+        }
+        return type;
+    }
+
+    Type
+    on_grouping_expression(const GroupingExpression& x) override
+    {
+        return check(*x.expression, expected_type);
+    }
+
+    Type
+    on_unary_expression(const UnaryExpression& x) override
+    {
+        if(x.op == TokenType::BANG)
+        {
+            check_convertible(*x.right, type_from_kind(TypeKind::boolean));
+            return type_from_kind(TypeKind::boolean);
+        }
+
+        assert(x.op == TokenType::MINUS);
+
+        // the smallest int doesn't fit without the minus
+        if(x.right->get_type() == ExpressionType::literal_expression)
+        {
+            const auto& value = static_cast<const LiteralExpression&>(*x.right).value;
+            if(const auto* i = std::get_if<u64>(&value))
+            {
+                const auto type = check_int_literal(x.offset, *i, true, expected_type);
+                result->expression_types[x.right->uid.value] = type;
+                return type;
+            }
+        }
+
+        const auto type = check(*x.right, expected_type);
+        if(type.is_error() == false && type.is_number() == false)
+        {
+            report_wrong_type(*x.right, type, "a number");
+            return {};
+        }
+        return type;
+    }
+
+    Type
+    on_binary_expression(const BinaryExpression& x) override
+    {
+        const auto is_calculation =
+               x.op == TokenType::PLUS || x.op == TokenType::MINUS
+            || x.op == TokenType::STAR || x.op == TokenType::SLASH || x.op == TokenType::PERCENT;
+        const auto hint = is_calculation ? expected_type : std::nullopt;
+        const auto type = check_operands(*x.left, x.op, x.op_offset, *x.right, hint);
+        return check_operator(x.op, x.op_offset, type);
+    }
+
+    Type
+    on_logical_expression(const LogicalExpression& x) override
+    {
+        const auto boolean = type_from_kind(TypeKind::boolean);
+        check_convertible(*x.left, boolean);
+        check_convertible(*x.right, boolean);
+        return boolean;
+    }
+
+    Type
+    on_variable_expression(const VariableExpression& x) override
+    {
+        if(const auto* local = find_local(x.name))
+        {
+            result->variables.insert({x.uid.value, VariableInfo{nullptr, local->narrow_id}});
+            return local->type;
+        }
+
+        if(const auto* constant = find_symbol<ConstInfo>(x.name))
+        {
+            result->variables.insert({x.uid.value, VariableInfo{constant, std::nullopt}});
+            return constant->type;
+        }
+
+        reporter->error(x.offset, fmt::format("There is no variable named '{}'", x.name));
+        return {};
+    }
+
+    Type
+    on_getproperty_expression(const GetPropertyExpression& x) override
+    {
+        const auto type = check(*x.object, std::nullopt);
+        if(type.is_error())
+        {
+            return {};
+        }
+
+        if(type.kind == TypeKind::onion)
+        {
+            reporter->error(x.name_offset, fmt::format("Use a switch to get values from the union '{}'", type.to_string()));
+            return {};
+        }
+
+        const auto* field = type.kind == TypeKind::structure ? type.structure->find_field(x.name) : nullptr;
+        if(field == nullptr)
+        {
+            reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type.to_string()));
+            return {};
+        }
+
+        return field->type;
+    }
+
+    Type
+    on_structliteral_expression(const StructLiteralExpression& x) override
+    {
+        const auto type = resolve_type(x.type);
+        const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
+
+        if(type.is_error() == false && structure == nullptr)
+        {
+            reporter->error(x.type.offset, fmt::format("{} isn't a struct", type.to_string()));
+        }
+
+        std::unordered_set<std::string> names;
+        for(const auto& field: x.fields)
+        {
+            const auto* info = structure != nullptr ? structure->find_field(field.name) : nullptr;
+            check_convertible(*field.value, info != nullptr ? info->type : Type{});
+
+            if(structure != nullptr && info == nullptr)
+            {
+                reporter->error(field.name_offset, fmt::format("There is no field named '{}' in {}", field.name, type.to_string()));
+            }
+            if(names.insert(field.name).second == false)
+            {
+                reporter->error(field.name_offset, fmt::format("'{}' already has a value", field.name));
+            }
+        }
+
+        if(structure == nullptr)
+        {
+            return {};
+        }
+
+        for(const auto& field: structure->fields)
+        {
+            if(names.contains(field.name) == false)
+            {
+                reporter->error(x.type.offset, fmt::format("The field '{}' needs a value", field.name));
+            }
+        }
+
+        result->struct_literals.insert({x.uid.value, structure});
+        return type;
+    }
+
+    Type
+    on_call_expression(const CallExpression& x) override
+    {
+        const auto* function = find_callee(*x.callee);
+        if(function == nullptr)
+        {
+            // still check the arguments to find more errors
+            for(const auto& argument: x.arguments)
+            {
+                check(*argument.value, std::nullopt);
+            }
+            return {};
+        }
+
+        result->calls.insert({x.uid.value, function});
+        if(current_function != nullptr)
+        {
+            current_function->calls.emplace_back(CallSite{function, x.offset});
+        }
+
+        const auto& name = function->declaration->name;
+        if(function->parameters.size() != x.arguments.size())
+        {
+            reporter->error
+            (
+                x.offset,
+                fmt::format("'{}' needs {} argument(s) but got {}", name, function->parameters.size(), x.arguments.size())
+            );
+        }
+
+        struct Reference
+        {
+            Place place;
+            bool is_mut;
+            Offset offset;
+        };
+        std::vector<Reference> references;
+
+        for(std::size_t index = 0; index < x.arguments.size(); index += 1)
+        {
+            const auto& argument = x.arguments[index];
+            const auto& value = *argument.value;
+            if(index >= function->parameters.size())
+            {
+                check(value, std::nullopt);
+                continue;
+            }
+
+            const auto& parameter = function->parameters[index];
+            if(parameter.is_mut == false)
+            {
+                if(argument.mut)
+                {
+                    reporter->error(*argument.mut, fmt::format("'{}' doesn't modify '{}', remove mut", name, parameter.name));
+                }
+
+                check_convertible(value, parameter.type);
+
+                const auto is_copy = parameter.type.is_passed_by_value() || result->conversions.contains(value.uid.value);
+                if(auto place = find_place(skip_grouping(value)); place && is_copy == false)
+                {
+                    references.emplace_back(Reference{std::move(*place), false, value.offset});
+                }
+                continue;
+            }
+
+            if(argument.mut.has_value() == false)
+            {
+                reporter->error(value.offset, fmt::format("'{}' modifies '{}', add mut before the argument", name, parameter.name));
+            }
+
+            // a converted value would be a copy, so it has to be the exact type
+            const auto type = check(value, parameter.type);
+            if(type.is_error() == false && parameter.type.is_error() == false && type != parameter.type)
+            {
+                report_wrong_type(value, type, parameter.type.to_string());
+            }
+
+            if(auto place = check_mutable(value, "modify"))
+            {
+                references.emplace_back(Reference{std::move(*place), true, value.offset});
+            }
+        }
+
+        for(std::size_t second = 1; second < references.size(); second += 1)
+        {
+            for(std::size_t first = 0; first < second; first += 1)
+            {
+                const auto& lhs = references[first];
+                const auto& rhs = references[second];
+                if((lhs.is_mut || rhs.is_mut) && is_overlapping(lhs.place, rhs.place))
+                {
+                    reporter->error
+                    (
+                        rhs.offset,
+                        fmt::format("'{}' is used by more than one argument, and one of them is mut", rhs.place.name)
+                    );
+                    break;
+                }
+            }
+        }
+
+        return function->return_type;
+    }
+
+    const FunctionInfo*
+    find_callee(const Expression& callee)
+    {
+        if(callee.get_type() != ExpressionType::variable_expression)
+        {
+            reporter->error(callee.offset, "Only functions can be called");
+            return nullptr;
+        }
+
+        const auto& name = static_cast<const VariableExpression&>(callee).name;
+        const auto is_known = find_local(name) != nullptr || symbols.contains(name);
+        const auto* function = find_local(name) == nullptr ? find_symbol<FunctionInfo>(name) : nullptr;
+        if(function == nullptr)
+        {
+            reporter->error
+            (
+                callee.offset,
+                is_known ? fmt::format("'{}' isn't a function", name) : fmt::format("There is no function named '{}'", name)
+            );
+        }
+        return function;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // statements
+
+    void
+    check_statements(const std::vector<std::shared_ptr<Statement>>& statements)
+    {
+        for(const auto& statement: statements)
+        {
+            statement->accept(this);
+        }
+    }
+
+    void
+    on_block_statement(const BlockStatement& x) override
+    {
+        scopes.emplace_back();
+        check_statements(x.statements);
+        scopes.pop_back();
+    }
+
+    void
+    on_expression_statement(const ExpressionStatement& x) override
+    {
+        check(*x.expression, std::nullopt);
+        if(x.expression->get_type() != ExpressionType::call_expression)
+        {
+            reporter->error(x.expression->offset, "This does nothing, only calls can be used as statements");
+        }
+    }
+
+    void
+    on_if_statement(const IfStatement& x) override
+    {
+        check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
+        x.then_branch->accept(this);
+        if(x.else_branch)
+        {
+            x.else_branch->accept(this);
+        }
+    }
+
+    void
+    on_while_statement(const WhileStatement& x) override
+    {
+        check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
+        x.body->accept(this);
+    }
+
+    void
+    on_return_statement(const ReturnStatement& x) override
+    {
+        const auto& expected = current_function->return_type;
+        const auto& name = current_function->declaration->name;
+
+        if(x.value == nullptr)
+        {
+            if(expected.kind != TypeKind::nothing)
+            {
+                reporter->error(x.offset, fmt::format("'{}' needs to return {}", name, expected.to_string()));
+            }
+        }
+        else if(expected.kind == TypeKind::nothing)
+        {
+            check(*x.value, std::nullopt);
+            reporter->error(x.value->offset, fmt::format("'{}' has no return type, so it can't return a value", name));
+        }
+        else
+        {
+            check_convertible(*x.value, expected);
+        }
+    }
+
+    void
+    on_var_statement(const VarStatement& x) override
+    {
+        const auto type = check_initializer(x);
+        const auto kind =
+            x.kind == VariableKind::mut_variable ? LocalKind::mut_variable :
+            x.kind == VariableKind::let_variable ? LocalKind::let_variable :
+            LocalKind::const_variable;
+
+        result->variable_types.insert({x.uid.value, type});
+        declare_local(x.name, Local{kind, type, x.name_offset, kind == LocalKind::mut_variable, std::nullopt});
+    }
+
+    void
+    on_assign_statement(const AssignStatement& x) override
+    {
+        const auto type = check(*x.target, std::nullopt);
+        check_mutable(*x.target, "change");
+
+        if(x.op == TokenType::EQUAL)
+        {
+            check_convertible(*x.value, type);
+            return;
+        }
+
+        const auto op = [&]()
+        {
+            switch(x.op)
+            {
+            case TokenType::PLUSEQ: return TokenType::PLUS;
+            case TokenType::MINUSEQ: return TokenType::MINUS;
+            case TokenType::STAREQ: return TokenType::STAR;
+            case TokenType::SLASHEQ: return TokenType::SLASH;
+            case TokenType::PERCENTEQ: return TokenType::PERCENT;
+            default: assert(false && "unhandled assignment"); return TokenType::PLUS;
+            }
+        }();
+        if(check_operator(op, x.target->offset, type).is_error() == false)
+        {
+            check_convertible(*x.value, type);
+        }
+        else
+        {
+            check(*x.value, std::nullopt);
+        }
+    }
+
+    void
+    on_switch_statement(const SwitchStatement& x) override
+    {
+        const auto type = check(*x.subject, std::nullopt);
+        const auto* onion = type.kind == TypeKind::onion ? type.onion : nullptr;
+        if(onion == nullptr && type.is_error() == false)
+        {
+            report_wrong_type(*x.subject, type, "a union");
+        }
+
+        // the subject can be narrowed if it is a variable
+        std::optional<Local> subject;
+        std::string subject_name;
+        if(x.subject->get_type() == ExpressionType::variable_expression)
+        {
+            subject_name = static_cast<const VariableExpression&>(*x.subject).name;
+            if(const auto* local = find_local(subject_name))
+            {
+                subject = *local;
+            }
+            else
+            {
+                subject = Local{LocalKind::const_variable, type, x.subject->offset, false, std::nullopt};
+            }
+        }
+
+        auto info = SwitchInfo{next_switch_id++, {}};
+        std::unordered_set<std::string> handled;
+
+        for(const auto& c: x.cases)
+        {
+            const auto variant = onion != nullptr ? onion->find_variant(c.variant) : std::nullopt;
+            if(onion != nullptr && variant.has_value() == false)
+            {
+                reporter->error(c.variant_offset, fmt::format("There is no variant named '{}' in '{}'", c.variant, onion->name));
+            }
+            if(handled.insert(c.variant).second == false)
+            {
+                reporter->error(c.variant_offset, fmt::format("There is already a case for '{}'", c.variant));
+            }
+
+            const auto variant_type = variant ? type_from_struct(onion->variants[*variant]) : Type{};
+            auto case_info = SwitchCaseInfo{variant.value_or(0), std::nullopt};
+
+            scopes.emplace_back();
+            if(c.binding)
+            {
+                declare_local(c.binding->name, Local{LocalKind::case_binding, variant_type, c.binding->offset, false, std::nullopt});
+            }
+            else if(subject)
+            {
+                case_info.narrow_id = next_narrow_id++;
+                auto narrowed = *subject;
+                narrowed.type = variant_type;
+                narrowed.narrow_id = case_info.narrow_id;
+                scopes.back().insert({subject_name, narrowed});
+            }
+            else
+            {
+                reporter->error(c.variant_offset, fmt::format("The switch isn't on a variable, so name the value: case {}(name)", c.variant));
+            }
+            check_statements(c.body);
+            scopes.pop_back();
+
+            info.cases.emplace_back(case_info);
+        }
+
+        if(onion != nullptr)
+        {
+            for(const auto* variant: onion->variants)
+            {
+                if(handled.contains(variant->name) == false)
+                {
+                    reporter->error(x.offset, fmt::format("The switch has no case for '{}'", variant->name));
+                }
+            }
+        }
+
+        result->switches.insert({x.uid.value, std::move(info)});
+    }
+};
+
+
+// --------------------------------------------------------------------------------------------
+// purity
+
+/// A func can't call a proc that is implemented in C++, since that is the only way to reach the outside world.
+void
+check_purity(const CheckedProgram& program, Reporter* reporter)
+{
+    // from a impure proc to what it calls, or null if it is implemented in C++
+    std::unordered_map<const FunctionInfo*, const FunctionInfo*> impure;
+
+    const auto is_proc = [](const FunctionInfo& function)
+    {
+        return function.declaration->kind == FunctionKind::proc;
+    };
+
+    auto has_changed = true;
+    while(has_changed)
+    {
+        has_changed = false;
+        for(const auto& module: program.modules)
+        {
+            for(const auto& function: module->functions)
+            {
+                if(is_proc(*function) == false || impure.contains(function.get()))
+                {
+                    continue;
+                }
+
+                if(function->cpp_code)
+                {
+                    impure.insert({function.get(), nullptr});
+                    has_changed = true;
+                    continue;
+                }
+
+                for(const auto& call: function->calls)
+                {
+                    if(impure.contains(call.callee))
+                    {
+                        impure.insert({function.get(), call.callee});
+                        has_changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    for(const auto& module: program.modules)
+    {
+        for(const auto& function: module->functions)
+        {
+            if(is_proc(*function))
+            {
+                continue;
+            }
+
+            for(const auto& call: function->calls)
+            {
+                auto found = impure.find(call.callee);
+                if(found == impure.end())
+                {
+                    continue;
+                }
+
+                reporter->error
+                (
+                    call.offset,
+                    fmt::format("{} can't call {}, since it affects more than its arguments",
+                        describe_function(*function), describe_function(*call.callee))
+                );
+                while(found->second != nullptr)
+                {
+                    reporter->note
+                    (
+                        found->first->declaration->offset,
+                        fmt::format("'{}' calls '{}'", found->first->declaration->name, found->second->declaration->name)
+                    );
+                    found = impure.find(found->second);
+                }
+            }
+        }
+    }
+}
+
+
+const FunctionInfo*
+find_main(const CheckedModule& module, Reporter* reporter)
+{
+    for(const auto& function: module.functions)
+    {
+        if(function->declaration->name != "main")
+        {
+            continue;
+        }
+
+        const auto& offset = function->declaration->offset;
+        if(function->parameters.empty() == false)
+        {
+            reporter->error(offset, "'main' can't have parameters");
+        }
+        const auto& type = function->return_type;
+        if(type.is_error() == false && type.kind != TypeKind::nothing && type.is_int() == false)
+        {
+            reporter->error(offset, "'main' can only return i32, i64 or nothing");
+        }
+        return function.get();
+    }
+
+    reporter->error({module.module->source, 0}, "There is no 'main' function");
+    return nullptr;
+}
+
+
+}}
+
+
+namespace cz
+{
+
+
+CheckedProgram
+check_program(const Program& program, ErrorHandler* error_handler)
+{
+    CheckedProgram result;
+    auto reporter = Reporter{error_handler};
+    std::map<std::string, SymbolTable> exports_from_module;
+
+    for(const auto& module: program.modules)
+    {
+        result.modules.emplace_back(std::make_unique<CheckedModule>());
+        result.modules.back()->module = module;
+
+        auto checker = ModuleChecker{&reporter, exports_from_module, result.modules.back().get()};
+        checker.run();
+        exports_from_module.insert({module->name, std::move(checker.exports)});
+    }
+
+    check_purity(result, &reporter);
+    if(result.modules.empty() == false)
+    {
+        result.main = find_main(*result.modules.back(), &reporter);
+    }
+
+    result.errors = reporter.errors;
+    return result;
+}
+
+
+}

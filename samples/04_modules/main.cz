@@ -1,0 +1,11 @@
+from io import print;
+from convert import string_from_int;
+from geometry import Vector, add, dot, zero;
+
+proc main()
+{
+    let a = Vector{x: 1, y: 2};
+    let b = add(add(a, a), zero);
+    print(string_from_int(b.x) + ", " + string_from_int(b.y) + "\n");
+    print(string_from_int(dot(a, b)) + "\n");
+}

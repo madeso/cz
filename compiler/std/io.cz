@@ -1,0 +1,4 @@
+// Input and output.
+
+[cpp(include: "<iostream>", code: "std::cout << message;")]
+proc print(message: string);

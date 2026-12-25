@@ -22,6 +22,15 @@ fun fun_b([out][in] f32 x);
 fun fun_c([in, out] f32 x);
 ```
 
+### Implementing functions in C++
+
+The proof of concept compiler has a single attribute: `cpp`. It is used by the standard modules to describe how a function is implemented in the generated C++ code. `code` is the body of the C++ function and `include` is optional.
+
+```c
+[cpp(include: "<iostream>", code: "std::cout << message;")]
+proc print(message: string);
+```
+
 Design thoughts:
 
 - What does it mean to specify a "json like" when no arguments are defined? Would it be up to the type/arguments

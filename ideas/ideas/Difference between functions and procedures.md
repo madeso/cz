@@ -18,6 +18,23 @@ This terminology isn't reflected in the current state of the document, and outsi
 
 This would allow programs to easily transition to more "safe" code since the only side effect a function can have is visible via it's return argument.
 
-### Design issue
+### Modifying arguments
 
-Can a function print to the console? That is technically a side effect that isn't visible in the code.
+Arguments can only be modified if they are marked with `mut`, both in the procedure and in the call. A function can't have `mut` arguments, but it can call a procedure to modify its own variables.
+
+```c
+proc increase(mut x: int) { x += 1; }
+
+func two(): int
+{
+    mut x = 1;
+    increase(mut x);
+    return x;
+}
+```
+
+### Can a function print to the console?
+
+No, that is a side effect that isn't visible in the code. `print` is a procedure that is implemented in C++, and a function can't call those, not even via another procedure.
+
+This is what the proof of concept compiler does. It has to trust that a function implemented in C++ doesn't have any side effects.
