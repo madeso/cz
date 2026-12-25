@@ -730,7 +730,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->error(field.offset, fmt::format("Only structs can be extended, but {} isn't a struct", type.to_string()));
                 type = {};
             }
-            info->fields.emplace_back(FieldInfo{field.name, type, field.offset, field.is_embedded});
+            info->fields.emplace_back(FieldInfo{field.name, type, field.offset, field.is_embedded, field.is_let});
         }
     }
 
@@ -1622,6 +1622,28 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return std::nullopt;
     }
 
+    /// Find the let field in a.b.c, or null if there is none.
+    const FieldInfo*
+    find_let_in_place(const Expression& expression) const
+    {
+        if(expression.get_type() != ExpressionType::getproperty_expression)
+        {
+            return nullptr;
+        }
+
+        const auto& property = static_cast<const GetPropertyExpression&>(expression);
+        const auto type = result->expression_types.find(property.object->uid.value);
+        if(type != result->expression_types.end() && type->second.kind == TypeKind::structure)
+        {
+            const auto path = type->second.structure->find_path(property.name);
+            if(path.empty() == false && path.back()->is_let)
+            {
+                return path.back();
+            }
+        }
+        return find_let_in_place(*property.object);
+    }
+
     /// Report a error if the expression can't be modified. Returns nullopt if it isn't a place.
     std::optional<Place>
     check_mutable(const Expression& expression, std::string_view action)
@@ -1640,6 +1662,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(place->root->is_mutable == false)
         {
             reporter->error(expression.offset, fmt::format("Can't {} '{}', {}", action, place->name, explain_immutable(*place->root)));
+        }
+        else if(const auto* field = find_let_in_place(expression))
+        {
+            reporter->error(expression.offset, fmt::format("Can't {} '{}', it is a let field", action, field->name));
+            reporter->note(field->offset, "declared here");
         }
         return place;
     }

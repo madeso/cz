@@ -56,6 +56,7 @@ struct FieldInfo
     Type type;
     Offset offset;
     bool is_embedded = false; // from #extend, the fields in it can be used as if they were declared in this struct
+    bool is_let = false; // can only change if the whole struct is replaced
 };
 
 /// From a field in a struct, to a field in what it extends

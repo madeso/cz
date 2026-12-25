@@ -160,7 +160,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             children->emplace_back(field.is_embedded
                 ? parenthesize("extend", {type_to_string(field.type)})
-                : fmt::format("{}:{}", field.name, type_to_string(field.type)));
+                : fmt::format("{}{}:{}", field.is_let ? "let " : "", field.name, type_to_string(field.type)));
         }
     }
 

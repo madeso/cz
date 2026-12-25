@@ -69,6 +69,7 @@ struct FieldDeclaration
     Offset offset;
     TypeName type;
     bool is_embedded = false; // from `#extend`, always first and has the same name as the type
+    bool is_let = false; // can only change if the whole struct is replaced, the default is `var`
 };
 
 struct Argument

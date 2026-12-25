@@ -327,9 +327,15 @@ struct Parser
         {
             throw error(peek().offset, "Only structs declared with struct and a name can have functions");
         }
+        const auto is_let = match({TokenType::LET});
+        if(is_let == false)
+        {
+            // the same as writing nothing
+            match({TokenType::VAR});
+        }
         const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
         consume(TokenType::COLON, "Expected ':' after field name");
-        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field)};
+        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field), false, is_let};
     }
 
     UnionDeclaration

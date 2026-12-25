@@ -18,14 +18,14 @@ struct Optional<T>
     #imply_var {has: bool => .data == .Value;}
     // there is a variable, when it is true .data has to have a value
 
-    fun has_value(): bool
+    func has_value(): bool
     #imply_result(return == true => has==true)
     // if the return value is true, the has property has to be true
     {
         return data == .Value;
     }
 
-    fun get(): T
+    func get(): T
     #imply_require(has == true)
     // this function can only be called if has is true
     {

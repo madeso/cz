@@ -303,3 +303,11 @@ TEST_CASE("parser functions in structs", "[parser]")
         "main.cz:1:75 Expected variable name but found ';'"
     }));
 }
+
+
+TEST_CASE("parser let fields", "[parser]")
+{
+    CHECK(StringEq(parse("struct A { let x: int; var y: int; z: struct { let a: int; }; } enum union U { B { let b: int, var c: int } }").ast,
+        "(module (struct A let x:int y:int z:(struct let a:int)) (union U (B let b:int c:int)))"));
+    CHECK(StringEq(parse("struct A { let var x: int; }").errors, {"main.cz:1:16 Expected field name but found 'var'"}));
+}

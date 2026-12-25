@@ -57,10 +57,15 @@ proc main()
     // structs in functions can also have functions
     struct Counter
     {
-        count: int;
-        proc mut next(): int { this.count += 1; return this.count; }
+        let step: int; // can't change, not even in a proc mut
+        var count: int; // the same as only writing count: int;
+        proc mut next(): int { this.count += this.step; return this.count; }
     }
-    var counter = Counter{count: 0};
+    var counter = Counter{step: 5, count: 0};
     counter.next();
+    print(string_from_int(counter.next()) + "\n");
+
+    // but the whole struct can be replaced
+    counter = Counter{...counter, step: 1};
     print(string_from_int(counter.next()) + "\n");
 }

@@ -39,7 +39,7 @@ Type::to_string() const
             std::string ret = "struct { ";
             for(const auto& field: structure->fields)
             {
-                ret += field.name + ": " + field.type.to_string() + "; ";
+                ret += (field.is_let ? "let " : "") + field.name + ": " + field.type.to_string() + "; ";
             }
             return ret + "}";
         }

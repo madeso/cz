@@ -8,7 +8,7 @@ struct         -> "struct" IDENTIFIER ( "#extend" type )? "{" ( field ";" | stru
 structFunction -> attributes* ( "func" | "proc" ) "mut"? IDENTIFIER functionRest ;
 union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
-field          -> IDENTIFIER ":" ( type | anonymous ) ;
+field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ;
 type           -> IDENTIFIER ( "." IDENTIFIER )? ;
 
 typedef        -> ( "type" | "alias" ) IDENTIFIER "=" ( type | anonymous ) ";" ;

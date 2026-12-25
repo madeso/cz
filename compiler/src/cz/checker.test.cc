@@ -1083,3 +1083,45 @@ TEST_CASE("checker functions in structs", "[checker]")
         "main.cz:1:37 The func 'B.f' is never used"
     }));
 }
+
+
+TEST_CASE("checker let fields", "[checker]")
+{
+    const auto check_let = [](const std::string& body)
+    {
+        return check_errors
+        (
+            "struct P { x: int; proc mut move() { this.x += 1; } } struct A { let id: int; var y: int; z: int; let p: P; proc mut set() { this.y = 1; } }"
+            "struct B #extend A { b: int; } struct C { a: A; } enum union U { A, P } type S = A;"
+            "proc inc(mut i: int) { i += 1; } proc use_a(mut a: A) { a.y += 1; } func make(): A { return A{id: 1, y: 2, z: 3, p: P{x: 1}}; }\n"
+            "proc main() {\n" + body + "\n}"
+        );
+    };
+
+    // everything else can change, and new values can be created
+    CHECK(StringEq(check_let("var a = make(); a.y = 2; a.z += 1; inc(mut a.y); a.set(); use_a(mut a); let b = A{...a, id: 2}; var c = C{a: b}; c.a.y = a.id; var p = a.p; p.x = 1; p = a.p;"), {}));
+
+    const auto let_error = [](int column, const std::string& action, const std::string& name, const std::string& declared)
+    {
+        return std::vector<std::string>
+        {
+            "main.cz:3:" + std::to_string(column) + " Can't " + action + " '" + name + "', it is a let field",
+            "main.cz:1:" + declared + " note: declared here"
+        };
+    };
+    CHECK(StringEq(check_let("var a = make(); a.id = 2;"), let_error(17, "change", "id", "70")));
+    CHECK(StringEq(check_let("var a = make(); a.id += 2;"), let_error(17, "change", "id", "70")));
+    CHECK(StringEq(check_let("var a = make(); inc(mut a.id);"), let_error(25, "modify", "id", "70")));
+    // also what is in the field, and in extended structs
+    CHECK(StringEq(check_let("var a = make(); a.p.x = 2;"), let_error(17, "change", "p", "103")));
+    CHECK(StringEq(check_let("var a = make(); a.p.move();"), let_error(17, "modify", "p", "103")));
+    CHECK(StringEq(check_let("var b = B{...make(), b: 1}; b.id = 1;"), let_error(29, "change", "id", "70")));
+    CHECK(StringEq(check_let("var c = C{a: make()}; c.a.id = 1;"), let_error(23, "change", "id", "70")));
+    // only one error
+    CHECK(StringEq(check_let("let a = make(); a.id = 2;"), {"main.cz:3:17 Can't change 'a', it is declared with let"}));
+    // a let field that is a struct can't be replaced
+    CHECK(StringEq(check_let("var a = make(); a.p = P{x: 1};"), let_error(17, "change", "p", "103")));
+
+    // the whole value can be replaced, even if there is a let field in it
+    CHECK(StringEq(check_let("var a = make(); a = make(); a = A{...a, id: 2}; var c = C{a: a}; c.a = make(); c = C{a: a}; var u: U = a; u = P{x: 2}; u = make();"), {}));
+}
