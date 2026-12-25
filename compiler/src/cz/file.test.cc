@@ -82,3 +82,37 @@ TEST_CASE("missing files", "[file]")
     CHECK(cz::read_file(folder.path).has_value() == false);
     CHECK(cz::write_file_if_different(folder.path / "missing" / "file", "") == cz::WriteResult::failed);
 }
+
+
+TEST_CASE("list files", "[file]")
+{
+    const TemporaryFolder folder;
+    for(const auto* name: {"b.cz", "a.cz", "a.txt", "sub/deep/c.cz", ".hidden/d.cz"})
+    {
+        const auto path = folder.path / name;
+        std::filesystem::create_directories(path.parent_path());
+        REQUIRE(cz::write_file_if_different(path, "") == cz::WriteResult::written);
+    }
+
+    // names outside of the code page can't always be converted to strings, but that shouldn't throw
+    const auto unusual = folder.path / std::filesystem::path{u8"\u65e5\u672c"};
+    std::filesystem::create_directories(unusual);
+    REQUIRE(cz::write_file_if_different(unusual / "e.cz", "") == cz::WriteResult::written);
+
+    const auto list = [&folder](bool include_sub_folders)
+    {
+        std::vector<std::string> ret;
+        for(const auto& path: cz::list_cz_files(folder.path, include_sub_folders))
+        {
+            if(path.parent_path().filename() != std::filesystem::path{u8"\u65e5\u672c"})
+            {
+                ret.emplace_back(path.lexically_relative(folder.path).generic_string());
+            }
+        }
+        return ret;
+    };
+    using Names = std::vector<std::string>;
+    CHECK(list(false) == Names{"a.cz", "b.cz"});
+    CHECK(list(true) == Names{"a.cz", "b.cz", "sub/deep/c.cz"});
+    CHECK(cz::list_cz_files(folder.path / "missing", true).empty());
+}

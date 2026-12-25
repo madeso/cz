@@ -38,7 +38,7 @@ struct CheckOutput
 };
 
 CheckOutput
-check_files(const Files& files);
+check_files(const Files& files, const cz::SuggestionOptions& options = {});
 
 /// Check a single file and ignore the warnings, it can import print from io
 std::vector<std::string>

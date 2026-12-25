@@ -1,6 +1,8 @@
 #include "cz/file.h"
 
+#include <algorithm>
 #include <fstream>
+#include <system_error>
 #include <iterator>
 
 
@@ -24,6 +26,42 @@ read_file(const std::filesystem::path& path)
     }
 
     return std::string{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+}
+
+
+std::vector<std::filesystem::path>
+list_cz_files(const std::filesystem::path& folder, bool include_sub_folders)
+{
+    using Iterator = std::filesystem::recursive_directory_iterator;
+
+    std::vector<std::filesystem::path> ret;
+    std::error_code error;
+    auto file = Iterator{folder, std::filesystem::directory_options::skip_permission_denied, error};
+    for(; !error && file != Iterator{}; file.increment(error))
+    {
+        const auto& path = file->path();
+        if(include_sub_folders == false || path.filename().native().front() == '.')
+        {
+            file.disable_recursion_pending();
+        }
+        if(path.extension() != ".cz")
+        {
+            continue;
+        }
+
+        try
+        {
+            // paths are used as strings, but on windows not all of them can be converted
+            static_cast<void>(path.string());
+            ret.emplace_back(path);
+        }
+        catch(const std::system_error&)
+        {
+            continue;
+        }
+    }
+    std::sort(ret.begin(), ret.end());
+    return ret;
 }
 
 

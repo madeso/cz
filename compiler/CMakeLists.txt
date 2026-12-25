@@ -38,6 +38,7 @@ set(cz_src
     src/cz/token.cc src/cz/token.h
     src/cz/tokentype.h
     src/cz/type.cc src/cz/type.h
+    src/cz/unnamed.cc src/cz/unnamed.h
 )
 add_library(libcz STATIC ${cz_src} ${AST_SOURCE} ${AST_HEADER})
 set_target_properties(libcz PROPERTIES PREFIX "")
@@ -76,6 +77,7 @@ add_executable(cz_test
     src/cz/parser.test.cc
     src/cz/printhandler.test.cc
     src/cz/scanner.test.cc
+    src/cz/unnamed.test.cc
 )
 target_link_libraries(cz_test
     PRIVATE cz::libcz cz_project_warnings external::catch catchy::catchy

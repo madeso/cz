@@ -44,6 +44,14 @@ to_lower(std::string str)
 }
 
 
+struct IgnoreErrors : ErrorHandler
+{
+    void on_errors(const Offset&, const std::vector<std::string>&) override {}
+    void on_warnings(const Offset&, const std::vector<std::string>&) override {}
+    void on_notes(const Offset&, const std::vector<std::string>&) override {}
+};
+
+
 struct Loader
 {
     std::filesystem::path std_dir;
@@ -157,6 +165,90 @@ load_program
     auto loader = Loader{std_dir, read_file, error_handler, {}, {}, {}};
     loader.load(main_path.lexically_normal(), std::move(main_source));
     return std::move(loader.result);
+}
+
+
+void
+load_not_imported
+(
+    Program* program,
+    const std::filesystem::path& main_path,
+    const std::filesystem::path& std_dir,
+    const FileReader& read_file,
+    const FileLister& list_files,
+    bool include_sub_folders
+)
+{
+    IgnoreErrors ignore_errors;
+    auto loader = Loader{std_dir, read_file, &ignore_errors, {}, {}, {}};
+    for(const auto& module: program->modules)
+    {
+        loader.status_from_path[module->source->filename] = Loader::Status::loaded;
+        loader.path_from_name[to_lower(module->name)] = module->source->filename;
+    }
+
+    const auto load_file = [&](const std::filesystem::path& path)
+    {
+        const auto is_known = loader.status_from_path.contains(path.generic_string())
+            || loader.path_from_name.contains(to_lower(path.stem().string()));
+        auto content = is_known ? std::nullopt : read_file(path);
+        if(content.has_value() == false)
+        {
+            return;
+        }
+
+        // a file with errors, or that imports one, shouldn't affect the other files
+        const auto status_from_path = loader.status_from_path;
+        const auto path_from_name = loader.path_from_name;
+        loader.result = {};
+        loader.load(path, std::move(*content));
+        if(loader.result.errors > 0)
+        {
+            loader.status_from_path = status_from_path;
+            loader.path_from_name = path_from_name;
+            return;
+        }
+
+        for(auto& module: loader.result.program.modules)
+        {
+            program->not_imported.emplace_back(std::move(module));
+        }
+    };
+
+    const auto folders = {main_path.lexically_normal().parent_path(), std_dir.lexically_normal()};
+    for(const auto& folder: folders)
+    {
+        for(const auto& file: list_files(folder, false))
+        {
+            load_file(file.lexically_normal());
+        }
+    }
+
+    if(include_sub_folders == false)
+    {
+        return;
+    }
+
+    // after all files that can be imported, since those are preferred if the names are the same
+    for(const auto& folder: folders)
+    {
+        const auto first_new = program->not_imported.size();
+        for(const auto& file: list_files(folder, true))
+        {
+            const auto path = file.lexically_normal();
+            if(std::find(folders.begin(), folders.end(), path.parent_path()) == folders.end())
+            {
+                load_file(path);
+            }
+        }
+
+        for(std::size_t index = first_new; index < program->not_imported.size(); index += 1)
+        {
+            auto& module = *program->not_imported[index];
+            const auto path = std::filesystem::path{module.source->filename};
+            module.sub_folder_path = path.lexically_relative(folder.empty() ? "." : folder).generic_string();
+        }
+    }
 }
 
 

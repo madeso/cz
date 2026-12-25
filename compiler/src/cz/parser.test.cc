@@ -96,6 +96,15 @@ TEST_CASE("parser pipeline", "[parser]")
 }
 
 
+TEST_CASE("parser unnamed calls", "[parser]")
+{
+    CHECK(StringEq(parse_body(".(a, mut b);"), "(expr (. (get a) (mut (get b))))"));
+    CHECK(StringEq(parse_body("let a = b |> .c($).d + .();"), "(let a (|> (get b) (+ (. (.c $) d) (.))))"));
+    CHECK(StringEq(parse_body(". + 1;"), "main.cz:1:13 Expected a name or '(' after '.' but found '+'\n"));
+    CHECK(StringEq(parse_body(".a;"), "main.cz:1:13 Expected '(' after the name but found ';'\n"));
+}
+
+
 TEST_CASE("parser statements", "[parser]")
 {
     CHECK(StringEq(parse_body("mut a: int = 1; a += 2; a.b = 3;"), "(mut a:int 1) (+= (get a) 2) (= (. (get a) b) 3)"));

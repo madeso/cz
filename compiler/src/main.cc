@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <optional>
@@ -42,6 +43,7 @@ struct Arguments
     Mode mode = Mode::generate;
     std::filesystem::path std_dir = CZ_STD_DIR;
     std::optional<std::filesystem::path> output_dir;
+    cz::SuggestionOptions suggestions;
     std::filesystem::path file;
 };
 
@@ -60,6 +62,12 @@ print_usage(std::ostream& stream)
         << "  -t         only print the tokens in the file\n"
         << "  -a         only print the syntax tree of the file\n"
         << "  -h         print this help\n"
+        << "\n"
+        << "SUGGESTIONS for unnamed calls, .(a, b) and .name(a, b). Use --no-suggest-... to turn off:\n"
+        << "  --suggest-impure        functions that can't be called from a func, and what to change to make it possible (default on)\n"
+        << "  --suggest-not-imported  functions that need to be imported, also from files that the program doesn't use (default on)\n"
+        << "  --suggest-sub-folders   also search in sub folders for functions that need to be imported (default off)\n"
+        << "  --suggest-pipeline      use the next step in a pipeline to only find functions that return the correct type (default on)\n"
         ;
 }
 
@@ -89,6 +97,14 @@ parse_arguments(const std::vector<std::string>& args)
             if(arg == "-o") { ret.output_dir = args[index]; }
             else { ret.std_dir = args[index]; }
         }
+        else if(arg == "--suggest-impure") { ret.suggestions.impure = true; }
+        else if(arg == "--no-suggest-impure") { ret.suggestions.impure = false; }
+        else if(arg == "--suggest-not-imported") { ret.suggestions.not_imported = true; }
+        else if(arg == "--no-suggest-not-imported") { ret.suggestions.not_imported = false; }
+        else if(arg == "--suggest-sub-folders") { ret.suggestions.sub_folders = true; }
+        else if(arg == "--no-suggest-sub-folders") { ret.suggestions.sub_folders = false; }
+        else if(arg == "--suggest-pipeline") { ret.suggestions.narrow_pipelines = true; }
+        else if(arg == "--no-suggest-pipeline") { ret.suggestions.narrow_pipelines = false; }
         else if(arg == "-t") { ret.mode = Mode::print_tokens; }
         else if(arg == "-a") { ret.mode = Mode::print_ast; }
         else if(arg.starts_with("-")) { return fail(fmt::format("unknown flag {}", arg)); }
@@ -174,17 +190,27 @@ run(const Arguments& arguments)
             : print_ast(arguments.file.stem().string(), source, &errors);
     }
 
-    const auto loaded = cz::load_program
-    (
-        std::filesystem::absolute(arguments.file), std::move(*content),
-        std::filesystem::absolute(arguments.std_dir), cz::read_file, &errors
-    );
+    const auto main_file = std::filesystem::absolute(arguments.file);
+    const auto std_dir = std::filesystem::absolute(arguments.std_dir);
+    auto loaded = cz::load_program(main_file, std::move(*content), std_dir, cz::read_file, &errors);
     if(loaded.errors > 0)
     {
         return exit_codes::bad_input;
     }
 
-    const auto checked = cz::check_program(loaded.program, &errors);
+    const auto has_unnamed_calls = std::any_of(loaded.program.modules.begin(), loaded.program.modules.end(), [](const auto& module)
+    {
+        return module->has_unnamed_calls;
+    });
+    if(has_unnamed_calls && arguments.suggestions.not_imported)
+    {
+        cz::load_not_imported
+        (
+            &loaded.program, main_file, std_dir, cz::read_file, cz::list_cz_files, arguments.suggestions.sub_folders
+        );
+    }
+
+    const auto checked = cz::check_program(loaded.program, &errors, arguments.suggestions);
     if(checked.errors > 0)
     {
         return exit_codes::bad_input;

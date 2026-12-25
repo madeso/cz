@@ -102,6 +102,11 @@ struct Module
     std::vector<UnionDeclaration> unions;
     std::vector<ConstDeclaration> consts;
     std::vector<FunctionDeclaration> functions;
+
+    bool has_unnamed_calls = false;
+
+    /// Set if the file is in a sub folder, like "shapes/area.cz". It needs to be moved before it can be imported.
+    std::string sub_folder_path;
 };
 
 /// All files needed to build a program.
@@ -109,6 +114,9 @@ struct Program
 {
     /// A module is always after the modules it imports, so the main module is last.
     std::vector<std::shared_ptr<Module>> modules;
+
+    /// Modules that could be imported but aren't, only used for suggestions. Sorted in the same way.
+    std::vector<std::shared_ptr<Module>> not_imported;
 };
 
 }

@@ -11,6 +11,7 @@
 
 #include "cz/ast.h"
 #include "cz/errorhandler.h"
+#include "cz/unnamed.h"
 
 
 namespace cz { namespace {
@@ -114,11 +115,6 @@ is_overlapping(const Place& lhs, const Place& rhs)
 }
 
 
-enum class LiteralNumber
-{
-    none, only_ints, has_float
-};
-
 /// Number literals, and calculations with them, take the type from the context.
 LiteralNumber
 find_literal_number(const Expression& expression)
@@ -185,17 +181,25 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::size_t id;
         Type type; // of the placeholder
         bool is_used;
+        std::optional<std::size_t> unnamed; // the unnamed call that the value is from
     };
     std::vector<Pipeline> pipelines; // the innermost is last
     std::size_t next_pipeline_id = 0;
 
+    UnnamedCallsInModule unnamed;
+    std::unordered_map<u64, std::size_t> unnamed_from_expression; // from unnamed calls and placeholders to index
+    bool narrow_pipelines;
+    const Expression* unused_value = nullptr; // a call that is used as a statement
 
-    explicit ModuleChecker(Reporter* r, const std::map<std::string, ModuleExports>& e, CheckedModule* m, bool is_main)
+
+    explicit ModuleChecker(Reporter* r, const std::map<std::string, ModuleExports>& e, CheckedModule* m, bool is_main, bool narrow)
         : reporter(r)
         , exports_from_module(e)
         , result(m)
         , module(*m->module)
         , is_main_module(is_main)
+        , unnamed{&module, {}, {}}
+        , narrow_pipelines(narrow)
     {
     }
 
@@ -698,6 +702,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             break;
         case ExpressionType::call_expression:
+        case ExpressionType::unnamedcall_expression:
             reporter->error(expression.offset, "A const can't call functions");
             break;
         }
@@ -1003,6 +1008,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(left_type.is_error() || right_type.is_error())
         {
+            // both sides have the same type, but a literal could be many types
+            if(right_literal == LiteralNumber::none) { add_expected_to_unnamed(left, right_type); }
+            if(left_literal == LiteralNumber::none) { add_expected_to_unnamed(right, left_type); }
             return {};
         }
 
@@ -1121,7 +1129,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto id = next_pipeline_id++;
         result->pipelines.insert({x.uid.value, id});
 
-        pipelines.emplace_back(Pipeline{id, type, false});
+        pipelines.emplace_back(Pipeline{id, type, false, narrow_pipelines ? find_unnamed(*x.left) : std::nullopt});
         const auto result_type = check(*x.right, expected);
         if(pipelines.back().is_used == false)
         {
@@ -1144,6 +1152,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         auto& pipeline = pipelines.back();
         pipeline.is_used = true;
         result->pipelines.insert({x.uid.value, pipeline.id});
+        if(pipeline.unnamed)
+        {
+            unnamed_from_expression.insert({x.uid.value, *pipeline.unnamed});
+            if(expected_type)
+            {
+                add_expected_to_unnamed(x, *expected_type);
+            }
+        }
         return pipeline.type;
     }
 
@@ -1402,6 +1418,96 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return function->return_type;
     }
 
+    /// Find the unnamed call that decides the value of the expression
+    std::optional<std::size_t>
+    find_unnamed(const Expression& expression) const
+    {
+        const auto* x = &skip_grouping(expression);
+        while(x->get_type() == ExpressionType::pipeline_expression)
+        {
+            x = &skip_grouping(*static_cast<const PipelineExpression*>(x)->right);
+        }
+        const auto found = unnamed_from_expression.find(x->uid.value);
+        return found != unnamed_from_expression.end() ? std::optional{found->second} : std::nullopt;
+    }
+
+    /// If the value is from a unnamed call, then that function needs to return this type.
+    void
+    add_expected_to_unnamed(const Expression& expression, const Type& type)
+    {
+        const auto index = find_unnamed(expression);
+        if(index.has_value() == false || type.is_error())
+        {
+            return;
+        }
+
+        auto& expected = unnamed.calls[*index].expected;
+        if(std::find(expected.begin(), expected.end(), type) == expected.end())
+        {
+            expected.emplace_back(type);
+        }
+    }
+
+    /// The function isn't known, so remember what we know about it and look for matching functions later.
+    Type
+    on_unnamedcall_expression(const UnnamedCallExpression& x) override
+    {
+        const auto is_expected_known = expected_type && expected_type->is_error() == false;
+        auto call = UnnamedCall
+        {
+            x.name, x.offset, current_function, {},
+            &x != unused_value, is_expected_known ? std::vector<Type>{*expected_type} : std::vector<Type>{}
+        };
+
+        for(const auto& argument: x.arguments)
+        {
+            const auto& value = *argument.value;
+            auto type = check(value, std::nullopt);
+            if(type.kind == TypeKind::nothing)
+            {
+                reporter->error(value.offset, "This doesn't return a value");
+                type = {};
+            }
+
+            // the last name in a.b.c is a good name for the parameter
+            const auto place = find_place(value);
+            const auto name = place ? (place->path.empty() ? place->name : place->path.back()) : "";
+            if(argument.mut)
+            {
+                check_mutable(value, "modify");
+            }
+
+            const auto& source = value.offset.source->source;
+            auto text = source.substr(value.offset.start, value.offset.end - value.offset.start);
+            if(text.find('\n') != std::string::npos)
+            {
+                text = "...";
+            }
+
+            call.arguments.emplace_back(UnnamedArgument
+            {
+                type, find_literal_number(value), argument.mut.has_value(), std::move(text), name
+            });
+        }
+
+        unnamed_from_expression.insert({x.uid.value, unnamed.calls.size()});
+        unnamed.calls.emplace_back(std::move(call));
+        return {};
+    }
+
+    /// needs to be called after everything is checked
+    void
+    find_usable_functions()
+    {
+        for(const auto& [name, entry]: symbols)
+        {
+            if(const auto* function = std::get_if<const FunctionInfo*>(&entry.symbol))
+            {
+                unnamed.usable.insert(*function);
+            }
+        }
+    }
+
     const FunctionInfo*
     find_callee(const Expression& callee)
     {
@@ -1449,13 +1555,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_expression_statement(const ExpressionStatement& x) override
     {
-        check(*x.expression, std::nullopt);
         const auto* last = x.expression.get();
         while(last->get_type() == ExpressionType::pipeline_expression)
         {
             last = static_cast<const PipelineExpression*>(last)->right.get();
         }
-        if(last->get_type() != ExpressionType::call_expression)
+
+        unused_value = last;
+        check(*x.expression, std::nullopt);
+        unused_value = nullptr;
+
+        if(last->get_type() != ExpressionType::call_expression && last->get_type() != ExpressionType::unnamedcall_expression)
         {
             reporter->error(x.expression->offset, "This does nothing, only calls can be used as statements");
         }
@@ -1648,23 +1758,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 // --------------------------------------------------------------------------------------------
 // purity
 
-/// A func can't call a proc that is implemented in C++, since that is the only way to reach the outside world.
-void
-check_purity(const CheckedProgram& program, Reporter* reporter)
-{
-    // from a impure proc to what it calls, or null if it is implemented in C++
-    std::unordered_map<const FunctionInfo*, const FunctionInfo*> impure;
+/// From a impure proc to what it calls, or null if it is implemented in C++
+using ImpureProcs = std::unordered_map<const FunctionInfo*, const FunctionInfo*>;
 
-    const auto is_proc = [](const FunctionInfo& function)
-    {
-        return function.declaration->kind == FunctionKind::proc;
-    };
+
+bool
+is_proc(const FunctionInfo& function)
+{
+    return function.declaration->kind == FunctionKind::proc;
+}
+
+
+ImpureProcs
+find_impure_procs(const std::vector<const CheckedModule*>& modules)
+{
+    ImpureProcs impure;
 
     auto has_changed = true;
     while(has_changed)
     {
         has_changed = false;
-        for(const auto& module: program.modules)
+        for(const auto* module: modules)
         {
             for(const auto& function: module->functions)
             {
@@ -1693,6 +1807,14 @@ check_purity(const CheckedProgram& program, Reporter* reporter)
         }
     }
 
+    return impure;
+}
+
+
+/// A func can't call a proc that is implemented in C++, since that is the only way to reach the outside world.
+void
+check_purity(const CheckedProgram& program, const ImpureProcs& impure, Reporter* reporter)
+{
     for(const auto& module: program.modules)
     {
         for(const auto& function: module->functions)
@@ -1728,6 +1850,72 @@ check_purity(const CheckedProgram& program, Reporter* reporter)
             }
         }
     }
+}
+
+
+// --------------------------------------------------------------------------------------------
+// unnamed calls
+
+struct IgnoreErrors : ErrorHandler
+{
+    void on_errors(const Offset&, const std::vector<std::string>&) override {}
+    void on_warnings(const Offset&, const std::vector<std::string>&) override {}
+    void on_notes(const Offset&, const std::vector<std::string>&) override {}
+};
+
+
+/// Returns the number of errors
+int
+check_unnamed_calls
+(
+    const Program& program,
+    const std::vector<std::unique_ptr<ModuleChecker>>& checkers,
+    std::map<std::string, ModuleExports> exports_from_module,
+    std::vector<const CheckedModule*> modules,
+    const SuggestionOptions& options,
+    ErrorHandler* error_handler
+)
+{
+    // the program doesn't use these modules, so errors in them only mean that they can't be suggested
+    IgnoreErrors ignore_errors;
+    std::vector<std::unique_ptr<CheckedModule>> not_imported;
+    for(const auto& module: program.not_imported)
+    {
+        const auto has_imports = std::all_of(module->imports.begin(), module->imports.end(), [&](const ImportDeclaration& import)
+        {
+            return exports_from_module.contains(import.module_name);
+        });
+        if(has_imports == false)
+        {
+            continue;
+        }
+
+        auto checked = std::make_unique<CheckedModule>();
+        checked->module = module;
+        auto reporter = Reporter{&ignore_errors};
+        auto checker = ModuleChecker{&reporter, exports_from_module, checked.get(), false, options.narrow_pipelines};
+        checker.run();
+        if(reporter.errors == 0)
+        {
+            exports_from_module.insert({module->name, std::move(checker.exports)});
+            modules.emplace_back(checked.get());
+            not_imported.emplace_back(std::move(checked));
+        }
+    }
+
+    auto area = SearchArea{modules, {}};
+    for(const auto& [function, reason]: find_impure_procs(modules))
+    {
+        area.impure.insert(function);
+    }
+
+    int errors = 0;
+    for(const auto& checker: checkers)
+    {
+        checker->find_usable_functions();
+        errors += report_unnamed_calls(checker->unnamed, area, options, error_handler);
+    }
+    return errors;
 }
 
 
@@ -1767,7 +1955,7 @@ namespace cz
 
 
 CheckedProgram
-check_program(const Program& program, ErrorHandler* error_handler)
+check_program(const Program& program, ErrorHandler* error_handler, const SuggestionOptions& options)
 {
     CheckedProgram result;
     auto reporter = Reporter{error_handler};
@@ -1780,12 +1968,27 @@ check_program(const Program& program, ErrorHandler* error_handler)
         result.modules.back()->module = module;
 
         const auto is_main = module == program.modules.back();
-        checkers.emplace_back(std::make_unique<ModuleChecker>(&reporter, exports_from_module, result.modules.back().get(), is_main));
+        checkers.emplace_back(std::make_unique<ModuleChecker>(&reporter, exports_from_module, result.modules.back().get(), is_main, options.narrow_pipelines));
         checkers.back()->run();
         exports_from_module.insert({module->name, checkers.back()->exports});
     }
 
-    check_purity(result, &reporter);
+    std::vector<const CheckedModule*> modules;
+    for(const auto& module: result.modules)
+    {
+        modules.emplace_back(module.get());
+    }
+    check_purity(result, find_impure_procs(modules), &reporter);
+
+    const auto has_unnamed = std::any_of(checkers.begin(), checkers.end(), [](const auto& checker)
+    {
+        return checker->unnamed.calls.empty() == false;
+    });
+    if(has_unnamed)
+    {
+        reporter.errors += check_unnamed_calls(program, checkers, exports_from_module, std::move(modules), options, error_handler);
+    }
+
     if(result.modules.empty() == false)
     {
         result.main = find_main(*result.modules.back(), &reporter);

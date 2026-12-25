@@ -644,6 +644,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     }
 
     std::string
+    on_unnamedcall_expression(const UnnamedCallExpression&) override
+    {
+        assert(false && "unnamed calls are errors");
+        return "";
+    }
+
+    std::string
     on_call_expression(const CallExpression& x) override
     {
         const auto* function = module.calls.at(x.uid.value);

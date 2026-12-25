@@ -84,6 +84,7 @@ struct Parser
             }
         }
 
+        module->has_unnamed_calls = has_unnamed_calls;
         return module;
     }
 
@@ -737,6 +738,20 @@ struct Parser
             return std::make_shared<VariableExpression>(name.offset, new_expr(), std::string{name.lexeme});
         }
 
+        if(match({TokenType::DOT}))
+        {
+            // a call to a function that isn't decided yet, the name is optional
+            const auto start = previous_offset();
+            const auto name = match({TokenType::IDENTIFIER}) ? std::string{previous().lexeme} : "";
+            consume(TokenType::LEFT_PAREN, name.empty() ? "Expected a name or '(' after '.'" : "Expected '(' after the name");
+            auto arguments = parse_arguments();
+            has_unnamed_calls = true;
+            return std::make_shared<UnnamedCallExpression>
+            (
+                offset_start_end(start, previous_offset()), new_expr(), name, std::move(arguments)
+            );
+        }
+
         if(match({TokenType::DOLLAR}))
         {
             return std::make_shared<PlaceholderExpression>(previous_offset(), new_expr());
@@ -946,6 +961,8 @@ struct Parser
             advance();
         }
     }
+
+    bool has_unnamed_calls = false;
 
     std::optional<std::size_t> last_synchronize; // where the last error recovery ended
 };

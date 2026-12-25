@@ -1,0 +1,545 @@
+#include "cz/unnamed.h"
+
+#include <algorithm>
+#include <tuple>
+#include <unordered_map>
+
+#include <fmt/format.h>
+#include <fmt/ranges.h>
+
+#include "cz/errorhandler.h"
+
+
+namespace cz { namespace {
+
+
+constexpr std::size_t max_suggestions = 5;
+
+
+/// All calls that should use the same function
+using Usages = std::vector<const UnnamedCall*>;
+
+
+/// Can a value be used where the other type is expected?
+bool
+is_convertible(const Type& from, LiteralNumber literal, const Type& to)
+{
+    if(from.is_error() || to.is_error() || from == to)
+    {
+        // errors are already reported, so don't let them hide a function
+        return true;
+    }
+    if(literal == LiteralNumber::only_ints) { return to.is_number(); }
+    if(literal == LiteralNumber::has_float) { return to.is_float(); }
+    return from.kind == TypeKind::structure && to.kind == TypeKind::onion && to.onion->find_variant(from.structure).has_value();
+}
+
+
+bool
+is_matching(const UnnamedArgument& argument, const ParameterInfo& parameter)
+{
+    if(argument.is_mut != parameter.is_mut)
+    {
+        return false;
+    }
+    return argument.is_mut
+        ? argument.type == parameter.type || argument.type.is_error() || parameter.type.is_error()
+        : is_convertible(argument.type, argument.literal, parameter.type);
+}
+
+
+/// Find a parameter for each argument, in any order. Result is from argument index to parameter index.
+bool
+match_arguments(const UnnamedCall& call, const FunctionInfo& function, std::vector<std::size_t>* result)
+{
+    const auto index = result->size();
+    if(index == call.arguments.size())
+    {
+        return true;
+    }
+
+    const auto try_parameter = [&](std::size_t parameter)
+    {
+        const auto is_taken = std::find(result->begin(), result->end(), parameter) != result->end();
+        if(is_taken || is_matching(call.arguments[index], function.parameters[parameter]) == false)
+        {
+            return false;
+        }
+
+        result->emplace_back(parameter);
+        if(match_arguments(call, function, result))
+        {
+            return true;
+        }
+        result->pop_back();
+        return false;
+    };
+
+    // prefer the order in the call
+    if(index < function.parameters.size() && try_parameter(index))
+    {
+        return true;
+    }
+    for(std::size_t parameter = 0; parameter < function.parameters.size(); parameter += 1)
+    {
+        if(parameter != index && try_parameter(parameter))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+/// Returns the parameter for each argument, or nullopt if the function can't be used
+std::optional<std::vector<std::size_t>>
+match_call(const UnnamedCall& call, const FunctionInfo& function)
+{
+    if(call.is_value_used)
+    {
+        const auto& type = function.return_type;
+        const auto is_expected = std::all_of(call.expected.begin(), call.expected.end(), [&type](const Type& expected)
+        {
+            return is_convertible(type, LiteralNumber::none, expected);
+        });
+        if(type.kind == TypeKind::nothing || is_expected == false)
+        {
+            return std::nullopt;
+        }
+    }
+
+    std::vector<std::size_t> ret;
+    if(call.arguments.size() > function.parameters.size() || match_arguments(call, function, &ret) == false)
+    {
+        return std::nullopt;
+    }
+    return ret;
+}
+
+
+std::string
+parameter_to_string(const std::string& name, const Type& type, bool is_mut)
+{
+    return fmt::format("{}{}: {}", is_mut ? "mut " : "", name, type.is_error() ? "?" : type.to_string());
+}
+
+
+std::string
+declaration_to_string(bool is_func, const std::string& name, const std::vector<std::string>& parameters, const std::optional<Type>& return_type)
+{
+    const auto suffix =
+        return_type.has_value() == false ? ": ?" :
+        return_type->kind == TypeKind::nothing ? "" :
+        ": " + return_type->to_string();
+    return fmt::format("{} {}({}){}", is_func ? "func" : "proc", name, fmt::join(parameters, ", "), suffix);
+}
+
+
+/// Does the module import the other, directly or not?
+bool
+is_importing(const SearchArea& area, const Module& module, const std::string& other)
+{
+    return std::any_of(module.imports.begin(), module.imports.end(), [&](const ImportDeclaration& import)
+    {
+        if(import.module_name == other)
+        {
+            return true;
+        }
+        const auto found = std::find_if(area.modules.begin(), area.modules.end(), [&import](const CheckedModule* x)
+        {
+            return x->module->name == import.module_name;
+        });
+        return found != area.modules.end() && is_importing(area, *(*found)->module, other);
+    });
+}
+
+
+/// A func can't call a impure proc, not even through another function. So if the calls are to a impure proc, then all
+/// functions that lead to the calls need to be a proc. Returns the ones that are a func today.
+std::vector<const FunctionInfo*>
+find_functions_to_change(const Usages& usages, const SearchArea& area)
+{
+    std::vector<const FunctionInfo*> affected;
+    const auto add = [&affected](const FunctionInfo* function)
+    {
+        if(function != nullptr && std::find(affected.begin(), affected.end(), function) == affected.end())
+        {
+            affected.emplace_back(function);
+        }
+    };
+
+    for(const auto* call: usages)
+    {
+        add(call->caller);
+    }
+
+    // affected grows in the loop
+    for(std::size_t index = 0; index < affected.size(); index += 1)
+    {
+        for(const auto* module: area.modules)
+        {
+            for(const auto& function: module->functions)
+            {
+                const auto is_calling = std::any_of(function->calls.begin(), function->calls.end(), [&](const CallSite& call)
+                {
+                    return call.callee == affected[index];
+                });
+                if(is_calling)
+                {
+                    add(function.get());
+                }
+            }
+        }
+    }
+
+    std::erase_if(affected, [](const FunctionInfo* function)
+    {
+        return function->declaration->kind == FunctionKind::proc;
+    });
+    return affected;
+}
+
+
+/// Files in sub folders can't be imported. Returns the ones that need to be moved to be able to import the module.
+std::vector<std::string>
+find_files_to_move(const SearchArea& area, const Module& module)
+{
+    std::vector<std::string> ret;
+    if(module.sub_folder_path.empty())
+    {
+        return ret;
+    }
+
+    ret.emplace_back(module.sub_folder_path);
+    for(const auto* other: area.modules)
+    {
+        const auto& path = other->module->sub_folder_path;
+        if(path.empty() == false && is_importing(area, module, other->module->name))
+        {
+            ret.emplace_back(path);
+        }
+    }
+    return ret;
+}
+
+
+struct Suggestion
+{
+    const FunctionInfo* function;
+    std::vector<std::size_t> parameters; // for the arguments in the first call
+    std::size_t missing_arguments;
+    bool is_reordered;
+    bool needs_import;
+    std::vector<std::string> files_to_move; // from a sub folder
+    std::vector<const FunctionInfo*> functions_to_change; // from func to proc
+};
+
+
+std::vector<Suggestion>
+find_suggestions
+(
+    const Usages& usages,
+    const UnnamedCallsInModule& unnamed,
+    const SearchArea& area,
+    const SuggestionOptions& options
+)
+{
+    const auto functions_to_change = find_functions_to_change(usages, area);
+
+    std::vector<Suggestion> ret;
+    for(const auto* module: area.modules)
+    {
+        const auto is_same_module = module->module.get() == unnamed.module;
+        const auto creates_cycle = is_same_module == false && is_importing(area, *module->module, unnamed.module->name);
+
+        const auto files_to_move = find_files_to_move(area, *module->module);
+
+        for(const auto& function: module->functions)
+        {
+            const auto needs_import = unnamed.usable.contains(function.get()) == false;
+            const auto can_import = function->declaration->is_exported && creates_cycle == false && options.not_imported;
+            const auto is_main = function->declaration->name == "main";
+            if(is_main || (needs_import && can_import == false))
+            {
+                continue;
+            }
+
+            const auto needs_change = functions_to_change.empty() == false && area.impure.contains(function.get());
+            if(needs_change && options.impure == false)
+            {
+                continue;
+            }
+
+            const auto is_ok = std::all_of(usages.begin(), usages.end(), [&](const UnnamedCall* call)
+            {
+                return match_call(*call, *function).has_value();
+            });
+            if(is_ok == false)
+            {
+                continue;
+            }
+
+            const auto& first = *usages[0];
+            auto parameters = *match_call(first, *function);
+            const auto is_reordered = std::is_sorted(parameters.begin(), parameters.end()) == false;
+            const auto missing = function->parameters.size() - first.arguments.size();
+            ret.emplace_back(Suggestion
+            {
+                function.get(), std::move(parameters), missing, is_reordered, needs_import, files_to_move,
+                needs_change ? functions_to_change : std::vector<const FunctionInfo*>{}
+            });
+        }
+    }
+
+    // best match first
+    const auto sort_key = [](const Suggestion& x)
+    {
+        return std::make_tuple(x.missing_arguments, x.functions_to_change.size(), x.is_reordered, x.needs_import, x.files_to_move.size());
+    };
+    std::stable_sort(ret.begin(), ret.end(), [&](const Suggestion& lhs, const Suggestion& rhs)
+    {
+        return sort_key(lhs) < sort_key(rhs);
+    });
+    return ret;
+}
+
+
+/// What needs to be done before the function can be called, or empty
+std::string
+requirements_to_string(const Suggestion& suggestion, const Module& module)
+{
+    std::vector<std::string> requirements;
+
+    if(suggestion.files_to_move.empty() == false)
+    {
+        requirements.emplace_back(fmt::format
+        (
+            "'{}' {} moved next to '{}.cz'",
+            fmt::join(suggestion.files_to_move, "', '"), suggestion.files_to_move.size() == 1 ? "is" : "are", module.name
+        ));
+    }
+
+    if(suggestion.needs_import)
+    {
+        requirements.emplace_back(fmt::format("it is imported from '{}'", suggestion.function->module_name));
+    }
+
+    if(suggestion.functions_to_change.empty() == false)
+    {
+        std::vector<std::string> names;
+        for(const auto* function: suggestion.functions_to_change)
+        {
+            const auto where = function->module_name == module.name ? "" : fmt::format(" in '{}'", function->module_name);
+            names.emplace_back(fmt::format("'{}'{}", function->declaration->name, where));
+        }
+        requirements.emplace_back(fmt::format
+        (
+            "{} {}", fmt::join(names, ", "), names.size() == 1 ? "is changed to a proc" : "are changed to procs"
+        ));
+    }
+
+    return requirements.empty() ? "" : fmt::format(" if {}", fmt::join(requirements, " and "));
+}
+
+
+std::string
+suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, const Module& module)
+{
+    const auto& function = *suggestion.function;
+    const auto& name = function.declaration->name;
+
+    // the call, with the arguments in the correct order and placeholders for the missing
+    std::vector<std::string> parameters;
+    std::vector<std::string> arguments;
+    for(const auto& parameter: function.parameters)
+    {
+        parameters.emplace_back(parameter_to_string(parameter.name, parameter.type, parameter.is_mut));
+        arguments.emplace_back(fmt::format("<{}>", parameters.back()));
+    }
+    for(std::size_t index = 0; index < call.arguments.size(); index += 1)
+    {
+        const auto& argument = call.arguments[index];
+        arguments[suggestion.parameters[index]] = (argument.is_mut ? "mut " : "") + argument.text;
+    }
+
+    return fmt::format
+    (
+        "could be {}({}){}, declared as: {}",
+        name, fmt::join(arguments, ", "), requirements_to_string(suggestion, module),
+        declaration_to_string(function.declaration->kind == FunctionKind::func, name, parameters, function.return_type)
+    );
+}
+
+
+/// Suggest a new function that works for all calls, returns nullopt if there can't be one.
+std::optional<std::string>
+suggest_declaration(const Usages& usages)
+{
+    const auto& first = *usages[0];
+    auto arguments = first.arguments;
+    std::optional<Type> return_type;
+    auto is_value_used = false;
+
+    for(const auto* call: usages)
+    {
+        if(call->arguments.size() != arguments.size())
+        {
+            return std::nullopt;
+        }
+        for(std::size_t index = 0; index < arguments.size(); index += 1)
+        {
+            auto& known = arguments[index];
+            const auto& argument = call->arguments[index];
+            if(argument.is_mut != known.is_mut)
+            {
+                return std::nullopt;
+            }
+
+            // use the type that fits both, since one can be a literal or a variant
+            if(is_convertible(argument.type, argument.literal, known.type) == false)
+            {
+                if(is_convertible(known.type, known.literal, argument.type) == false)
+                {
+                    return std::nullopt;
+                }
+                known.type = argument.type;
+                known.literal = argument.literal;
+            }
+            else if(argument.literal == LiteralNumber::none)
+            {
+                known.literal = LiteralNumber::none;
+            }
+        }
+
+        is_value_used = is_value_used || call->is_value_used;
+        for(const auto& expected: call->expected)
+        {
+            // a variant can be used as a union, so the variant works for both
+            if(return_type.has_value() == false || is_convertible(expected, LiteralNumber::none, *return_type))
+            {
+                return_type = expected;
+            }
+            else if(is_convertible(*return_type, LiteralNumber::none, expected) == false)
+            {
+                return std::nullopt;
+            }
+        }
+    }
+
+    std::vector<std::string> names;
+    std::vector<std::string> parameters;
+    auto has_mut = false;
+    for(std::size_t index = 0; index < arguments.size(); index += 1)
+    {
+        const auto& argument = arguments[index];
+        const auto is_taken = std::find(names.begin(), names.end(), argument.name) != names.end();
+        names.emplace_back(argument.name.empty() || is_taken ? fmt::format("arg{}", index + 1) : argument.name);
+        parameters.emplace_back(parameter_to_string(names.back(), argument.type, argument.is_mut));
+        has_mut = has_mut || argument.is_mut;
+    }
+
+    // a func without a result does nothing
+    const auto is_func = has_mut == false && is_value_used;
+    if(is_value_used == false)
+    {
+        return_type = type_from_kind(TypeKind::nothing);
+    }
+    return declaration_to_string(is_func, first.name.empty() ? "new_function" : first.name, parameters, return_type);
+}
+
+
+void
+report_unnamed_function
+(
+    const Usages& usages,
+    const UnnamedCallsInModule& unnamed,
+    const SearchArea& area,
+    const SuggestionOptions& options,
+    ErrorHandler* error_handler
+)
+{
+    const auto& first = *usages[0];
+    error_handler->on_error
+    (
+        first.offset,
+        first.name.empty() ? "The function to call isn't decided" : fmt::format("The function for '.{}' isn't decided", first.name)
+    );
+    for(std::size_t index = 1; index < usages.size(); index += 1)
+    {
+        error_handler->on_note(usages[index]->offset, "also used here");
+    }
+
+    const auto suggestions = find_suggestions(usages, unnamed, area, options);
+    for(std::size_t index = 0; index < std::min(suggestions.size(), max_suggestions); index += 1)
+    {
+        const auto& suggestion = suggestions[index];
+        error_handler->on_note(suggestion.function->declaration->offset, suggestion_to_string(suggestion, first, *unnamed.module));
+    }
+    if(suggestions.size() > max_suggestions)
+    {
+        const auto more = suggestions.size() - max_suggestions;
+        error_handler->on_note
+        (
+            first.offset,
+            more == 1 ? "there is 1 more function that matches" : fmt::format("there are {} more functions that match", more)
+        );
+    }
+
+    if(suggestions.empty())
+    {
+        const auto declaration = suggest_declaration(usages);
+        error_handler->on_note
+        (
+            first.offset,
+            declaration
+                ? fmt::format("no function matches, it could be declared as: {}", *declaration)
+                : "no function matches, and the calls are too different to use the same function"
+        );
+    }
+}
+
+
+}}
+
+
+namespace cz
+{
+
+
+int
+report_unnamed_calls
+(
+    const UnnamedCallsInModule& unnamed,
+    const SearchArea& area,
+    const SuggestionOptions& options,
+    ErrorHandler* error_handler
+)
+{
+    // calls with the same name are the same function, in the order they are first used
+    std::vector<Usages> functions;
+    std::unordered_map<std::string, std::size_t> index_from_name;
+    for(const auto& call: unnamed.calls)
+    {
+        const auto found = call.name.empty() ? index_from_name.end() : index_from_name.find(call.name);
+        if(found != index_from_name.end())
+        {
+            functions[found->second].emplace_back(&call);
+            continue;
+        }
+
+        if(call.name.empty() == false)
+        {
+            index_from_name.insert({call.name, functions.size()});
+        }
+        functions.emplace_back(Usages{&call});
+    }
+
+    for(const auto& usages: functions)
+    {
+        report_unnamed_function(usages, unnamed, area, options, error_handler);
+    }
+    return static_cast<int>(functions.size());
+}
+
+
+}

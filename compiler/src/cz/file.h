@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 
 namespace cz
@@ -11,6 +12,11 @@ namespace cz
 /// returns nullopt if the file can't be read
 std::optional<std::string>
 read_file(const std::filesystem::path& path);
+
+
+/// All .cz files in the folder, sorted. Sub folders that start with a dot, like .git, are never included.
+std::vector<std::filesystem::path>
+list_cz_files(const std::filesystem::path& folder, bool include_sub_folders);
 
 
 enum class WriteResult

@@ -332,6 +332,13 @@ write_code
                 }
             },
             {
+                "UnnamedCall",
+                {
+                    {"std::string", "name"},
+                    {"std::vector<Argument>", "arguments"}
+                }
+            },
+            {
                 "StructLiteral",
                 {
                     {"TypeName", "type"},

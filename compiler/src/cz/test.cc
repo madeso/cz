@@ -36,7 +36,7 @@ CollectErrors::on_notes(const cz::Offset& offset, const std::vector<std::string>
 
 
 CheckOutput
-check_files(const Files& files)
+check_files(const Files& files, const cz::SuggestionOptions& options)
 {
     CollectErrors errors;
     const auto read_file = [&files](const std::filesystem::path& path) -> std::optional<std::string>
@@ -50,7 +50,25 @@ check_files(const Files& files)
     ret.program = std::move(loaded.program);
     if(loaded.errors == 0)
     {
-        ret.checked = cz::check_program(ret.program, &errors);
+        if(options.not_imported)
+        {
+            const auto list_files = [&files](const std::filesystem::path& folder, bool include_sub_folders)
+            {
+                std::vector<std::filesystem::path> paths;
+                for(const auto& [name, content]: files)
+                {
+                    const auto is_in_folder = std::filesystem::path{name}.parent_path() == folder;
+                    const auto is_in_sub_folder = folder.empty() || name.starts_with(folder.generic_string() + "/");
+                    if(is_in_folder || (include_sub_folders && is_in_sub_folder))
+                    {
+                        paths.emplace_back(name);
+                    }
+                }
+                return paths;
+            };
+            cz::load_not_imported(&ret.program, "main.cz", "std", read_file, list_files, options.sub_folders);
+        }
+        ret.checked = cz::check_program(ret.program, &errors, options);
     }
     ret.errors = std::move(errors.errors);
     ret.warnings = std::move(errors.warnings);

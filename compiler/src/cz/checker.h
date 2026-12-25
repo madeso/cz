@@ -110,8 +110,17 @@ struct CheckedProgram
     const FunctionInfo* main = nullptr;
 };
 
+/// How to find functions for unnamed calls
+struct SuggestionOptions
+{
+    bool impure = true; // suggest procs that a func can't call, and what to change to make it possible
+    bool not_imported = true; // suggest functions that need to be imported
+    bool sub_folders = false; // also look for not imported functions in sub folders
+    bool narrow_pipelines = true; // use the next step in a pipeline to find out what type is needed
+};
+
 /// Unused things are reported as warnings, but only if there are no errors.
 CheckedProgram
-check_program(const Program& program, ErrorHandler* error_handler);
+check_program(const Program& program, ErrorHandler* error_handler, const SuggestionOptions& options = {});
 
 }

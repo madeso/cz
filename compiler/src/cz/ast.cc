@@ -297,12 +297,26 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_call_expression(const CallExpression& x) override
     {
         std::vector<std::string> children = {x.callee->accept(this)};
-        for(const auto& argument: x.arguments)
+        add_arguments(&children, x.arguments);
+        return parenthesize("call", children);
+    }
+
+    std::string
+    on_unnamedcall_expression(const UnnamedCallExpression& x) override
+    {
+        std::vector<std::string> children;
+        add_arguments(&children, x.arguments);
+        return parenthesize("." + x.name, children);
+    }
+
+    void
+    add_arguments(std::vector<std::string>* children, const std::vector<Argument>& arguments)
+    {
+        for(const auto& argument: arguments)
         {
             const auto value = argument.value->accept(this);
-            children.emplace_back(argument.mut ? parenthesize("mut", {value}) : value);
+            children->emplace_back(argument.mut ? parenthesize("mut", {value}) : value);
         }
-        return parenthesize("call", children);
     }
 
     std::string
