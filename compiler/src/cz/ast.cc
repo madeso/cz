@@ -157,7 +157,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             parameters.emplace_back(fmt::format
             (
-                "{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mut ? "mut " : "", parameter.name, type_to_string(parameter.type)
+                "{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mutable ? "mut " : "", parameter.name, type_to_string(parameter.type)
             ));
         }
         children.emplace_back(parenthesize("params", parameters));
@@ -233,7 +233,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_var_statement(const VarStatement& x) override
     {
         const auto kind =
-            x.kind == VariableKind::mut_variable ? "mut" :
+            x.kind == VariableKind::var_variable ? "var" :
             x.kind == VariableKind::let_variable ? "let" :
             "const";
         const auto name = x.type.has_value()

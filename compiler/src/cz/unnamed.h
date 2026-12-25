@@ -21,7 +21,7 @@ struct UnnamedArgument
 {
     Type type;
     LiteralNumber literal; // a literal can be used as more than one type
-    bool is_mut;
+    bool is_mutable;
     std::string text; // the argument in the source
     std::string name; // suggested parameter name, or empty
 };

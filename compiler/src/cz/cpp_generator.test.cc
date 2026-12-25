@@ -372,7 +372,7 @@ TEST_CASE("generate unions in functions", "[generator]")
 
 TEST_CASE("generate names that are reserved in C++", "[generator]")
 {
-    CHECK(StringEq(generate_body("mut class = 1; class = 2;"),
+    CHECK(StringEq(generate_body("var class = 1; class = 2;"),
         "        [[maybe_unused]] std::int64_t cz_class = std::int64_t{1};\n"
         "        cz_class = std::int64_t{2};"
     ));

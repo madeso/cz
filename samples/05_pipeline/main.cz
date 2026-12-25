@@ -39,12 +39,12 @@ proc main()
     // $ can be used many times, and pipelines can be nested
     3 |> $ * $ + $ |> print(string_from_int($) + " " + ($ + 1 |> string_from_int) + "\n");
 
-    mut total = 1;
+    var total = 1;
     2 |> add_and_show(mut total, $);
     total |> add_and_show(mut total, $);
 
     // $ is a copy, so it doesn't change when the variable does
-    mut range = Range{from_value: 3, to_value: 4};
+    var range = Range{from_value: 3, to_value: 4};
     range |> replace(mut range, $);
     range.to_value |> string_from_int |> print($ + "\n");
 }

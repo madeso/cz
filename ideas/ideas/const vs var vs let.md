@@ -1,12 +1,12 @@
 ---
 title: 'Variable declaration'
-summary: '`const` vs `mut` vs `let`'
+summary: '`const` vs `var` vs `let`'
 tags:
     - declarations
     - for-functions
 ---
 
-- `mut` mutable variable
+- `var` mutable variable (arguments use `mut`)
 - `let` runtime constant
 - `const` compile time constant
 

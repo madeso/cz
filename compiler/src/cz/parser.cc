@@ -127,7 +127,7 @@ struct Parser
         {
             module->functions.emplace_back(parse_function(std::move(attributes), is_exported));
         }
-        else if(check(TokenType::LET) || check(TokenType::MUT))
+        else if(check(TokenType::LET) || check(TokenType::VAR))
         {
             throw error(peek().offset, "Only const variables are allowed outside of functions");
         }
@@ -389,12 +389,12 @@ struct Parser
             do
             {
                 auto parameter_attributes = parse_attributes();
-                const auto is_mut = match({TokenType::MUT});
+                const auto is_mutable = match({TokenType::MUT});
                 const auto& parameter = consume(TokenType::IDENTIFIER, "Expected parameter name");
                 consume(TokenType::COLON, "Expected ':' after parameter name");
                 ret.parameters.emplace_back(ParameterDeclaration
                 {
-                    std::move(parameter_attributes), is_mut, std::string{parameter.lexeme}, parameter.offset, parse_type(TypeUse::parameter)
+                    std::move(parameter_attributes), is_mutable, std::string{parameter.lexeme}, parameter.offset, parse_type(TypeUse::parameter)
                 });
             } while(match({TokenType::COMMA}));
         }
@@ -470,7 +470,7 @@ struct Parser
         auto attributes = parse_attributes();
         const auto has_attributes = attributes.empty() == false;
 
-        if(match({TokenType::MUT})) { return parse_var_declaration(std::move(attributes), VariableKind::mut_variable); }
+        if(match({TokenType::VAR})) { return parse_var_declaration(std::move(attributes), VariableKind::var_variable); }
         if(match({TokenType::LET})) { return parse_var_declaration(std::move(attributes), VariableKind::let_variable); }
         if(match({TokenType::CONST})) { return parse_var_declaration(std::move(attributes), VariableKind::const_variable); }
 

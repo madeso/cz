@@ -38,7 +38,7 @@ namespace cz
 
         // Keywords.
         CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, PROC,
-        RETURN, STRUCT, SWITCH, TRUE, UNION, WHILE,
+        RETURN, STRUCT, SWITCH, TRUE, UNION, VAR, WHILE,
 
         EOF
     };
@@ -104,6 +104,7 @@ namespace cz
         case TokenType::SWITCH:         return "switch";
         case TokenType::TRUE:           return "true";
         case TokenType::UNION:          return "union";
+        case TokenType::VAR:            return "var";
         case TokenType::WHILE:          return "while";
         case TokenType::EOF:            return "end of file";
         default:                        assert(false); return "???";

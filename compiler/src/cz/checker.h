@@ -21,7 +21,7 @@ struct ParameterInfo
 {
     std::string name;
     Type type;
-    bool is_mut;
+    bool is_mutable;
 };
 
 struct CallSite

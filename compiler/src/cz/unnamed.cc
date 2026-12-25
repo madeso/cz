@@ -38,11 +38,11 @@ is_convertible(const Type& from, LiteralNumber literal, const Type& to)
 bool
 is_matching(const UnnamedArgument& argument, const ParameterInfo& parameter)
 {
-    if(argument.is_mut != parameter.is_mut)
+    if(argument.is_mutable != parameter.is_mutable)
     {
         return false;
     }
-    return argument.is_mut
+    return argument.is_mutable
         ? argument.type == parameter.type || argument.type.is_error() || parameter.type.is_error()
         : is_convertible(argument.type, argument.literal, parameter.type);
 }
@@ -127,9 +127,9 @@ is_local(const Type& type)
 
 
 std::string
-parameter_to_string(const std::string& name, const Type& type, bool is_mut)
+parameter_to_string(const std::string& name, const Type& type, bool is_mutable)
 {
-    return fmt::format("{}{}: {}", is_mut ? "mut " : "", name, type.is_error() ? "?" : type.to_string());
+    return fmt::format("{}{}: {}", is_mutable ? "mut " : "", name, type.is_error() ? "?" : type.to_string());
 }
 
 
@@ -368,13 +368,13 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
     std::vector<std::string> arguments;
     for(const auto& parameter: function.parameters)
     {
-        parameters.emplace_back(parameter_to_string(parameter.name, parameter.type, parameter.is_mut));
+        parameters.emplace_back(parameter_to_string(parameter.name, parameter.type, parameter.is_mutable));
         arguments.emplace_back(fmt::format("<{}>", parameters.back()));
     }
     for(std::size_t index = 0; index < call.arguments.size(); index += 1)
     {
         const auto& argument = call.arguments[index];
-        arguments[suggestion.parameters[index]] = (argument.is_mut ? "mut " : "") + argument.text;
+        arguments[suggestion.parameters[index]] = (argument.is_mutable ? "mut " : "") + argument.text;
     }
 
     return fmt::format
@@ -405,7 +405,7 @@ suggest_declaration(const Usages& usages)
         {
             auto& known = arguments[index];
             const auto& argument = call->arguments[index];
-            if(argument.is_mut != known.is_mut)
+            if(argument.is_mutable != known.is_mutable)
             {
                 return std::nullopt;
             }
@@ -443,18 +443,18 @@ suggest_declaration(const Usages& usages)
 
     std::vector<std::string> names;
     std::vector<std::string> parameters;
-    auto has_mut = false;
+    auto has_mutable = false;
     for(std::size_t index = 0; index < arguments.size(); index += 1)
     {
         const auto& argument = arguments[index];
         const auto is_taken = std::find(names.begin(), names.end(), argument.name) != names.end();
         names.emplace_back(argument.name.empty() || is_taken ? fmt::format("arg{}", index + 1) : argument.name);
-        parameters.emplace_back(parameter_to_string(names.back(), is_local(argument.type) ? Type{} : argument.type, argument.is_mut));
-        has_mut = has_mut || argument.is_mut;
+        parameters.emplace_back(parameter_to_string(names.back(), is_local(argument.type) ? Type{} : argument.type, argument.is_mutable));
+        has_mutable = has_mutable || argument.is_mutable;
     }
 
     // a func without a result does nothing
-    const auto is_func = has_mut == false && is_value_used;
+    const auto is_func = has_mutable == false && is_value_used;
     if(is_value_used == false)
     {
         return_type = type_from_kind(TypeKind::nothing);

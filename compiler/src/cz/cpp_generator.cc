@@ -344,7 +344,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             (
                 "{}{}{}",
                 is_definition ? "[[maybe_unused]] " : "",
-                parameter.is_mut ? type + "&" :
+                parameter.is_mutable ? type + "&" :
                 parameter.type.is_passed_by_value() ? type :
                 "const " + type + "&",
                 // the names could be the error
@@ -585,7 +585,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line(fmt::format
         (
             "[[maybe_unused]] {}{} {} = {};",
-            x.kind == VariableKind::mut_variable ? "" : "const ",
+            x.kind == VariableKind::var_variable ? "" : "const ",
             type_name(module.variable_types.at(x.uid.value)), cpp_name(x.name), generate(*x.initializer)
         ));
     }

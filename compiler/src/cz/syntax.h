@@ -20,7 +20,7 @@ struct Statement;
 
 enum class VariableKind
 {
-    mut_variable, let_variable, const_variable
+    var_variable, let_variable, const_variable
 };
 
 struct AttributeArgument

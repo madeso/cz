@@ -62,7 +62,7 @@ struct ConstDeclaration
 struct ParameterDeclaration
 {
     std::vector<Attribute> attributes;
-    bool is_mut;
+    bool is_mutable;
     std::string name;
     Offset offset;
     TypeName type;

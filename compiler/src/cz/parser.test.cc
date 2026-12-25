@@ -107,7 +107,7 @@ TEST_CASE("parser unnamed calls", "[parser]")
 
 TEST_CASE("parser statements", "[parser]")
 {
-    CHECK(StringEq(parse_body("mut a: int = 1; a += 2; a.b = 3;"), "(mut a:int 1) (+= (get a) 2) (= (. (get a) b) 3)"));
+    CHECK(StringEq(parse_body("var a: int = 1; a += 2; a.b = 3;"), "(var a:int 1) (+= (get a) 2) (= (. (get a) b) 3)"));
     CHECK(StringEq(parse_body("if(a) return; else if(b) { return 1; }"), "(if (get a) (return) (if (get b) ({} (return 1))))"));
     CHECK(StringEq(parse_body("[unused] let a = 1; switch(b) { case C([unused] d): }"),
         "(let [(unused)] a 1) (switch (get b) (case C([(unused)] d)))"));
@@ -133,8 +133,8 @@ TEST_CASE("parser anonymous structs", "[parser]")
 
     CHECK(StringEq(parse("func f(a: struct { x: int; }): #auto {}").ast,
         "(module (func f (params a:(struct x:int)) (returns #auto) ({})))"));
-    CHECK(StringEq(parse_body("let a: struct { x: int; } = b; mut c: #auto = d;"),
-        "(let a:(struct x:int) (get b)) (mut c:#auto (get d))"));
+    CHECK(StringEq(parse_body("let a: struct { x: int; } = b; var c: #auto = d;"),
+        "(let a:(struct x:int) (get b)) (var c:#auto (get d))"));
 
     CHECK(StringEq(parse("struct S { a: struct { x: struct { y: int; }; }; }").ast, "(module (struct S a:(struct x:(struct y:int))))"));
     CHECK(StringEq(parse("enum union U { V { a: struct { x: int; } } }").ast, "(module (union U (V a:(struct x:int))))"));

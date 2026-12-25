@@ -21,7 +21,7 @@ attributeArg   -> IDENTIFIER ":" literal ;
 
 block          -> "{" blockItem* "}" ;
 blockItem      -> attributes* ( varDecl | constDecl | struct | union ) | statement ;
-varDecl        -> ( "mut" | "let" ) variable ;
+varDecl        -> ( "var" | "let" ) variable ;
 constDecl      -> "const" variable ;
 variable       -> IDENTIFIER ( ":" newType )? "=" expression ";" ;
 

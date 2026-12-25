@@ -27,7 +27,7 @@ proc increase(mut x: int) { x += 1; }
 
 func two(): int
 {
-    mut x = 1;
+    var x = 1;
     increase(mut x);
     return x;
 }

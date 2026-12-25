@@ -83,7 +83,7 @@ TEST_CASE("unnamed uses conversions and mut", "[unnamed]")
         "main.cz:1:53 note: could be b(S{}), declared as: proc b(x: S)"
     }));
 
-    CHECK(StringEq(check_unnamed("proc a(x: int) {} proc b(mut x: int) {}", "mut i = 1; .(mut i);"),
+    CHECK(StringEq(check_unnamed("proc a(x: int) {} proc b(mut x: int) {}", "var i = 1; .(mut i);"),
     {
         "main.cz:3:12 The function to call isn't decided",
         "main.cz:1:24 note: could be b(mut i), declared as: proc b(mut x: i64)"
@@ -115,12 +115,12 @@ TEST_CASE("unnamed calls with the same name need the same function", "[unnamed]"
 TEST_CASE("unnamed suggests a declaration if there is no match", "[unnamed]")
 {
     const std::string structs = "struct Cat { age: int; }";
-    CHECK(StringEq(check_unnamed(structs, "mut cat = Cat{age: 1}; let happy: bool = .pet(cat, cat.age, 1.5, 2);"),
+    CHECK(StringEq(check_unnamed(structs, "var cat = Cat{age: 1}; let happy: bool = .pet(cat, cat.age, 1.5, 2);"),
     {
         "main.cz:3:42 The function for '.pet' isn't decided",
         "main.cz:3:42 note: no function matches, it could be declared as: func pet(cat: Cat, age: i64, arg3: f32, arg4: i64): bool"
     }));
-    CHECK(StringEq(check_unnamed(structs, "mut cat = Cat{age: 1}; .(mut cat, cat.age, cat.age);"),
+    CHECK(StringEq(check_unnamed(structs, "var cat = Cat{age: 1}; .(mut cat, cat.age, cat.age);"),
     {
         "main.cz:3:24 The function to call isn't decided",
         "main.cz:3:24 note: no function matches, it could be declared as: proc new_function(mut cat: Cat, age: i64, arg3: i64)"
@@ -388,20 +388,20 @@ TEST_CASE("unnamed calls and anonymous structs", "[unnamed]")
     }));
 
     // a new function can't use the type
-    CHECK(StringEq(check_unnamed(f, "mut a = f(1); a = .(a);"),
+    CHECK(StringEq(check_unnamed(f, "var a = f(1); a = .(a);"),
     {
         "main.cz:3:19 The function to call isn't decided",
         "main.cz:3:19 note: no function matches, it could be declared as: func new_function(a: ?): #auto"
     }));
 
     // the same for structs in functions
-    CHECK(StringEq(check_unnamed("", "struct A {} mut a = A{}; a = .(a);"),
+    CHECK(StringEq(check_unnamed("", "struct A {} var a = A{}; a = .(a);"),
     {
         "main.cz:3:30 The function to call isn't decided",
         "main.cz:3:30 note: no function matches, it could be declared as: func new_function(a: ?): #auto"
     }));
 
-    CHECK(StringEq(check_unnamed("", "enum union U { A {} } mut u: U = U.A{}; u = .(u, U.A{});"),
+    CHECK(StringEq(check_unnamed("", "enum union U { A {} } var u: U = U.A{}; u = .(u, U.A{});"),
     {
         "main.cz:3:45 The function to call isn't decided",
         "main.cz:3:45 note: no function matches, it could be declared as: func new_function(u: ?, arg2: ?): #auto"

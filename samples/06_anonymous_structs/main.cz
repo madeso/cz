@@ -38,7 +38,7 @@ func parse_answer(answer: string): int
     // only used to not mix up the steps
     enum union Answer { Yes {}, No {}, Other { text: string } }
 
-    mut parsed: Answer = Answer.Other{text: answer};
+    var parsed: Answer = Answer.Other{text: answer};
     if(answer == "yes") parsed = Answer.Yes{};
     if(answer == "no") parsed = Answer.No{};
 
@@ -69,7 +69,7 @@ proc show(point: Point)
 proc main()
 {
     // the struct has no name, but the variable can be used as any other struct
-    mut result = divide(17, 5);
+    var result = divide(17, 5);
     print(string_from_int(result.quotient) + " " + string_from_int(result.rest) + "\n");
     result.rest += 10;
     print(string_from_int(result.rest) + "\n");

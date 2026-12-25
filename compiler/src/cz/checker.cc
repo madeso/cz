@@ -96,7 +96,7 @@ describe_function(const FunctionInfo& function)
 
 enum class LocalKind
 {
-    mut_variable, let_variable, const_variable, parameter, case_binding
+    var_variable, let_variable, const_variable, parameter, case_binding
 };
 
 struct Local
@@ -104,7 +104,7 @@ struct Local
     LocalKind kind;
     Type type;
     Offset offset;
-    bool is_mut;
+    bool is_mutable;
     std::optional<std::size_t> narrow_id;
     std::optional<std::size_t> usage; // index of the usage, a narrowed variable shares it with the original
 };
@@ -933,7 +933,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             for(const auto& parameter: x.parameters)
             {
-                if(parameter.is_mut && x.kind == FunctionKind::func)
+                if(parameter.is_mutable && x.kind == FunctionKind::func)
                 {
                     reporter->error
                     (
@@ -941,7 +941,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                         fmt::format("A func can't modify its arguments, make '{}' a proc to use mut", x.name)
                     );
                 }
-                if(parameter.is_mut && parameter.type.kind == TypeNameKind::anonymous)
+                if(parameter.is_mutable && parameter.type.kind == TypeNameKind::anonymous)
                 {
                     // the argument needs to be a variable of the same type
                     reporter->error
@@ -951,7 +951,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     );
                 }
                 const auto type = resolve_or_declare_type(parameter.type, parameter.name);
-                info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mut});
+                info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable});
             }
 
             const auto is_unused = check_attributes(x.attributes, true);
@@ -1091,7 +1091,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             declare_local
             (
                 parameter.name,
-                Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mut, std::nullopt, std::nullopt},
+                Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mutable, std::nullopt, std::nullopt},
                 // we don't know what the C++ code uses
                 check_attributes(parameter.attributes) || x.body.has_value() == false
             );
@@ -1240,12 +1240,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             // unknown variables are already reported
             if(result->expression_types[expression.uid.value].is_error() == false)
             {
-                reporter->error(expression.offset, fmt::format("Can't {} this, it isn't a mut variable", action));
+                reporter->error(expression.offset, fmt::format("Can't {} this, it isn't a var", action));
             }
             return std::nullopt;
         }
 
-        if(place->root->is_mut == false)
+        if(place->root->is_mutable == false)
         {
             const auto reason = [&]() -> std::string_view
             {
@@ -1757,7 +1757,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         struct Reference
         {
             Place place;
-            bool is_mut;
+            bool is_mutable;
             Offset offset;
         };
         std::vector<Reference> references;
@@ -1773,7 +1773,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
 
             const auto& parameter = function->parameters[index];
-            if(parameter.is_mut == false)
+            if(parameter.is_mutable == false)
             {
                 if(argument.mut)
                 {
@@ -1818,7 +1818,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 const auto& lhs = references[first];
                 const auto& rhs = references[second];
-                if((lhs.is_mut || rhs.is_mut) && is_overlapping(lhs.place, rhs.place))
+                if((lhs.is_mutable || rhs.is_mutable) && is_overlapping(lhs.place, rhs.place))
                 {
                     reporter->error
                     (
@@ -2107,12 +2107,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto type = check_initializer(x);
         const auto kind =
-            x.kind == VariableKind::mut_variable ? LocalKind::mut_variable :
+            x.kind == VariableKind::var_variable ? LocalKind::var_variable :
             x.kind == VariableKind::let_variable ? LocalKind::let_variable :
             LocalKind::const_variable;
 
         result->variable_types.insert({x.uid.value, type});
-        declare_local(x.name, Local{kind, type, x.name_offset, kind == LocalKind::mut_variable, std::nullopt, std::nullopt}, check_attributes(x.attributes));
+        declare_local(x.name, Local{kind, type, x.name_offset, kind == LocalKind::var_variable, std::nullopt, std::nullopt}, check_attributes(x.attributes));
     }
 
     void

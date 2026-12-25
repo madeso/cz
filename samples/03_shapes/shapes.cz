@@ -70,7 +70,7 @@ export proc grow(mut shape: Shape, factor: float)
 // This is still a func, since the only thing that grow changes is a local variable.
 export func area_when_grown(shape: Shape, factor: float): float
 {
-    mut copy = shape;
+    var copy = shape;
     grow(mut copy, factor);
     return area(copy);
 }

@@ -26,12 +26,12 @@ proc describe(shape: Shape)
 
 proc main()
 {
-    mut rect = Rect{corner: Point{x: 0, y: 0}, width: 2, height: 3};
+    var rect = Rect{corner: Point{x: 0, y: 0}, width: 2, height: 3};
     move(mut rect.corner, 1.5, -2);
     print("corner: " + string_from_float(rect.corner.x) + ", " + string_from_float(rect.corner.y) + "\n");
     describe(rect);
 
-    mut shape: Shape = Shape.Circle{radius: 0.5, center: rect.corner};
+    var shape: Shape = Shape.Circle{radius: 0.5, center: rect.corner};
     describe(shape);
     print("grown: " + string_from_float(area_when_grown(shape, 2)) + "\n");
     describe(shape);

@@ -50,10 +50,10 @@ TEST_CASE("checker accepts valid code", "[checker]")
 
         proc main()
         {
-            mut p = Point{y: a, x: 2};
+            var p = Point{y: a, x: 2};
             grow(mut p);
             swap(mut p.x, mut p.y);
-            mut s: Shape = p;
+            var s: Shape = p;
             s = Shape.Circle{radius: area(p)};
             switch(s) { case Point: s.x = 1; grow(mut s); case Circle: s.radius -= 1; case Empty: }
             let same: Shape.Circle = Shape.Circle{radius: -(1)};
@@ -92,7 +92,7 @@ TEST_CASE("checker types", "[checker]")
     CHECK(StringEq(check_body("let a = 1 && true;"), {"main.cz:2:9 Expected bool but found i64"}));
     CHECK(StringEq(check_body("if(1) {}"), {"main.cz:2:4 Expected bool but found i64"}));
     CHECK(StringEq(check_body("let a = -true;"), {"main.cz:2:10 Expected a number but found bool"}));
-    CHECK(StringEq(check_body("mut a = true; a += true;"), {"main.cz:2:15 '+' can't be used with bool"}));
+    CHECK(StringEq(check_body("var a = true; a += true;"), {"main.cz:2:15 '+' can't be used with bool"}));
     CHECK(StringEq(check_body("let a = main();"), {"main.cz:2:9 This doesn't return a value"}));
     CHECK(StringEq(check_body("1 + 2;"), {"main.cz:2:1 This does nothing, only calls can be used as statements"}));
 }
@@ -120,7 +120,7 @@ TEST_CASE("checker mutability", "[checker]")
 {
     CHECK(StringEq(check_body("let a = 1; a = 2;"), {"main.cz:2:12 Can't change 'a', it is declared with let"}));
     CHECK(StringEq(check_body("const a = 1; a += 2;"), {"main.cz:2:14 Can't change 'a', it is declared with const"}));
-    CHECK(StringEq(check_body("1 = 2;"), {"main.cz:2:1 Can't change this, it isn't a mut variable"}));
+    CHECK(StringEq(check_body("1 = 2;"), {"main.cz:2:1 Can't change this, it isn't a var"}));
     CHECK(StringEq(check_errors("proc f(a: int) { a = 1; } func main() {}"),
         {"main.cz:1:18 Can't change 'a', the parameter isn't marked with mut"}));
     CHECK(StringEq(check_shapes("switch(s()) { case P(p): p.x = 1; case C(c): case E(e): }"),
@@ -137,7 +137,7 @@ TEST_CASE("checker mut arguments", "[checker]")
         return check_errors
         (
             "struct P { x: int; y: int; } proc f(mut a: int, b: int) {} proc g(mut a: P, b: P) {} proc h(mut a: P, mut b: int) {}\n"
-            "proc main() { mut p = P{x: 1, y: 2}; mut i = 1; let l = 1;\n" + body + "\n}"
+            "proc main() { var p = P{x: 1, y: 2}; var i = 1; let l = 1;\n" + body + "\n}"
         );
     };
 
@@ -145,7 +145,7 @@ TEST_CASE("checker mut arguments", "[checker]")
     CHECK(StringEq(check_call("f(i, 1);"), {"main.cz:3:3 'f' modifies 'a', add mut before the argument"}));
     CHECK(StringEq(check_call("f(mut i, mut i);"), {"main.cz:3:10 'f' doesn't modify 'b', remove mut"}));
     CHECK(StringEq(check_call("f(mut l, 1);"), {"main.cz:3:7 Can't modify 'l', it is declared with let"}));
-    CHECK(StringEq(check_call("f(mut 1, 1);"), {"main.cz:3:7 Can't modify this, it isn't a mut variable"}));
+    CHECK(StringEq(check_call("f(mut 1, 1);"), {"main.cz:3:7 Can't modify this, it isn't a var"}));
     CHECK(StringEq(check_call("f(mut i);"), {"main.cz:3:1 'f' needs 2 argument(s) but got 1"}));
     CHECK(StringEq(check_call("f(mut p, 1);"), {"main.cz:3:7 Expected i64 but found P"}));
     CHECK(StringEq(check_call("g(mut p, p);"), {"main.cz:3:10 'p' is used by more than one argument, and one of them is mut"}));
@@ -185,8 +185,8 @@ TEST_CASE("checker anonymous structs", "[checker]")
         return check_errors(f + "func main() { " + body + " }");
     };
 
-    CHECK(StringEq(check_with_f("mut a = f(); a.x += 2; a = f(); a = ({x: 3, b: a.b}); let c: i32 = a.x;"), {}));
-    CHECK(StringEq(check_with_f("mut a = f(); a = 1 |> {x: 3, b: $ == 1}; let c = f().x;"), {}));
+    CHECK(StringEq(check_with_f("var a = f(); a.x += 2; a = f(); a = ({x: 3, b: a.b}); let c: i32 = a.x;"), {}));
+    CHECK(StringEq(check_with_f("var a = f(); a = 1 |> {x: 3, b: $ == 1}; let c = f().x;"), {}));
 
     // the content
     CHECK(StringEq(check_with_f("let a = f().y;"), {"main.cz:2:27 There is no field named 'y' in struct { x: i32; b: bool; }"}));
@@ -227,7 +227,7 @@ TEST_CASE("checker anonymous structs in parameters and variables", "[checker]")
     (
         "const c: struct { x: int; } = {x: 1};\n"
         "func f(p: struct { x: int; }): int { return p.x; }\n"
-        "func main() { mut a: struct { x: int; } = {x: f({x: 1})}; a = {x: c.x}; let b: #auto = a; a = b; }"
+        "func main() { var a: struct { x: int; } = {x: f({x: 1})}; a = {x: c.x}; let b: #auto = a; a = b; }"
     ), {}));
 
     CHECK(StringEq(check_errors("func f(p: struct { x: int; }): int { return p.x; } func main() { let a: struct { x: int; } = {x: 1}; f(a); }"),
@@ -251,12 +251,12 @@ TEST_CASE("checker anonymous structs in fields", "[checker]")
         "enum union U { V { a: struct { x: int; } } }\n"
         "func main()\n"
         "{\n"
-        "  mut s = S{a: {x: {t: T{y: 1}}}, b: {x: 2}}; s.a.x.t.y = 3; s.b = {x: 4}; let b = s.b; s.b = b;\n"
+        "  var s = S{a: {x: {t: T{y: 1}}}, b: {x: 2}}; s.a.x.t.y = 3; s.b = {x: 4}; let b = s.b; s.b = b;\n"
         "  let u: U = U.V{a: {x: b.x}}; switch(u) { case V: s.b.x = u.a.x; }\n"
         "}"
     ), {}));
 
-    CHECK(StringEq(check_errors("struct A { a: struct { x: int; }; b: struct { x: int; }; } func main() { mut a = A{a: {x: 1}, b: {x: 1}}; a.a = a.b; }"),
+    CHECK(StringEq(check_errors("struct A { a: struct { x: int; }; b: struct { x: int; }; } func main() { var a = A{a: {x: 1}, b: {x: 1}}; a.a = a.b; }"),
     {
         "main.cz:1:113 Expected struct { x: i64; } but found struct { x: i64; }",
         "main.cz:1:38 note: this is a new type, even if the fields are the same. Use #auto to get the type from the value, or give the struct a name"
@@ -273,7 +273,7 @@ TEST_CASE("checker structs in functions", "[checker]")
         "struct G { x: int; }\n"
         "func f(): #auto { let a = A{b: B{x: 1, c: {g: G{x: 1}}}}; if(true) { struct A { b: B; } } struct B { x: int; c: struct { g: G; }; } return a; }\n"
         "func g(): int { struct A { y: int; } return A{y: 2}.y; }\n"
-        "func main() { mut a = f(); a = f(); let b: int = a.b.c.g.x + g(); }"
+        "func main() { var a = f(); a = f(); let b: int = a.b.c.g.x + g(); }"
     ), {}));
     // f is checked in the middle of main
     CHECK(StringEq(check_errors("func main() { struct A { x: int; } let a = A{x: f().y}; let b = A{x: a.x}; } func f(): #auto { struct A { y: int; } return A{y: 1}; }"), {}));
@@ -312,24 +312,24 @@ TEST_CASE("checker unions in functions", "[checker]")
     (
         "struct G { x: int; }\n"
         "func f(p: int): #auto {\n"
-        "  mut u: U = G{x: p}; if(p == 1) { u = L{u: V.A{}}; } if(p == 2) { u = U.I{s: {x: 1}}; }\n"
+        "  var u: U = G{x: p}; if(p == 1) { u = L{u: V.A{}}; } if(p == 2) { u = U.I{s: {x: 1}}; }\n"
         "  switch(u) { case G: return u.x; case L: switch(u.u) { case A: return 1; } case I(i): return i.s.x; }\n"
         "  enum union U { G, L, I { s: struct { x: int; } } } struct L { u: V; } enum union V { A {} }\n"
         "}\n"
         "func g(): #auto { enum union U { A {} } let u: U = U.A{}; return u; }\n"
-        "func main() { mut u = g(); u = g(); let x: int = f(1); switch(u) { case A: } }"
+        "func main() { var u = g(); u = g(); let x: int = f(1); switch(u) { case A: } }"
     ), {}));
 
     // only in the function
     CHECK(StringEq(check_errors("func f() { enum union U { A {} } let u: U = U.A{}; } func main() { f(); let u: U = U.A{}; }"),
         {"main.cz:1:80 There is no type named 'U'", "main.cz:1:84 There is no union named 'U'"}));
-    CHECK(StringEq(check_errors("func main() { enum union U { A {} } mut u: U = U.A{}; u = f(); } func f(): #auto { enum union U { A {} } let u: U = U.A{}; return u; }"),
+    CHECK(StringEq(check_errors("func main() { enum union U { A {} } var u: U = U.A{}; u = f(); } func f(): #auto { enum union U { A {} } let u: U = U.A{}; return u; }"),
     {
         "main.cz:1:59 Expected U but found U",
         "main.cz:1:95 note: this 'U' was found",
         "main.cz:1:26 note: but this 'U' was expected"
     }));
-    CHECK(StringEq(check_errors("func main() { enum union U { A {} } mut a = U.A{}; a = f(); } func f(): #auto { enum union U { A {} } return U.A{}; }"),
+    CHECK(StringEq(check_errors("func main() { enum union U { A {} } var a = U.A{}; a = f(); } func f(): #auto { enum union U { A {} } return U.A{}; }"),
     {
         "main.cz:1:56 Expected U.A but found U.A",
         "main.cz:1:96 note: this 'U.A' was found",
@@ -383,7 +383,7 @@ TEST_CASE("checker auto return types", "[checker]")
     // the functions can be in any order
     CHECK(StringEq(check_errors
     (
-        "func main() { mut a = g(1); a = f(2); a.x = same(true); let b: string = 1 |> text($); nothing(); }\n"
+        "func main() { var a = g(1); a = f(2); a.x = same(true); let b: string = 1 |> text($); nothing(); }\n"
         "func g(p: int): #auto { if(p == 1) return f(p); return {x: 1}; }\n"
         "func f(p: int): struct { x: i32; } { let q = p; if(q == 1) return {x: 2}; return {x: 1}; }\n"
         "func same(b: bool): #auto { let r: i32 = 1; if(b) return r; return 2; }\n"
@@ -490,7 +490,7 @@ TEST_CASE("checker purity", "[checker]")
     // a proc that only changes its arguments is ok, and so is a func in C++
     CHECK(StringEq(check_errors
     (
-        "[cpp(code: \"\")] func native(); proc inc(mut a: int) { native(); a += 1; } func main() { mut a = 1; inc(mut a); }"
+        "[cpp(code: \"\")] func native(); proc inc(mut a: int) { native(); a += 1; } func main() { var a = 1; inc(mut a); }"
     ), {}));
 }
 
@@ -581,7 +581,7 @@ TEST_CASE("checker unused", "[checker]")
     CHECK(StringEq(check_warnings("func a() { a(); } func main() {}"), {"main.cz:1:6 The func 'a' is never used"}));
 
     // locals
-    CHECK(StringEq(check_warnings("func main() {\nlet a = 1;\nmut b = 1; b = 2; b += 1;\nmut c = 1; c = c + 1;\n[unused] let d = 1;\n}"),
+    CHECK(StringEq(check_warnings("func main() {\nlet a = 1;\nvar b = 1; b = 2; b += 1;\nvar c = 1; c = c + 1;\n[unused] let d = 1;\n}"),
         {"main.cz:2:5 The variable 'a' is never used", "main.cz:3:5 The variable 'b' is assigned but never read"}));
 
     // parameters
@@ -590,7 +590,7 @@ TEST_CASE("checker unused", "[checker]")
         "func a(b: int, [unused] c: int) {}\n"
         "proc d(mut e: int) { e = 1; }\n"
         "[cpp(code: \"\")] func f(g: int);\n"
-        "func main() { mut x = 1; d(mut x); a(1, 2); f(1); }"
+        "func main() { var x = 1; d(mut x); a(1, 2); f(1); }"
     ), {"main.cz:1:8 The parameter 'b' is never used"}));
 
     // cases
@@ -603,7 +603,7 @@ TEST_CASE("checker unused", "[checker]")
         "case C([unused] c):\n"
         "case D(d): [unused] let e = d.d;\n"
         "}\n"
-        "mut g = f(); switch(g) { case B: g.b = 1; case C: case D: } }"
+        "var g = f(); switch(g) { case B: g.b = 1; case C: case D: } }"
     ), {"main.cz:4:8 The variable 'b' is never used"}));
 
     // errors hide the warnings
@@ -643,7 +643,7 @@ TEST_CASE("checker pipeline", "[checker]")
     CHECK(StringEq(check_pipeline("1 |> $ + 1;"), {"main.cz:4:1 This does nothing, only calls can be used as statements"}));
     CHECK(StringEq(check_pipeline("true |> add($, 1);"), {"main.cz:4:13 Expected i64 but found bool"}));
     CHECK(StringEq(check_pipeline("let a = 1; 2 |> a;"), {"main.cz:4:17 'a' isn't a function"}));
-    CHECK(StringEq(check_pipeline("mut a = 1; a |> inc(mut $);"), {"main.cz:4:25 Can't modify this, it isn't a mut variable"}));
+    CHECK(StringEq(check_pipeline("var a = 1; a |> inc(mut $);"), {"main.cz:4:25 Can't modify this, it isn't a var"}));
 
     // purity is also checked in pipelines
     CHECK(StringEq(check_errors("from io import print; func main() { \"\" |> print; }"),

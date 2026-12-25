@@ -8,12 +8,13 @@ tags:
 Works like a function but not named and immidiatly "called"
 
 ```c
-fun foo(x, y)
+func foo(x: i32, y: i32)
 {
     var a := x+y;
     use (x, y) {
         // only use x and y, outer variables aren't touched (or read)
-        // should modification be legel here? might be more readable to treat everything as const
+        // if no prefix, the var is to be considered unmutable (const/let)
+        // 
         x += 3;
         y += x;
         const c = x + 1;
@@ -23,7 +24,7 @@ fun foo(x, y)
         const c = ...; // if name match
     );
 
-    return b + a;
+    return a + b + c;
 }
 ```
 

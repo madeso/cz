@@ -59,6 +59,7 @@ keyword_or_identifier(std::string_view str)
         {"switch", TokenType::SWITCH},
         {"true", TokenType::TRUE},
         {"union", TokenType::UNION},
+        {"var", TokenType::VAR},
         {"while", TokenType::WHILE},
         {"#auto", TokenType::HASH_AUTO}
     };
