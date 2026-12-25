@@ -87,6 +87,15 @@ TEST_CASE("parser precedence", "[parser]")
 }
 
 
+TEST_CASE("parser pipeline", "[parser]")
+{
+    CHECK(StringEq(parse_body("let a = b |> c($, 1) |> $ + 2;"), "(let a (|> (|> (get b) (call (get c) $ 1)) (+ $ 2)))"));
+    CHECK(StringEq(parse_body("a || b |> c;"), "(expr (|> (|| (get a) (get b)) (call (get c) $)))"));
+    CHECK(StringEq(parse_body("a |> b(1 |> $.c);"), "(expr (|> (get a) (call (get b) (|> 1 (. $ c)))))"));
+    CHECK(StringEq(parse_body("a |> ;"), "main.cz:1:16 Expected expression but found ';'\n"));
+}
+
+
 TEST_CASE("parser statements", "[parser]")
 {
     CHECK(StringEq(parse_body("mut a: int = 1; a += 2; a.b = 3;"), "(mut a:int 1) (+= (get a) 2) (= (. (get a) b) 3)"));

@@ -350,3 +350,34 @@ TEST_CASE("checker unused attribute errors", "[checker]")
     CHECK(StringEq(check_errors("[a] struct A {} func main([b] c: int) {}"),
         {"main.cz:1:2 Unknown attribute 'a'", "main.cz:1:28 Unknown attribute 'b'", "main.cz:1:22 'main' can't have parameters"}));
 }
+
+
+TEST_CASE("checker pipeline", "[checker]")
+{
+    const auto check_pipeline = [](const std::string& body)
+    {
+        return check_errors(shapes + "proc nothing() {} proc inc(mut a: int) { a += 1; } func add(a: int, b: int): int { return a + b; }\nproc main() {\n" + body + "\n}");
+    };
+
+    // the type is from the left side, and a struct can still be converted to a union
+    CHECK(StringEq(check_pipeline("let a: int = 1 |> add($, $) |> $ * 2; let b: S = 1 |> P{x: $, y: $}; add(1, 2) |> add($, 1); const c = 1 |> $ + 1;"), {}));
+
+    // the inner $ is from the inner pipeline, except for on its left side
+    CHECK(StringEq(check_pipeline("let a: int = true |> add(1 |> $ + 1, $ |> (!$ |> 2 |> $));"),
+        {"main.cz:4:50 The right side of |> needs to use the value, write $ where it should be"}));
+    CHECK(StringEq(check_pipeline("let a: int = P{x: 1, y: 2} |> add($.x |> $ + 1, $.y);"), {}));
+
+    CHECK(StringEq(check_pipeline("let a = $;"), {"main.cz:4:9 $ can only be used on the right side of |>"}));
+    CHECK(StringEq(check_pipeline("let a = $ |> add($, 1);"), {"main.cz:4:9 $ can only be used on the right side of |>"}));
+    CHECK(StringEq(check_pipeline("let a = 1 |> add(1, 2);"),
+        {"main.cz:4:14 The right side of |> needs to use the value, write $ where it should be"}));
+    CHECK(StringEq(check_pipeline("nothing() |> add($, 1);"), {"main.cz:4:1 This doesn't return a value"}));
+    CHECK(StringEq(check_pipeline("1 |> $ + 1;"), {"main.cz:4:1 This does nothing, only calls can be used as statements"}));
+    CHECK(StringEq(check_pipeline("true |> add($, 1);"), {"main.cz:4:13 Expected i64 but found bool"}));
+    CHECK(StringEq(check_pipeline("let a = 1; 2 |> a;"), {"main.cz:4:17 'a' isn't a function"}));
+    CHECK(StringEq(check_pipeline("mut a = 1; a |> inc(mut $);"), {"main.cz:4:25 Can't modify this, it isn't a mut variable"}));
+
+    // purity is also checked in pipelines
+    CHECK(StringEq(check_errors("from io import print; func main() { \"\" |> print; }"),
+        {"main.cz:1:43 func 'main' can't call proc 'print', since it affects more than its arguments"}));
+}

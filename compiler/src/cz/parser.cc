@@ -547,7 +547,32 @@ struct Parser
     std::shared_ptr<Expression>
     parse_expression()
     {
-        return parse_or();
+        return parse_pipeline();
+    }
+
+    std::shared_ptr<Expression>
+    parse_pipeline()
+    {
+        auto left = parse_or();
+
+        while(match({TokenType::PIPE}))
+        {
+            auto right = parse_or();
+            const auto offset = offset_start_end(left->offset, right->offset);
+
+            // `a |> f` is the same as `a |> f($)`
+            if(right->get_type() == ExpressionType::variable_expression)
+            {
+                const auto function = right->offset;
+                std::vector<Argument> arguments;
+                arguments.emplace_back(Argument{std::nullopt, std::make_shared<PlaceholderExpression>(function, new_expr())});
+                right = std::make_shared<CallExpression>(function, new_expr(), std::move(right), std::move(arguments));
+            }
+
+            left = std::make_shared<PipelineExpression>(offset, new_expr(), std::move(left), std::move(right));
+        }
+
+        return left;
     }
 
     using ParseFunction = std::shared_ptr<Expression> (Parser::*)();
@@ -710,6 +735,11 @@ struct Parser
 
             const auto& name = advance();
             return std::make_shared<VariableExpression>(name.offset, new_expr(), std::string{name.lexeme});
+        }
+
+        if(match({TokenType::DOLLAR}))
+        {
+            return std::make_shared<PlaceholderExpression>(previous_offset(), new_expr());
         }
 
         if(match({TokenType::LEFT_PAREN}))

@@ -186,6 +186,20 @@ TEST_CASE("generate switch on a expression", "[generator]")
 }
 
 
+TEST_CASE("generate pipeline", "[generator]")
+{
+    CHECK(StringEq(generate_body("let a: i32 = 1; let b = a |> $ + $;"),
+        "        [[maybe_unused]] const std::int32_t a = 1;\n"
+        "        [[maybe_unused]] const std::int32_t b = "
+        "[&](const std::int32_t cz_pipe_0) -> std::int32_t { return (cz_pipe_0 + cz_pipe_0); }(a);"
+    ));
+
+    // nothing can be captured outside of functions
+    const auto header = find_file(generate({{"main.cz", "export const a = true |> !$; func main() {}"}}), "main.hpp");
+    CHECK(header.find("a = [](const bool cz_pipe_0) -> bool { return (!cz_pipe_0); }(true);") != std::string::npos);
+}
+
+
 TEST_CASE("generate names that are reserved in C++", "[generator]")
 {
     CHECK(StringEq(generate_body("mut class = 1; class = 2;"),

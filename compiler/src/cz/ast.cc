@@ -264,6 +264,18 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_pipeline_expression(const PipelineExpression& x) override
+    {
+        return parenthesize("|>", {x.left->accept(this), x.right->accept(this)});
+    }
+
+    std::string
+    on_placeholder_expression(const PlaceholderExpression&) override
+    {
+        return "$";
+    }
+
+    std::string
     on_grouping_expression(const GroupingExpression& x) override
     {
         return parenthesize("group", {x.expression->accept(this)});

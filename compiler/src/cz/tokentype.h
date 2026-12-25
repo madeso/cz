@@ -16,7 +16,7 @@ namespace cz
         LEFT_PAREN, RIGHT_PAREN,
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
-        COMMA, DOT, SEMICOLON, COLON,
+        COMMA, DOT, SEMICOLON, COLON, DOLLAR,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -30,7 +30,7 @@ namespace cz
         SLASH, SLASHEQ,
         PERCENT, PERCENTEQ,
 
-        AND, OR,
+        AND, OR, PIPE,
 
         // Literals.
         IDENTIFIER, STRING, NUMBER_INT, NUMBER_FLOAT,
@@ -58,6 +58,7 @@ namespace cz
         case TokenType::DOT:            return ".";
         case TokenType::SEMICOLON:      return ";";
         case TokenType::COLON:          return ":";
+        case TokenType::DOLLAR:         return "$";
         case TokenType::BANG:           return "!";
         case TokenType::BANG_EQUAL:     return "!=";
         case TokenType::EQUAL:          return "=";
@@ -78,6 +79,7 @@ namespace cz
         case TokenType::PERCENTEQ:      return "%=";
         case TokenType::AND:            return "&&";
         case TokenType::OR:             return "||";
+        case TokenType::PIPE:           return "|>";
         case TokenType::IDENTIFIER:     return "identifier";
         case TokenType::STRING:         return "string";
         case TokenType::NUMBER_INT:     return "int number";

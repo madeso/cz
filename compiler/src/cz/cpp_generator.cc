@@ -91,6 +91,7 @@ type_name(const Type& type)
 
 
 std::string narrow_name(std::size_t id) { return fmt::format("cz_case_{}", id); }
+std::string pipeline_name(std::size_t id) { return fmt::format("cz_pipe_{}", id); }
 std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", id); }
 
 
@@ -173,6 +174,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     const CheckedModule& module;
     const std::string& name;
     Output out;
+    bool can_capture = false; // is the current expression inside of a function?
 
     explicit ModuleGenerator(const CheckedModule& m)
         : module(m)
@@ -187,6 +189,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     generate_header()
     {
         out = {};
+        can_capture = false;
         out.line(fmt::format("// generated from {}.cz", name));
         out.line("#pragma once");
         out.line();
@@ -304,6 +307,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     generate_source(const FunctionInfo* main)
     {
         out = {};
+        can_capture = true;
         out.line(fmt::format("// generated from {}.cz", name));
         out.line(fmt::format("#include \"{}.hpp\"", name));
         out.line();
@@ -570,6 +574,33 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case TypeKind::i64: return fmt::format("std::int64_t{{{}}}", i);
         default: return float_literal(static_cast<double>(i), kind);
         }
+    }
+
+    std::string
+    on_pipeline_expression(const PipelineExpression& x) override
+    {
+        const auto left = generate(*x.left);
+
+        // C++ doesn't allow captures outside of functions, but they are fine in a lambda in a lambda
+        const auto capture = can_capture ? "[&]" : "[]";
+        const auto could_capture = can_capture;
+        can_capture = true;
+        const auto right = generate(*x.right);
+        can_capture = could_capture;
+
+        // The parameter is a copy, so the value stays the same even if the right side changes the variable it came from.
+        return fmt::format
+        (
+            "{}(const {} {}) -> {} {{ return {}; }}({})",
+            capture, type_name(module.expression_types.at(x.left->uid.value)), pipeline_name(module.pipelines.at(x.uid.value)),
+            type_name(module.expression_types.at(x.uid.value)), right, left
+        );
+    }
+
+    std::string
+    on_placeholder_expression(const PlaceholderExpression& x) override
+    {
+        return pipeline_name(module.pipelines.at(x.uid.value));
     }
 
     std::string

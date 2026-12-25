@@ -96,6 +96,9 @@ struct CheckedModule
     std::unordered_map<u64, const StructInfo*> struct_literals;
     std::unordered_map<u64, Conversion> conversions;
 
+    // from both the pipeline and its placeholders, to a id that is unique in the module
+    std::unordered_map<u64, std::size_t> pipelines;
+
     std::unordered_map<u64, Type> variable_types;
     std::unordered_map<u64, SwitchInfo> switches;
 };

@@ -180,6 +180,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::size_t next_narrow_id = 0;
     std::size_t next_switch_id = 0;
 
+    struct Pipeline
+    {
+        std::size_t id;
+        Type type; // of the placeholder
+        bool is_used;
+    };
+    std::vector<Pipeline> pipelines; // the innermost is last
+    std::size_t next_pipeline_id = 0;
+
 
     explicit ModuleChecker(Reporter* r, const std::map<std::string, ModuleExports>& e, CheckedModule* m, bool is_main)
         : reporter(r)
@@ -662,6 +671,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_constant(*static_cast<const LogicalExpression&>(expression).left);
             check_constant(*static_cast<const LogicalExpression&>(expression).right);
             break;
+        case ExpressionType::pipeline_expression:
+            check_constant(*static_cast<const PipelineExpression&>(expression).left);
+            check_constant(*static_cast<const PipelineExpression&>(expression).right);
+            break;
+        case ExpressionType::placeholder_expression:
+            // the value is checked by the pipeline
+            break;
         case ExpressionType::getproperty_expression:
             check_constant(*static_cast<const GetPropertyExpression&>(expression).object);
             break;
@@ -1090,6 +1106,48 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     Type
+    on_pipeline_expression(const PipelineExpression& x) override
+    {
+        const auto expected = expected_type;
+
+        // the left side can use the placeholder from a surrounding pipeline
+        auto type = check(*x.left, std::nullopt);
+        if(type.kind == TypeKind::nothing)
+        {
+            reporter->error(x.left->offset, "This doesn't return a value");
+            type = {};
+        }
+
+        const auto id = next_pipeline_id++;
+        result->pipelines.insert({x.uid.value, id});
+
+        pipelines.emplace_back(Pipeline{id, type, false});
+        const auto result_type = check(*x.right, expected);
+        if(pipelines.back().is_used == false)
+        {
+            reporter->error(x.right->offset, "The right side of |> needs to use the value, write $ where it should be");
+        }
+        pipelines.pop_back();
+
+        return result_type;
+    }
+
+    Type
+    on_placeholder_expression(const PlaceholderExpression& x) override
+    {
+        if(pipelines.empty())
+        {
+            reporter->error(x.offset, "$ can only be used on the right side of |>");
+            return {};
+        }
+
+        auto& pipeline = pipelines.back();
+        pipeline.is_used = true;
+        result->pipelines.insert({x.uid.value, pipeline.id});
+        return pipeline.type;
+    }
+
+    Type
     on_grouping_expression(const GroupingExpression& x) override
     {
         return check(*x.expression, expected_type);
@@ -1392,7 +1450,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     on_expression_statement(const ExpressionStatement& x) override
     {
         check(*x.expression, std::nullopt);
-        if(x.expression->get_type() != ExpressionType::call_expression)
+        const auto* last = x.expression.get();
+        while(last->get_type() == ExpressionType::pipeline_expression)
+        {
+            last = static_cast<const PipelineExpression*>(last)->right.get();
+        }
+        if(last->get_type() != ExpressionType::call_expression)
         {
             reporter->error(x.expression->offset, "This does nothing, only calls can be used as statements");
         }

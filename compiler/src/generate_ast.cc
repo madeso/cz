@@ -293,6 +293,18 @@ write_code
                 }
             },
             {
+                "Pipeline",
+                {
+                    {"Expression", "left"},
+                    {"Expression", "right"}
+                }
+            },
+            {
+                "Placeholder",
+                {
+                }
+            },
+            {
                 "Grouping",
                 {
                     {"Expression", "expression"}

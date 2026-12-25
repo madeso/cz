@@ -116,6 +116,7 @@ struct Scanner
         case '.': add_token(TokenType::DOT);           break;
         case ';': add_token(TokenType::SEMICOLON);     break;
         case ':': add_token(TokenType::COLON);         break;
+        case '$': add_token(TokenType::DOLLAR);        break;
 
         // 1 or 2 character tokens
         case '!': add_token(match('=') ? TokenType::BANG_EQUAL : TokenType::BANG);       break;
@@ -134,7 +135,8 @@ struct Scanner
             break;
         case '|':
             if(match('|')) { add_token(TokenType::OR); }
-            else { report_error("Expected '||'"); }
+            else if(match('>')) { add_token(TokenType::PIPE); }
+            else { report_error("Expected '||' or '|>'"); }
             break;
 
         // division or comment?
