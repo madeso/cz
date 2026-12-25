@@ -8,7 +8,7 @@ export func greet(named: Named): string
     return "Hello " + named.name;
 }
 
-export proc rename(mut named: Named, name: string)
+export proc rename(mut named: Named, to name: string)
 {
     named.name = name;
 }

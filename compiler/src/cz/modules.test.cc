@@ -127,12 +127,12 @@ TEST_CASE("export errors", "[modules]")
     CHECK(StringEq
     (
         check_files({{"main.cz", "from a export f, f; func main() {}"}, {"a.cz", "export func f() {}"}}).errors,
-        {"main.cz:1:18 'f' is already exported", "main.cz:1:15 note: exported here"}
+        {"main.cz:1:18 'f()' is already exported", "main.cz:1:15 note: exported here"}
     ));
     CHECK(StringEq
     (
         check_files({{"main.cz", "from a export f; export func f() {} func main() {}"}, {"a.cz", "export func f() {}"}}).errors,
-        {"main.cz:1:30 'f' is already exported", "main.cz:1:15 note: exported here"}
+        {"main.cz:1:30 'f()' is already exported", "main.cz:1:15 note: exported here"}
     ));
 }
 

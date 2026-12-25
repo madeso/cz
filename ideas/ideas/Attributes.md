@@ -39,6 +39,19 @@ The `cpp` attribute is used by the standard modules to describe how a function i
 export proc print(message: string);
 ```
 
+### Names in C++
+
+The name of a function in the generated C++ code is the name and all argument names, so `distance(from:steps:)` is `distance__from__steps`. Arguments without a name before the first one that has a name aren't included: `write_log(_:prefix:)` is `write_log__prefix` and `add(_:_:)` is only `add`. The name only depends on the function itself, so it doesn't change when other functions are added.
+
+`name` in the `cpp` attribute replaces this name. It can be used both with and without `code`:
+
+```c
+[cpp(name: "distance_with_steps")]
+func distance(from start: int, steps: int): int { return start + steps; }
+```
+
+The function is still in the namespace of the module. Using a name that already is used by something else in the module is a error. Functions in generic structs can't have a name, since there is one function for each type.
+
 Design thoughts:
 
 - What does it mean to specify a "json like" when no arguments are defined? Would it be up to the type/arguments

@@ -130,10 +130,18 @@ struct FunctionHint
     Offset offset;
 };
 
+struct ArgumentName
+{
+    std::string name;
+    Offset offset;
+};
+
 struct Argument
 {
+    std::optional<ArgumentName> name; // from `name: value`
     std::optional<Offset> mut; // location of the mut keyword, if there is one
     std::shared_ptr<Expression> value;
+    bool is_implicit = false; // from `value |> function`, where there is no place for a name
 };
 
 struct FieldInitializer

@@ -104,7 +104,7 @@ TEST_CASE("generate code with errors", "[generator]")
     contains(generate_source("func f(a: int): int { if(a == 1) return 1; } func main() { f(1); }"),
         "        }\n        cz_main::cz_compile_error(\"main.cz:1:6: 'f' doesn't always return a value\");\n");
     contains(generate_source("func f(a: Unknown, a: int): int { return 1; } func main() {}"),
-        "    std::int64_t f([[maybe_unused]] const std::monostate&, [[maybe_unused]] std::int64_t)\n    {\n"
+        "    std::int64_t f__a([[maybe_unused]] const std::monostate&, [[maybe_unused]] std::int64_t)\n    {\n"
         "        cz_main::cz_compile_error(\"main.cz:1:11: There is no type named 'Unknown'\");\n");
     contains(generate_source("func f() { let a = 1; func main() { f(); }", all),
         "    void f()\n    {\n        cz_main::cz_compile_error(\"main.cz:1:23: Expected '}' after block but found 'func'\");\n");
@@ -197,7 +197,7 @@ TEST_CASE("generate parameters", "[generator]")
     }});
     CHECK(find_file(files, "main.hpp").find
     (
-        "void f(std::int32_t a, std::int64_t b, float c, double d, bool e, "
+        "void f__b__c__d__e__f__g__h__i__j(std::int32_t a, std::int64_t b, float c, double d, bool e, "
         "const std::string& f, const cz_main::A& g, const cz_main::B& h, std::int64_t& i, cz_main::A& j);"
     ) != std::string::npos);
 }
@@ -348,11 +348,11 @@ TEST_CASE("generate structs in functions and fields", "[generator]")
 
 TEST_CASE("generate ignored", "[generator]")
 {
-    const auto source = find_file(generate({{"main.cz", "func f(_: int, a: string, _: string): int { _ = a; return 1; } func main() { _ = f(1, \"\", \"\"); }"}}), "main.cpp");
+    const auto source = find_file(generate({{"main.cz", "func f(_: int, a: string, _: string): int { _ = a; return 1; } func main() { _ = f(1, a: \"\", \"\"); }"}}), "main.cpp");
     CAPTURE(source);
-    CHECK(source.find("f([[maybe_unused]] std::int64_t, [[maybe_unused]] const std::string& a, [[maybe_unused]] const std::string&)") != std::string::npos);
+    CHECK(source.find("f__a__([[maybe_unused]] std::int64_t, [[maybe_unused]] const std::string& a, [[maybe_unused]] const std::string&)") != std::string::npos);
     CHECK(source.find("        static_cast<void>(a);\n") != std::string::npos);
-    CHECK(source.find("        static_cast<void>(cz_main::f(std::int64_t{1}, ") != std::string::npos);
+    CHECK(source.find("        static_cast<void>(cz_main::f__a__(std::int64_t{1}, ") != std::string::npos);
 }
 
 
@@ -489,4 +489,79 @@ TEST_CASE("generate generic types and state hints", "[generator]")
     CAPTURE(source);
     CHECK(source.find("if((b.u.index() == 1))") != std::string::npos);
     CHECK(source.find("return std::get<1>(cz_this.u).value;") != std::string::npos);
+}
+
+
+TEST_CASE("generate left to right", "[generator]")
+{
+    const auto files = generate
+    ({
+        {"main.cz", "struct P { x: int; y: int; } proc inc(mut x: int): int { x += 1; return x; } func add(a: int, _ b: int): int { return a + b; }"
+            "proc main() { var x = 0; let y = 1; _ = add(y, x); _ = add(inc(mut x), 2); _ = add(y, inc(mut x)); _ = add(x, inc(mut x)); _ = add(inc(mut x), x);"
+            " _ = P{x: inc(mut x), y: x}; _ = P{y: inc(mut x), x: x}; _ = inc(mut x) - inc(mut x); }"}
+    });
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    const auto has = [&source](const std::string& code) { return source.find("static_cast<void>(" + code + ");") != std::string::npos; };
+
+    // C++ can use any order
+    CHECK(has("cz_main::add(y, x)"));
+    CHECK(has("cz_main::add(cz_main::inc(x), std::int64_t{2})"));
+    CHECK(has("cz_main::add(y, cz_main::inc(x))"));
+    CHECK(has("cz_main::P{cz_main::inc(x), x}"));
+
+    CHECK(has("[&]() { const auto cz_value_0 = x; const auto cz_value_1 = cz_main::inc(x); return cz_main::add(cz_value_0, cz_value_1); }()"));
+    CHECK(has("[&]() { const auto cz_value_2 = cz_main::inc(x); return cz_main::add(cz_value_2, x); }()"));
+    CHECK(has("[&]() { const auto cz_value_3 = cz_main::inc(x); return cz_main::P{x, cz_value_3}; }()"));
+    CHECK(has("[&]() { const auto cz_value_4 = cz_main::inc(x); const auto cz_value_5 = cz_main::inc(x); return (cz_value_4 - cz_value_5); }()"));
+}
+
+
+TEST_CASE("generate function names", "[generator]")
+{
+    const std::string functions[] =
+    {
+        "func f(a: int) { _ = a; } ", "func f(by a: int) { _ = a; } ", "func f(a: int, b: int) { _ = a + b; } ", "func f(b a: int, _ b: int) { _ = a + b; } ",
+        "func f(a: int, _ b: int) { _ = a + b; } ", "func new(from a: int) { _ = a; } ", "[cpp(name: \"other\")] func named(x: int, y: int) { _ = x + y; } "
+    };
+    const std::string rest =
+        "struct A { func f() {} func f(x x: int) { _ = x; } [cpp(name: \"in_a\")] func g() {} } struct B #extend A { func f(y y: int) { _ = y; } }"
+        "func main() { f(1); f(by: 2); f(1, b: 2); f(b: 1, 2); f(1, 2); new(from: 1); named(1, y: 2); let b = B{}; b.f(); b.f(x: 3); b.f(y: 4); b.g(); }";
+
+    std::string in_order;
+    std::string reversed;
+    for(const auto& function: functions)
+    {
+        in_order += function;
+        reversed = function + reversed;
+    }
+    // the order they are declared in doesn't matter
+    for(const auto& declarations: {in_order, reversed})
+    {
+        const auto source = find_file(generate({{"main.cz", declarations + rest}}), "main.cpp");
+        CAPTURE(source);
+        const auto has = [&source](const std::string& code) { return source.find("        cz_main::" + code + ";") != std::string::npos; };
+        const std::string one = "std::int64_t{1}";
+        const std::string two = "std::int64_t{2}";
+        CHECK(has("f(" + one + ")"));
+        CHECK(has("f__by(" + two + ")"));
+        CHECK(has("f__b(" + one + ", " + two + ")"));
+        CHECK(has("f__b__(" + one + ", " + two + ")"));
+        CHECK(has("f(" + one + ", " + two + ")"));
+        CHECK(has("cz_new__from(" + one + ")"));
+        CHECK(has("other(" + one + ", " + two + ")"));
+        CHECK(has("cz_method_A_f(b.A)"));
+        CHECK(has("cz_method_A_f__x(b.A, std::int64_t{3})"));
+        CHECK(has("cz_method_B_f__y(b, std::int64_t{4})"));
+        CHECK(has("in_a(b.A)"));
+    }
+}
+
+
+TEST_CASE("generate more than one main", "[generator]")
+{
+    const auto source = find_file(generate({{"main.cz", "func main(x x: int): int { return x; } [cpp(name: \"start\")] func main(): int { return main(x: 1); }"}}), "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("return static_cast<int>(cz_main::start());") != std::string::npos);
+    CHECK(source.find("return cz_main::main__x(std::int64_t{1});") != std::string::npos);
 }

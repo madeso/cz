@@ -15,6 +15,7 @@ struct UnionInfo;
 struct TypedefInfo;
 struct FunctionInfo;
 struct HintVariable;
+struct FunctionDeclaration;
 
 enum class TypeKind
 {
@@ -69,7 +70,8 @@ using FieldPath = std::vector<const FieldInfo*>;
 /// A function that is declared in a struct
 struct MemberFunction
 {
-    std::string name;
+    std::string name; // there can be more than one with the same name
+    const FunctionDeclaration* declaration;
     const FunctionInfo* function; // null if the struct is made from a generic type, and nothing has used the function yet
     Offset offset;
 };
@@ -105,8 +107,14 @@ struct StructInfo
     /// Also looks in extended structs. Returns a empty path if there is no such field.
     FieldPath find_path(const std::string& field_name) const;
 
-    /// Also looks in extended structs.
+    /// Also looks in extended structs. If there are more than one with the name then it returns the first.
     FoundFunction find_function(const std::string& function_name) const;
+
+    /// Also looks in extended structs. The argument names are what is different between them.
+    std::vector<FoundFunction> find_functions(const std::string& function_name) const;
+
+    /// The path to a struct that this extends, it is empty if it's the same struct.
+    FieldPath find_extended_path(const StructInfo* other) const;
 
     /// The struct this extends, or null. It could be a error, then we don't know what fields there are.
     const FieldInfo* find_embedded() const;

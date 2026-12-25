@@ -3,12 +3,12 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
-#include <unordered_set>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
 #include "cz/ast.h"
+#include "cz/cpp_names.h"
 
 
 namespace cz { namespace {
@@ -16,52 +16,6 @@ namespace cz { namespace {
 
 // --------------------------------------------------------------------------------------------
 // names
-
-/// Replace all characters that can't be in a C++ name, only needed if there are errors.
-std::string
-encode_name(const std::string& name)
-{
-    std::string ret;
-    for(const char c: name)
-    {
-        const auto is_ok = ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || c == '_';
-        ret += is_ok ? std::string(1, c) : fmt::format("_x{:02x}_", static_cast<unsigned char>(c));
-    }
-    return ret;
-}
-
-
-/// Rename names that mean something else in C++, no other generated name starts with cz_user_
-std::string
-cpp_name(const std::string& name)
-{
-    // these are errors, but the program could still be generated
-    if(name.starts_with("cz_") || name.starts_with("#"))
-    {
-        return "cz_user_" + encode_name(name);
-    }
-
-    static const std::unordered_set<std::string> reserved =
-    {
-        "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case", "catch",
-        "char", "char16_t", "char32_t", "char8_t", "class", "co_await", "co_return", "co_yield", "compl", "concept",
-        "const", "const_cast", "consteval", "constexpr", "constinit", "continue", "decltype", "default", "delete",
-        "do", "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "float", "for",
-        "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
-        "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register", "reinterpret_cast",
-        "requires", "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct",
-        "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef", "typeid", "typename",
-        "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
-
-        // not keywords, but the generated code depends on the namespace
-        "std",
-
-        // macros
-        "assert", "errno", "stdin", "stdout", "stderr", "EOF", "NULL", "INFINITY", "NAN"
-    };
-    return reserved.contains(name) ? "cz_" + name : name;
-}
-
 
 std::string
 namespace_name(const std::string& module_name)
@@ -125,21 +79,11 @@ type_name(const Type& type)
 }
 
 
-/// Functions in a struct are regular functions. Those with the same generated name have different types for `this`.
-std::string
-function_name(const FunctionInfo& x)
-{
-    const auto& function = x.declaration->name;
-    return x.structure != nullptr
-        ? fmt::format("cz_method_{}_{}", encode_name(x.structure->name), encode_name(function))
-        : cpp_name(function);
-}
-
-
 std::string narrow_name(std::size_t id) { return fmt::format("cz_case_{}", id); }
 std::string pipeline_name(std::size_t id) { return fmt::format("cz_pipe_{}", id); }
 std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", id); }
 std::string spread_name(std::size_t id) { return fmt::format("cz_spread_{}", id); }
+std::string value_name(std::size_t id) { return fmt::format("cz_value_{}", id); }
 std::string export_name(std::size_t id) { return fmt::format("cz_export_{}", id); }
 
 
@@ -233,6 +177,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     bool can_capture = false; // is the current expression inside of a function?
     std::size_t next_export_id = 0;
     std::size_t next_spread_id = 0;
+    std::size_t next_value_id = 0;
+    std::unordered_map<u64, std::string> evaluated; // from expressions that already have a value, to the name of it
     bool has_errors = false; // is there something that fails in the source?
 
     explicit ModuleGenerator(const CheckedModule& m)
@@ -452,7 +398,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         if(program != nullptr)
         {
             const auto* main = program->main;
-            const auto call = global_name(name, "main") + "()";
+            const auto call = main != nullptr ? fmt::format("{}::{}()", namespace_name(name), function_name(*main)) : "";
             out.line();
             out.line("int main()");
             out.begin();
@@ -712,6 +658,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     generate(const Expression& x)
     {
+        if(const auto known = evaluated.find(x.uid.value); known != evaluated.end())
+        {
+            return known->second;
+        }
+
         const auto value = x.accept(this);
         const auto found = code->conversions.find(x.uid.value);
         if(found == code->conversions.end())
@@ -725,6 +676,133 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         );
     }
 
+    // --------------------------------------------------------------------------------------------
+    // evaluation order
+
+    /// Only calls to a proc can change something
+    bool
+    has_effect(const Expression& expression) const
+    {
+        const auto is_any_argument = [this](const std::vector<Argument>& arguments)
+        {
+            return std::any_of(arguments.begin(), arguments.end(), [this](const Argument& x) { return has_effect(*x.value); });
+        };
+
+        switch(expression.get_type())
+        {
+        case ExpressionType::literal_expression:
+        case ExpressionType::variable_expression:
+        case ExpressionType::placeholder_expression:
+        case ExpressionType::variantname_expression:
+            return false;
+        case ExpressionType::grouping_expression:
+            return has_effect(*static_cast<const GroupingExpression&>(expression).expression);
+        case ExpressionType::as_expression:
+            return has_effect(*static_cast<const AsExpression&>(expression).value);
+        case ExpressionType::unary_expression:
+            return has_effect(*static_cast<const UnaryExpression&>(expression).right);
+        case ExpressionType::getproperty_expression:
+            return has_effect(*static_cast<const GetPropertyExpression&>(expression).object);
+        case ExpressionType::binary_expression:
+            {
+                const auto& x = static_cast<const BinaryExpression&>(expression);
+                return has_effect(*x.left) || has_effect(*x.right);
+            }
+        case ExpressionType::logical_expression:
+            {
+                const auto& x = static_cast<const LogicalExpression&>(expression);
+                return has_effect(*x.left) || has_effect(*x.right);
+            }
+        case ExpressionType::pipeline_expression:
+            {
+                const auto& x = static_cast<const PipelineExpression&>(expression);
+                return has_effect(*x.left) || has_effect(*x.right);
+            }
+        case ExpressionType::structliteral_expression:
+            {
+                const auto& x = static_cast<const StructLiteralExpression&>(expression);
+                return (x.spread && has_effect(*x.spread))
+                    || std::any_of(x.fields.begin(), x.fields.end(), [this](const FieldInitializer& field) { return has_effect(*field.value); });
+            }
+        case ExpressionType::unnamedcall_expression:
+            return is_any_argument(static_cast<const UnnamedCallExpression&>(expression).arguments);
+        case ExpressionType::call_expression:
+            {
+                const auto& x = static_cast<const CallExpression&>(expression);
+                return code->calls.at(x.uid.value)->declaration->kind == FunctionKind::proc || has_effect(*x.callee) || is_any_argument(x.arguments);
+            }
+        }
+        assert(false && "unhandled expression");
+        return true;
+    }
+
+    /// Is the value the same if it is evaluated after all of the other values?
+    bool
+    can_be_last(const Expression& expression) const
+    {
+        const auto* x = &expression;
+        while(true)
+        {
+            switch(x->get_type())
+            {
+            case ExpressionType::literal_expression:
+                return true;
+            case ExpressionType::variable_expression:
+            case ExpressionType::placeholder_expression:
+                return code->changed_after.contains(expression.uid.value) == false;
+            case ExpressionType::grouping_expression:
+                x = static_cast<const GroupingExpression*>(x)->expression.get();
+                break;
+            case ExpressionType::as_expression:
+                x = static_cast<const AsExpression*>(x)->value.get();
+                break;
+            case ExpressionType::getproperty_expression:
+                x = static_cast<const GetPropertyExpression*>(x)->object.get();
+                break;
+            default:
+                return false;
+            }
+        }
+    }
+
+    /// C++ evaluates arguments and operands in any order, but here it is always from left to right. Generate can use the
+    /// values as usual, if the order matters then they are evaluated before it.
+    template<typename Generate>
+    std::string
+    generate_in_order(const std::vector<const Expression*>& values, Generate generate_expression)
+    {
+        std::vector<const Expression*> to_evaluate;
+        auto is_using_change = false;
+        auto is_changing = false;
+        for(const auto* value: values)
+        {
+            if(can_be_last(*value) == false)
+            {
+                to_evaluate.emplace_back(value);
+            }
+            is_using_change = is_using_change || code->changed_before.contains(value->uid.value);
+            is_changing = is_changing || has_effect(*value);
+        }
+        if(is_changing == false || (to_evaluate.size() < 2 && is_using_change == false))
+        {
+            return generate_expression();
+        }
+
+        std::string declarations;
+        for(const auto* value: to_evaluate)
+        {
+            const auto evaluated_name = value_name(next_value_id++);
+            declarations += fmt::format("const auto {} = {}; ", evaluated_name, generate(*value));
+            evaluated.insert({value->uid.value, evaluated_name});
+        }
+        const auto ret = fmt::format("[&]() {{ {}return {}; }}()", declarations, generate_expression());
+        for(const auto* value: to_evaluate)
+        {
+            evaluated.erase(value->uid.value);
+        }
+        return ret;
+    }
+
     std::string
     on_binary_expression(const BinaryExpression& x) override
     {
@@ -733,7 +811,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto& value = x.left->get_type() == ExpressionType::variantname_expression ? *x.right : *x.left;
             return fmt::format("({}.index() {} {})", generate(value), tokentype_to_string(x.op), test->second);
         }
-        return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
+        return generate_in_order({x.left.get(), x.right.get()}, [&]()
+        {
+            return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
+        });
     }
 
     std::string
@@ -871,7 +952,30 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
         const auto* spread = x.spread ? code->expression_types.at(x.spread->uid.value).structure : nullptr;
-        return generate_struct(x, code->struct_literals.at(x.uid.value), spread);
+        const auto* structure = code->struct_literals.at(x.uid.value);
+        const auto generate_literal = [&]() { return generate_struct(x, structure, spread); };
+
+        // the only thing that C++ evaluates from left to right is what is inside {}
+        const auto is_same_order = structure->fields.size() == x.fields.size() && std::equal
+        (
+            x.fields.begin(), x.fields.end(), structure->fields.begin(),
+            [](const FieldInitializer& initializer, const FieldInfo& field) { return field.is_embedded == false && initializer.name == field.name; }
+        );
+        if(structure == spread || is_same_order)
+        {
+            return generate_literal();
+        }
+
+        std::vector<const Expression*> values;
+        if(x.spread)
+        {
+            values.emplace_back(x.spread.get());
+        }
+        for(const auto& field: x.fields)
+        {
+            values.emplace_back(field.value.get());
+        }
+        return generate_in_order(values, generate_literal);
     }
 
     /// The structure is either what the literal creates or something it extends
@@ -941,6 +1045,21 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_call_expression(const CallExpression& x) override
     {
+        std::vector<const Expression*> values;
+        if(code->calls.at(x.uid.value)->structure != nullptr)
+        {
+            values.emplace_back(static_cast<const GetPropertyExpression&>(*x.callee).object.get());
+        }
+        for(const auto& argument: x.arguments)
+        {
+            values.emplace_back(argument.value.get());
+        }
+        return generate_in_order(values, [&]() { return generate_call(x); });
+    }
+
+    std::string
+    generate_call(const CallExpression& x)
+    {
         const auto* function = code->calls.at(x.uid.value);
         std::vector<std::string> arguments;
         if(function->structure != nullptr)
@@ -948,7 +1067,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             // the function could be in a extended struct
             const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);
             const auto [object, structure] = generate_object(callee);
-            arguments.emplace_back(object + generate_path(structure->find_function(callee.name).path));
+            arguments.emplace_back(object + generate_path(structure->find_extended_path(function->structure)));
         }
         for(const auto& argument: x.arguments)
         {

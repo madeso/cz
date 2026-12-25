@@ -26,7 +26,7 @@ hintCondition  -> hintComparison ( "&&" hintComparison )* ;
 hintComparison -> "!"? "."? IDENTIFIER ( "." IDENTIFIER )* ( ( "==" | "!=" ) ( "." IDENTIFIER | "true" | "false" ) )? ;
 newType        -> type | anonymous | "#auto" ;
 parameters     -> parameter ( "," parameter )* ;
-parameter      -> attributes* "mut"? IDENTIFIER ":" ( type | anonymous ) ;
+parameter      -> attributes* "mut"? WORD? IDENTIFIER ":" ( type | anonymous ) ;
 attributes     -> "[" attribute ( "," attribute )* "]" ;
 attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )? ;
 attributeArg   -> IDENTIFIER ":" literal ;
@@ -61,7 +61,7 @@ cast           -> unary ( "#as" ( type | "#base" ) )* ;
 unary          -> ( "!" | "-" ) unary | call ;
 call           -> primary ( "(" arguments? ")" | "." IDENTIFIER )* ;
 arguments      -> argument ( "," argument )* ;
-argument       -> "mut"? expression ;
+argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
 primary        -> literal | structLiteral | variantName | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
 unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
 variantName    -> "." IDENTIFIER ; # only next to == or !=

@@ -92,8 +92,6 @@ a.get(); // ok
 ```
 
 Like `#imply_result` it is a promise, so it is checked at every `return` and at the end of the function.
-
-The order of arguments, and of both sides of operators like `+`, isn't decided since it is up to the C++ compiler. So in `add(a.set(1), a.get())` it isn't known that `a` has a value, and it is a error.
-
+
 ### See also
 * {{<link "generic types.md">}}

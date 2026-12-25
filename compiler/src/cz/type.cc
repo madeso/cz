@@ -167,25 +167,52 @@ StructInfo::find_path(const std::string& field_name) const
 FoundFunction
 StructInfo::find_function(const std::string& function_name) const
 {
+    const auto found = find_functions(function_name);
+    return found.empty() ? FoundFunction{} : found[0];
+}
+
+
+std::vector<FoundFunction>
+StructInfo::find_functions(const std::string& function_name) const
+{
+    std::vector<FoundFunction> ret;
     for(const auto& member: functions)
     {
         if(member.name == function_name)
         {
-            return {{}, this, &member};
+            ret.emplace_back(FoundFunction{{}, this, &member});
         }
     }
 
     const auto* embedded = find_embedded();
     if(embedded == nullptr || embedded->type.structure == nullptr)
     {
-        return {};
+        return ret;
     }
-    auto found = embedded->type.structure->find_function(function_name);
-    if(found.member != nullptr)
+    for(auto& found: embedded->type.structure->find_functions(function_name))
     {
         found.path.insert(found.path.begin(), embedded);
+        ret.emplace_back(std::move(found));
     }
-    return found;
+    return ret;
+}
+
+
+FieldPath
+StructInfo::find_extended_path(const StructInfo* other) const
+{
+    FieldPath ret;
+    const auto* structure = this;
+    while(structure != nullptr && structure != other)
+    {
+        const auto* embedded = structure->find_embedded();
+        structure = embedded != nullptr ? embedded->type.structure : nullptr;
+        if(embedded != nullptr)
+        {
+            ret.emplace_back(embedded);
+        }
+    }
+    return ret;
 }
 
 

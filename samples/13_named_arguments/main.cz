@@ -1,0 +1,70 @@
+from io import print;
+from convert import string_from_int;
+
+// the first argument has no name, the others need one
+proc write_log(message: string, prefix: string)
+{
+    print(prefix + message + "\n");
+}
+
+// the first name is for the caller and the second is for the function, and names for the caller can be keywords
+func distance(from start: int, to end: int): int { return end - start; }
+
+// the names are a part of what function it is, so these are different functions
+[cpp(name: "distance_with_steps")]
+func distance(from start: int, steps: int): int { return start + steps; }
+func distance(_ start: int, _ end: int): int { return distance(from: start, to: end); }
+
+// _ is a argument without a name
+func max(a: int, _ b: int): int
+{
+    if(a > b) { return a; }
+    return b;
+}
+
+// the last argument has a name, but isn't used
+func area(width: int, height: int, depth _: int): int { return width * height; }
+
+struct Counter
+{
+    value: int;
+
+    // this doesn't count, so here by is the first argument
+    proc mut add(by by: int): int
+    {
+        this.value += by;
+        return this.value;
+    }
+
+    proc mut set(value: int, and_print name: string)
+    {
+        this.value = value;
+        name |> write_log($, prefix: "set ");
+    }
+}
+
+struct Pair { first: int; second: int; }
+
+func to_string(first: int, _ second: int, _ third: int): string
+{
+    return string_from_int(first) + " " + string_from_int(second) + " " + string_from_int(third);
+}
+
+proc main()
+{
+    write_log("error message", prefix: ">>> ");
+    print(string_from_int(distance(from: 3, to: 10)) + "\n");
+    print(string_from_int(distance(from: 3, steps: 10)) + "\n");
+    print(string_from_int(distance(3, 5)) + "\n");
+    print(string_from_int(max(3, 10)) + "\n");
+    print(string_from_int(area(2, height: 3, depth: 4)) + "\n");
+
+    // arguments, operands and fields are always evaluated from left to right
+    var counter = Counter{value: 0};
+    print(to_string(counter.add(by: 1), counter.add(by: 1), counter.add(by: 1)) + "\n");
+    print(to_string(counter.value, counter.add(by: 10), counter.value) + "\n");
+    print(string_from_int(counter.value * 100 + counter.add(by: 1)) + "\n");
+    let pair = Pair{second: counter.add(by: 1), first: counter.add(by: 1)};
+    print(string_from_int(pair.first) + " " + string_from_int(pair.second) + "\n");
+    counter.set(5, and_print: "counter");
+}

@@ -226,9 +226,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         std::vector<std::string> parameters;
         for(const auto& parameter: x.parameters)
         {
+            const auto default_name = parameters.empty() || parameter.name == "_" ? "" : parameter.name;
+            const auto name = parameter.argument_name.empty() ? "_" : parameter.argument_name;
             parameters.emplace_back(fmt::format
             (
-                "{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mutable ? "mut " : "", parameter.name, type_to_string(parameter.type)
+                "{}{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mutable ? "mut " : "",
+                parameter.argument_name == default_name ? "" : name + " ", parameter.name, type_to_string(parameter.type)
             ));
         }
         children.emplace_back(parenthesize("params", parameters));
@@ -471,7 +474,8 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         for(const auto& argument: arguments)
         {
             const auto value = argument.value->accept(this);
-            children->emplace_back(argument.mut ? parenthesize("mut", {value}) : value);
+            const auto name = argument.name ? argument.name->name + ":" : "";
+            children->emplace_back(name + (argument.mut ? parenthesize("mut", {value}) : value));
         }
     }
 

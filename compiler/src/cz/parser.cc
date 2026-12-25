@@ -765,11 +765,17 @@ struct Parser
             {
                 auto parameter_attributes = parse_attributes();
                 const auto is_mutable = match({TokenType::MUT});
+
+                // the first argument has no name, and for the others it's the same as in the function
+                const auto has_argument_name = is_word(0) && is_word(1) && is_type(2, TokenType::COLON);
+                const auto argument_name = has_argument_name ? std::string{advance().lexeme} : "";
                 const auto& parameter = consume(TokenType::IDENTIFIER, "Expected parameter name");
+                const auto default_name = ret.parameters.empty() ? "" : std::string{parameter.lexeme};
+                const auto used_name = has_argument_name ? argument_name : default_name;
                 consume(TokenType::COLON, "Expected ':' after parameter name");
                 ret.parameters.emplace_back(ParameterDeclaration
                 {
-                    std::move(parameter_attributes), is_mutable, std::string{parameter.lexeme}, parameter.offset, parse_type(TypeUse::parameter)
+                    std::move(parameter_attributes), is_mutable, used_name == "_" ? "" : used_name, std::string{parameter.lexeme}, parameter.offset, parse_type(TypeUse::parameter)
                 });
             } while(match({TokenType::COMMA}));
         }
@@ -1191,7 +1197,7 @@ struct Parser
             {
                 const auto function = right->offset;
                 std::vector<Argument> arguments;
-                arguments.emplace_back(Argument{std::nullopt, std::make_shared<PlaceholderExpression>(function, new_expr())});
+                arguments.emplace_back(Argument{std::nullopt, std::nullopt, std::make_shared<PlaceholderExpression>(function, new_expr()), true});
                 right = std::make_shared<CallExpression>(function, new_expr(), std::move(right), std::move(arguments));
             }
 
@@ -1335,6 +1341,26 @@ struct Parser
         return expr;
     }
 
+    bool
+    is_type(std::size_t steps, TokenType type) const
+    {
+        const auto index = static_cast<std::size_t>(current) + steps;
+        return index < tokens.size() && tokens[index].type == type;
+    }
+
+    /// The names of arguments can be keywords, like in `move(from: a, to: b)`
+    bool
+    is_word(std::size_t steps) const
+    {
+        const auto index = static_cast<std::size_t>(current) + steps;
+        if(index >= tokens.size() || tokens[index].lexeme.empty() || tokens[index].type == TokenType::STRING)
+        {
+            return false;
+        }
+        const auto first = tokens[index].lexeme[0];
+        return first == '_' || (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z');
+    }
+
     std::vector<Argument>
     parse_arguments()
     {
@@ -1343,12 +1369,19 @@ struct Parser
         {
             do
             {
+                std::optional<ArgumentName> name;
+                if(is_word(0) && is_type(1, TokenType::COLON))
+                {
+                    name = ArgumentName{std::string{peek().lexeme}, peek().offset};
+                    advance();
+                    advance();
+                }
                 std::optional<Offset> mut;
                 if(match({TokenType::MUT}))
                 {
                     mut = previous_offset();
                 }
-                arguments.emplace_back(Argument{std::move(mut), parse_expression()});
+                arguments.emplace_back(Argument{std::move(name), std::move(mut), parse_expression()});
             } while(match({TokenType::COMMA}));
         }
         consume(TokenType::RIGHT_PAREN, "Expected ')' after arguments");

@@ -80,7 +80,8 @@ struct ParameterDeclaration
 {
     std::vector<Attribute> attributes;
     bool is_mutable;
-    std::string name;
+    std::string argument_name; // that is written in the call, empty if there is no name
+    std::string name; // in the function
     Offset offset;
     TypeName type;
 };

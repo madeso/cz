@@ -24,6 +24,7 @@ struct UnnamedArgument
     bool is_mutable;
     std::string text; // the argument in the source
     std::string name; // suggested parameter name, or empty
+    std::string argument_name; // from `name: value`, or empty
 };
 
 struct UnnamedCall

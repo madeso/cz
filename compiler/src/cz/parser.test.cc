@@ -350,3 +350,15 @@ TEST_CASE("parser state hints", "[parser]")
     CHECK(StringEq(parse("func f() #imply_require(a == 1) {}").errors, {"main.cz:1:30 Expected .Variant, true or false but found '1'"}));
     CHECK(StringEq(parse("struct A { #imply_var {a: int => b;} }").errors, {"main.cz:1:27 Only bool can be used in #imply_var"}));
 }
+
+
+TEST_CASE("parser argument names", "[parser]")
+{
+    CHECK(StringEq(parse("proc f(a: int, b: int) {} proc g(from a: int, [unused] mut _ b: int, c _: int, _: int) {} proc h(_: int, _ _: int, b b: int);").ast,
+        "(module (proc f (params a:int b:int) ({})) (proc g (params from a:int [(unused)] mut _ b:int c _:int _:int) ({})) (proc h (params _:int _:int b:int)))"));
+    CHECK(StringEq(parse_body("f(a: 1, from: mut b, c); .g(x: 1); 1 |> f(to: $);"),
+        "(expr (call (get f) a:1 from:(mut (get b)) (get c))) (expr (.g x:1)) (expr (|> 1 (call (get f) to:$)))"));
+
+    CHECK(StringEq(parse("func f(from: int) {}").errors, {"main.cz:1:8 Expected parameter name but found 'from'", "main.cz:1:12 Expected module name after 'from' but found ':'"}));
+    CHECK(StringEq(parse("func f(a b c: int) {}").errors, {"main.cz:1:10 Expected ':' after parameter name but found 'b'"}));
+}

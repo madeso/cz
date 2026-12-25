@@ -420,6 +420,13 @@ namespace cz
 {
 
 
+bool
+is_keyword(std::string_view name)
+{
+    return keyword_or_identifier(name) != TokenType::IDENTIFIER;
+}
+
+
 ScanResult
 scan_tokens(std::shared_ptr<Source> source, ErrorHandler* error_handler)
 {

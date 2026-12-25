@@ -59,9 +59,9 @@ TEST_CASE("unnamed finds functions with other or more arguments", "[unnamed]")
     ),
     {
         "main.cz:3:1 The function to call isn't decided",
-        "main.cz:1:71 note: could be c(1, true), declared as: proc c(x: i64, y: bool)",
-        "main.cz:1:44 note: could be b(true, 1), declared as: proc b(x: bool, y: i64)",
-        "main.cz:1:6 note: could be a(1, true, <z: string>), declared as: proc a(x: i64, y: bool, z: string)"
+        "main.cz:1:71 note: could be c(1, y: true), declared as: proc c(x: i64, y: bool)",
+        "main.cz:1:44 note: could be b(true, y: 1), declared as: proc b(x: bool, y: i64)",
+        "main.cz:1:6 note: could be a(1, y: true, z: <z: string>), declared as: proc a(x: i64, y: bool, z: string)"
     }));
 }
 
@@ -118,12 +118,12 @@ TEST_CASE("unnamed suggests a declaration if there is no match", "[unnamed]")
     CHECK(StringEq(check_unnamed(structs, "var cat = Cat{age: 1}; let happy: bool = .pet(cat, cat.age, 1.5, 2);"),
     {
         "main.cz:3:42 The function for '.pet' isn't decided",
-        "main.cz:3:42 note: no function matches, it could be declared as: func pet(cat: Cat, age: i64, arg3: f32, arg4: i64): bool"
+        "main.cz:3:42 note: no function matches, it could be declared as: func pet(cat: Cat, _ age: i64, _ arg3: f32, _ arg4: i64): bool"
     }));
     CHECK(StringEq(check_unnamed(structs, "var cat = Cat{age: 1}; .(mut cat, cat.age, cat.age);"),
     {
         "main.cz:3:24 The function to call isn't decided",
-        "main.cz:3:24 note: no function matches, it could be declared as: proc new_function(mut cat: Cat, age: i64, arg3: i64)"
+        "main.cz:3:24 note: no function matches, it could be declared as: proc new_function(mut cat: Cat, _ age: i64, _ arg3: i64)"
     }));
 
     // the type is only known from the second call
@@ -404,14 +404,14 @@ TEST_CASE("unnamed calls and anonymous structs", "[unnamed]")
     CHECK(StringEq(check_unnamed("", "enum union U { A {} } var u: U = U.A{}; u = .(u, U.A{});"),
     {
         "main.cz:3:45 The function to call isn't decided",
-        "main.cz:3:45 note: no function matches, it could be declared as: func new_function(u: ?, arg2: ?): #auto"
+        "main.cz:3:45 note: no function matches, it could be declared as: func new_function(u: ?, _ arg2: ?): #auto"
     }));
 
     // the struct in a parameter is shown
     CHECK(StringEq(check_unnamed("proc f(a: int, b: struct { x: int; }) {}", ".(1);"),
     {
         "main.cz:3:1 The function to call isn't decided",
-        "main.cz:1:6 note: could be f(1, <b: struct { x: i64; }>), declared as: proc f(a: i64, b: struct { x: i64; })"
+        "main.cz:1:6 note: could be f(1, b: <b: struct { x: i64; }>), declared as: proc f(a: i64, b: struct { x: i64; })"
     }));
 }
 
@@ -427,5 +427,37 @@ TEST_CASE("unnamed finds functions in structs", "[unnamed]")
         "main.cz:1:21 note: could be a.grow(\"\"), declared in A as: proc mut grow(by: string)",
         "main.cz:2:56 The function to call isn't decided",
         "main.cz:1:46 note: could be a.size(), declared in A as: func size(): bool"
+    }));
+}
+
+
+TEST_CASE("unnamed calls with argument names", "[unnamed]")
+{
+    // only functions with the same names, the order can still be wrong
+    CHECK(StringEq(check_unnamed("proc a(x: int, y: int) {} proc b(from x: int, _ y: int) {} proc c(x: int, from y: int) {}", ".(1, from: 2);"),
+    {
+        "main.cz:3:1 The function to call isn't decided",
+        "main.cz:1:65 note: could be c(1, from: 2), declared as: proc c(x: i64, from y: i64)",
+        "main.cz:1:32 note: could be b(from: 2, 1), declared as: proc b(from x: i64, _ y: i64)"
+    }));
+
+    CHECK(StringEq(check_unnamed("", "let age = 1; .move(a: age, from: 1, to: 2, 3);"),
+    {
+        "main.cz:3:14 The function for '.move' isn't decided",
+        "main.cz:3:14 note: no function matches, it could be declared as: proc move(a age: i64, from arg2: i64, to: i64, _ arg4: i64)"
+    }));
+}
+
+
+TEST_CASE("unnamed calls with the same name", "[unnamed]")
+{
+    // the argument names are a part of what function it is
+    CHECK(StringEq(check_unnamed("", ".f(to: 1); .f(by: true); .f(to: 2);"),
+    {
+        "main.cz:3:1 The function for '.f' isn't decided",
+        "main.cz:3:26 note: also used here",
+        "main.cz:3:1 note: no function matches, it could be declared as: proc f(to to: i64)",
+        "main.cz:3:12 The function for '.f' isn't decided",
+        "main.cz:3:12 note: no function matches, it could be declared as: proc f(by by: bool)"
     }));
 }

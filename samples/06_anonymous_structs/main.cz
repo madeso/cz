@@ -22,7 +22,7 @@ struct Window { title: string; size: struct { width: int; height: int; }; }
 
 func scale(window: Window, by: int): Window
 {
-    let size = grow(window.size.width, window.size.height, by);
+    let size = grow(window.size.width, height: window.size.height, by: by);
     return Window{title: window.title, size: {width: size.width, height: size.height}};
 }
 
@@ -52,7 +52,7 @@ func parse_answer(answer: string): int
 }
 
 // returns the struct from divide
-func half(value: int): #auto { return divide(value, 2); }
+func half(value: int): #auto { return divide(value, by: 2); }
 
 func factorial(value: int): #auto
 {
@@ -69,7 +69,7 @@ proc show(point: Point)
 proc main()
 {
     // the struct has no name, but the variable can be used as any other struct
-    var result = divide(17, 5);
+    var result = divide(17, by: 5);
     print(string_from_int(result.quotient) + " " + string_from_int(result.rest) + "\n");
     result.rest += 10;
     print(string_from_int(result.rest) + "\n");
@@ -79,16 +79,16 @@ proc main()
     show(Point{x: 0, y: 0});
     show(Point{x: 1, y: 2});
 
-    divide(9, 4) |> $.quotient * 10 + $.rest |> string_from_int($) + "\n" |> print;
+    divide(9, by: 4) |> $.quotient * 10 + $.rest |> string_from_int($) + "\n" |> print;
 
     let line: struct { start: int; size: int; } = {start: 2, size: 5};
     length({start: line.start, end: line.start + line.size}) |> string_from_int($) + "\n" |> print;
 
-    result = divide(5, 3);
+    result = divide(5, by: 3);
     print(string_from_int(result.rest) + string_from_int(half(9).quotient) + "\n");
     print(string_from_int(factorial(5)) + "\n");
 
-    let window = scale(Window{title: "cz", size: {width: 4, height: 3}}, 2);
+    let window = scale(Window{title: "cz", size: {width: 4, height: 3}}, by: 2);
     print(window.title + " " + string_from_int(window.size.width) + "x" + string_from_int(window.size.height) + "\n");
 
     print(string_from_int(parse_answer("yes")) + string_from_int(parse_answer("no")) + string_from_int(parse_answer("?")) + "\n");

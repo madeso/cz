@@ -22,7 +22,7 @@ struct Point
     func moved(x: int, y: int): Point
     {
         var ret = this;
-        ret.move(x, y);
+        ret.move(x, y: y);
         return ret;
     }
 
@@ -44,13 +44,13 @@ struct Circle #extend Point
 proc main()
 {
     var point = Point{x: 1, y: 2};
-    point.move(42, 0);
+    point.move(42, y: 0);
     point.show();
-    point.moved(0, 5).show();
+    point.moved(0, y: 5).show();
     point.show();
 
     var circle = Circle{...point, radius: 2};
-    circle.move(0 - 40, 1);
+    circle.move(0 - 40, y: 1);
     circle.show();
     print(string_from_int(circle.area()) + "\n");
 

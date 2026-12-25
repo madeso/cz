@@ -54,7 +54,7 @@ export proc move(mut point: Point, x: float, y: float)
     point.y += y;
 }
 
-export proc grow(mut shape: Shape, factor: float)
+export proc grow(mut shape: Shape, by factor: float)
 {
     switch(shape)
     {
@@ -68,9 +68,9 @@ export proc grow(mut shape: Shape, factor: float)
 }
 
 // This is still a func, since the only thing that grow changes is a local variable.
-export func area_when_grown(shape: Shape, factor: float): float
+export func area_when_grown(shape: Shape, by factor: float): float
 {
     var copy = shape;
-    grow(mut copy, factor);
+    grow(mut copy, by: factor);
     return area(copy);
 }

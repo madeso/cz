@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -22,6 +23,7 @@ struct ParameterInfo
     std::string name;
     Type type;
     bool is_mutable;
+    std::string argument_name; // empty if there is no name
 };
 
 struct CallSite
@@ -99,6 +101,11 @@ struct CheckedCode
     std::unordered_map<u64, VariantAccess> variant_accesses; // from a.b, where a is the union
     std::unordered_map<u64, std::size_t> variant_tests; // from a == .Variant to the index of the variant
 
+    // Values are always evaluated from left to right. These are variables and fields in a list of values, like arguments,
+    // that are changed by a value to the left or to the right.
+    std::unordered_set<u64> changed_before;
+    std::unordered_set<u64> changed_after;
+
     // from both the pipeline and its placeholders, to a id that is unique in the module
     std::unordered_map<u64, std::size_t> pipelines;
 
@@ -119,6 +126,7 @@ struct FunctionInfo
     // from the cpp attribute
     std::vector<std::string> cpp_includes;
     std::optional<std::string> cpp_code;
+    std::optional<std::string> cpp_name; // set if it isn't the default name
 
     std::vector<ResolvedHint> hints;
 
@@ -130,6 +138,10 @@ struct FunctionInfo
     std::optional<std::string> missing_return; // the end of the function can be reached
     bool is_duplicate = false; // the name is used by something else
 };
+
+/// The name and the names of the arguments, like `move(_:to:)`. This is what makes a function unique, the types are not a part of it.
+std::string
+signature_to_string(const FunctionDeclaration& function);
 
 /// The name to use in messages, it has the name of the struct if there is one.
 std::string

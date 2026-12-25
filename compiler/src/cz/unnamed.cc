@@ -8,6 +8,7 @@
 #include <fmt/ranges.h>
 
 #include "cz/errorhandler.h"
+#include "cz/scanner.h"
 
 
 namespace cz { namespace {
@@ -38,7 +39,7 @@ is_convertible(const Type& from, LiteralNumber literal, const Type& to)
 bool
 is_matching(const UnnamedArgument& argument, const ParameterInfo& parameter)
 {
-    if(argument.is_mutable != parameter.is_mutable)
+    if(argument.is_mutable != parameter.is_mutable || (argument.argument_name.empty() == false && argument.argument_name != parameter.argument_name))
     {
         return false;
     }
@@ -117,10 +118,16 @@ match_call(const UnnamedCall& call, const FunctionInfo& function)
 }
 
 
+/// The index is without this. The name of the argument is only needed if it isn't what the parameter gets by default.
 std::string
-parameter_to_string(const std::string& name, const Type& type, bool is_mutable)
+parameter_to_string(std::size_t index, const std::string& argument_name, const std::string& name, const Type& type, bool is_mutable)
 {
-    return fmt::format("{}{}: {}", is_mutable ? "mut " : "", name, type.is_error() ? "?" : type.to_string());
+    const auto default_name = index == 0 || name == "_" ? "" : name;
+    const auto prefix =
+        argument_name == default_name ? "" :
+        argument_name.empty() ? "_ " :
+        argument_name + " ";
+    return fmt::format("{}{}{}: {}", is_mutable ? "mut " : "", prefix, name, type.is_error() ? "?" : type.to_string());
 }
 
 
@@ -372,15 +379,22 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
     // the call, with the arguments in the correct order and placeholders for the missing
     std::vector<std::string> parameters;
     std::vector<std::string> arguments;
-    for(const auto& parameter: function.parameters)
+    std::vector<std::string> names;
+    const std::size_t first_parameter = function.structure != nullptr ? 1 : 0;
+    for(std::size_t index = 0; index < function.parameters.size(); index += 1)
     {
-        parameters.emplace_back(parameter_to_string(parameter.name, parameter.type, parameter.is_mutable));
-        arguments.emplace_back(fmt::format("<{}>", parameters.back()));
+        const auto& parameter = function.parameters[index];
+        parameters.emplace_back(parameter_to_string
+        (
+            index < first_parameter ? 0 : index - first_parameter, parameter.argument_name, parameter.name, parameter.type, parameter.is_mutable
+        ));
+        names.emplace_back(parameter.argument_name.empty() ? "" : parameter.argument_name + ": ");
+        arguments.emplace_back(fmt::format("{}<{}{}: {}>", names.back(), parameter.is_mutable ? "mut " : "", parameter.name, parameter.type.to_string()));
     }
     for(std::size_t index = 0; index < call.arguments.size(); index += 1)
     {
         const auto& argument = call.arguments[index];
-        arguments[suggestion.parameters[index]] = (argument.is_mutable ? "mut " : "") + argument.text;
+        arguments[suggestion.parameters[index]] = names[suggestion.parameters[index]] + (argument.is_mutable ? "mut " : "") + argument.text;
     }
 
     if(function.structure != nullptr)
@@ -473,9 +487,17 @@ suggest_declaration(const Usages& usages)
     for(std::size_t index = 0; index < arguments.size(); index += 1)
     {
         const auto& argument = arguments[index];
-        const auto is_taken = std::find(names.begin(), names.end(), argument.name) != names.end();
-        names.emplace_back(argument.name.empty() || is_taken ? fmt::format("arg{}", index + 1) : argument.name);
-        parameters.emplace_back(parameter_to_string(names.back(), argument.type.is_local() ? Type{} : argument.type, argument.is_mutable));
+        const auto is_free = [&names](const std::string& name)
+        {
+            return name.empty() == false && std::find(names.begin(), names.end(), name) == names.end();
+        };
+        names.emplace_back
+        (
+            is_free(argument.name) ? argument.name :
+            is_free(argument.argument_name) && is_keyword(argument.argument_name) == false ? argument.argument_name :
+            fmt::format("arg{}", index + 1)
+        );
+        parameters.emplace_back(parameter_to_string(index, argument.argument_name, names.back(), argument.type.is_local() ? Type{} : argument.type, argument.is_mutable));
         has_mutable = has_mutable || argument.is_mutable;
     }
 
@@ -557,12 +579,17 @@ report_unnamed_calls
     ErrorHandler* error_handler
 )
 {
-    // calls with the same name are the same function, in the order they are first used
+    // calls with the same name and argument names are the same function, in the order they are first used
     std::vector<Usages> functions;
     std::unordered_map<std::string, std::size_t> index_from_name;
     for(const auto& call: unnamed.calls)
     {
-        const auto found = call.name.empty() ? index_from_name.end() : index_from_name.find(call.name);
+        auto signature = call.name + "(";
+        for(const auto& argument: call.arguments)
+        {
+            signature += argument.argument_name + ":";
+        }
+        const auto found = call.name.empty() ? index_from_name.end() : index_from_name.find(signature);
         if(found != index_from_name.end())
         {
             functions[found->second].emplace_back(&call);
@@ -571,7 +598,7 @@ report_unnamed_calls
 
         if(call.name.empty() == false)
         {
-            index_from_name.insert({call.name, functions.size()});
+            index_from_name.insert({signature, functions.size()});
         }
         functions.emplace_back(Usages{&call});
     }

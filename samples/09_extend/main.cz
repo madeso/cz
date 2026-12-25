@@ -30,6 +30,6 @@ proc main()
 
     // the extended struct has a name too, so it can be used in functions that don't know about dogs
     print(greet(dog.Named) + "\n");
-    rename(mut dog.Named, "Old " + dog.name);
+    rename(mut dog.Named, to: "Old " + dog.name);
     print(greet(dog.Animal.Named) + "\n");
 }

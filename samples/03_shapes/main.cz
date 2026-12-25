@@ -27,17 +27,17 @@ proc describe(shape: Shape)
 proc main()
 {
     var rect = Rect{corner: Point{x: 0, y: 0}, width: 2, height: 3};
-    move(mut rect.corner, 1.5, -2);
+    move(mut rect.corner, x: 1.5, y: -2);
     print("corner: " + string_from_float(rect.corner.x) + ", " + string_from_float(rect.corner.y) + "\n");
     describe(rect);
 
     var shape: Shape = Shape.Circle{radius: 0.5, center: rect.corner};
     describe(shape);
-    print("grown: " + string_from_float(area_when_grown(shape, 2)) + "\n");
+    print("grown: " + string_from_float(area_when_grown(shape, by: 2)) + "\n");
     describe(shape);
 
     shape = rect;
-    grow(mut shape, 2);
+    grow(mut shape, by: 2);
     describe(shape);
 
     shape = Shape.Empty{};

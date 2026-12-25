@@ -44,7 +44,7 @@ TEST_CASE("checker accepts valid code", "[checker]")
         }
 
         proc grow(mut p: Point) { p.x += 1; }
-        proc swap(mut x: int, mut y: int) { let z = x; x = y; y = z; }
+        proc swap(mut x: int, mut _ y: int) { let z = x; x = y; y = z; }
         func forever(): int { while(true) {} }
         func sign(x: i32): i32 { if(x < 0) { return -1; } else return 1; }
 
@@ -136,7 +136,7 @@ TEST_CASE("checker mut arguments", "[checker]")
     {
         return check_errors
         (
-            "struct P { x: int; y: int; } proc f(mut a: int, b: int) {} proc g(mut a: P, b: P) {} proc h(mut a: P, mut b: int) {}\n"
+            "struct P { x: int; y: int; } proc f(mut a: int, _ b: int) {} proc g(mut a: P, _ b: P) {} proc h(mut a: P, mut _ b: int) {}\n"
             "proc main() { var p = P{x: 1, y: 2}; var i = 1; let l = 1;\n" + body + "\n}"
         );
     };
@@ -416,7 +416,7 @@ TEST_CASE("checker aliases", "[checker]")
     CHECK(StringEq(check_errors
     (
         "alias B = A; alias A = int; alias P = struct { x: B; }; alias U = V; alias C = U.C; enum union V { C { p: P } }\n"
-        "struct E #extend P { y: A; } const k: A = 1; func f(a: A, p: P): B { return a + p.x; }\n"
+        "struct E #extend P { y: A; } const k: A = 1; func f(a: A, _ p: P): B { return a + p.x; }\n"
         "func main() { var a: B = 1; let b = 10; a = b; let i: int = a; let p = P{x: a}; let u: U = U.C{p: p}; let c: C = V.C{p: p};\n"
         "switch(u) { case C: let j: int = f(1, u.p) + k + i + c.p.x; } let e = E{...p, y: 2}; let q: P = e.P; alias L = int; let l: L = a; }"
     ), {}));
@@ -444,7 +444,7 @@ TEST_CASE("checker strong typedefs", "[checker]")
         return check_errors
         (
             "type MyInt = int; type Other = int; type Sub = MyInt; type Name = string; type Flag = bool; type Small = i32; type Pos = Point; type S2 = Shape;\n"
-            "struct Point { x: int; } enum union Shape { Point, Circle { r: MyInt } } func f(a: MyInt): MyInt { return a + 1; } proc inc(mut a: MyInt, b: Pos, c: Point) { a += b.x #as MyInt; }\n"
+            "struct Point { x: int; } enum union Shape { Point, Circle { r: MyInt } } func f(a: MyInt): MyInt { return a + 1; } proc inc(mut a: MyInt, _ b: Pos, _ c: Point) { a += b.x #as MyInt; }\n"
             "proc main() { var a: MyInt = 42; var b = 10; var p = Pos{x: 1}; var name: Name = \"a\" + \"b\"; let flag: Flag = true; let small: Small = -3; var s: S2 = Point{x: 1};\n" + body + "\n}"
         );
     };
@@ -491,8 +491,8 @@ TEST_CASE("checker strong typedefs", "[checker]")
     CHECK(StringEq(check_strong("inc(mut a, p, p #as Point);"), {}));
     CHECK(StringEq(check_strong("inc(mut b, p, Point{x: 1}); inc(mut b #as MyInt, p, Point{x: 1});"),
         {"main.cz:4:9 Expected MyInt but found i64", "main.cz:4:37 Can't modify this, it isn't a var"}));
-    CHECK(StringEq(check_errors("struct A { x: string; } type B = A; proc f(mut a: A, b: B) { a.x = b.x; } proc main() { var a = A{x: \"\"}; f(mut a, (a #as B)); }"),
-        {"main.cz:1:116 'a' is used by more than one argument, and one of them is mut"}));
+    CHECK(StringEq(check_errors("struct A { x: string; } type B = A; proc f(mut a: A, _ b: B) { a.x = b.x; } proc main() { var a = A{x: \"\"}; f(mut a, (a #as B)); }"),
+        {"main.cz:1:118 'a' is used by more than one argument, and one of them is mut"}));
 
     // consts, functions and modules
     CHECK(StringEq(check_errors("type A = int; const a: A = 1; const b = a #as int; func f(): #auto { type L = A; let l: L = 2; return l #as #base; } func main() { let c: A = f(); }"), {}));
@@ -525,7 +525,7 @@ TEST_CASE("checker extend", "[checker]")
     {
         return check_errors
         (
-            "struct A { x: int; } struct B #extend A { y: int; } struct C #extend B { z: A; } struct Other {} proc inc(mut a: A, b: int, c: A) { a.x += b + c.x; }\n"
+            "struct A { x: int; } struct B #extend A { y: int; } struct C #extend B { z: A; } struct Other {} proc inc(mut a: A, _ b: int, _ c: A) { a.x += b + c.x; }\n"
             "proc main() { let a = A{x: 1}; var b = B{...a, y: 2}; var c = C{...b, z: a};\n" + body + "\n}"
         );
     };
@@ -565,8 +565,8 @@ TEST_CASE("checker extend", "[checker]")
     // a field is a part of the extended struct
     CHECK(StringEq(check_extend("inc(mut c.A, 1, c.B.A); inc(mut c.A, 1, c.z);"),
         {"main.cz:3:17 'c' is used by more than one argument, and one of them is mut"}));
-    CHECK(StringEq(check_errors("struct A { s: string; } struct B #extend A {} proc f(mut a: A, s: string) { a.s = s; } func main() { var b = B{s: \"\"}; f(mut b.A, b.s); }"),
-        {"main.cz:1:131 'b' is used by more than one argument, and one of them is mut"}));
+    CHECK(StringEq(check_errors("struct A { s: string; } struct B #extend A {} proc f(mut a: A, _ s: string) { a.s = s; } func main() { var b = B{s: \"\"}; f(mut b.A, b.s); }"),
+        {"main.cz:1:133 'b' is used by more than one argument, and one of them is mut"}));
 
     // declarations
     CHECK(StringEq(check_errors("struct A { x: int; } struct B #extend A { } struct C #extend B { x: int; A: int; B: int; } func main() { let c = C{x: 1}; }"),
@@ -811,7 +811,7 @@ TEST_CASE("checker attributes", "[checker]")
     CHECK(StringEq(check_function("[cpp(include: 'a', code: '')] func f();"),
         {"main.cz:2:6 The include needs to be surrounded by <> or \"\""}));
     CHECK(StringEq(check_function("[a] func f() {}"), {"main.cz:2:2 Unknown attribute 'a'"}));
-    CHECK(StringEq(check_function("[cpp(a: 1, code: '')] func f();"), {"main.cz:2:6 Unknown argument 'a', cpp has include and code"}));
+    CHECK(StringEq(check_function("[cpp(a: 1, code: '')] func f();"), {"main.cz:2:6 Unknown argument 'a', cpp has include, code and name"}));
 }
 
 
@@ -892,7 +892,7 @@ TEST_CASE("checker unused", "[checker]")
     // parameters
     CHECK(StringEq(check_warnings
     (
-        "func a(b: int, [unused] c: int) {}\n"
+        "func a(b: int, [unused] _ c: int) {}\n"
         "proc d(mut e: int) { e = 1; }\n"
         "[cpp(code: \"\")] func f(g: int);\n"
         "func main() { var x = 1; d(mut x); a(1, 2); f(1); }"
@@ -923,7 +923,7 @@ TEST_CASE("checker ignored", "[checker]")
         return check_files
         ({{
             "main.cz",
-            "enum union U { A {}, B { x: int } } func f(_: int, _: string, c: int): int { return c; } proc nothing() {} proc inc(mut _: int) {}\n"
+            "enum union U { A {}, B { x: int } } func f(_: int, _: string, _ c: int): int { return c; } proc nothing() {} proc inc(mut _: int) {}\n"
             "proc main() {\n" + body + "\n}"
         }}, {}, cz::AllowedErrors::all);
     };
@@ -973,7 +973,7 @@ TEST_CASE("checker pipeline", "[checker]")
 {
     const auto check_pipeline = [](const std::string& body)
     {
-        return check_errors(shapes + "proc nothing() {} proc inc(mut a: int) { a += 1; } func add(a: int, b: int): int { return a + b; }\nproc main() {\n" + body + "\n}");
+        return check_errors(shapes + "proc nothing() {} proc inc(mut a: int) { a += 1; } func add(a: int, _ b: int): int { return a + b; }\nproc main() {\n" + body + "\n}");
     };
 
     // the type is from the left side, and a struct can still be converted to a union
@@ -1051,11 +1051,11 @@ TEST_CASE("checker functions in structs", "[checker]")
     // names
     CHECK(StringEq(check_errors("struct A { x: int; func x() {} func f() {} func f() {} func g() {} } struct B #extend A { f: int; func g() {} } func f() {} func main() {}"),
     {
-        "main.cz:1:49 There is already a function named 'f' in 'A'",
+        "main.cz:1:49 'f()' is already declared in 'A'",
         "main.cz:1:37 note: declared here",
         "main.cz:1:25 There is already a field named 'x' in 'A'",
         "main.cz:1:12 note: declared here",
-        "main.cz:1:104 There is already a function named 'g' in the extended 'A'",
+        "main.cz:1:104 'g()' is already declared in the extended 'A'",
         "main.cz:1:61 note: declared here",
         "main.cz:1:91 There is already a function named 'f' in the extended 'A'",
         "main.cz:1:37 note: declared here"
@@ -1183,7 +1183,7 @@ TEST_CASE("checker generic types", "[checker]")
         "main.cz:1:34 note: declared here",
         "main.cz:1:19 'int' is a built in type",
         "main.cz:1:54 'A' is generic, so it can't be used as a variant",
-        "main.cz:1:89 There is already a function named 'f' in 'D'",
+        "main.cz:1:89 'f()' is already declared in 'D'",
         "main.cz:1:126 note: in 'D<i64>' that is used here",
         "main.cz:1:77 note: declared here",
         "main.cz:1:77 There is already a field named 'f' in 'D'",
@@ -1296,12 +1296,11 @@ TEST_CASE("checker state hints", "[checker]")
     is_unknown("var i = o; if(o.has_value()) { i.get(); }", 32);
     CHECK(StringEq(check_errors
     (
-        "enum union U { A { x: int }, B {} } proc f(mut u: U): int { u = .B{}; return 1; } proc g(a: int, b: int) {}\n"
+        "enum union U { A { x: int }, B {} } proc f(mut u: U): int { u = .B{}; return 1; } proc g(a: int, _ b: int) {}\n"
         "proc main() { var u: U = .A{x: 1}; if(u == .A) { u.x = f(mut u); } u = .A{x: 1}; if(u == .A) { g(u.x, f(mut u)); } }"
     ),
     {
-        "main.cz:2:50 This could be changed to another variant by a function that is called in the same statement",
-        "main.cz:2:98 This could be changed to another variant by a function that is called in the same statement"
+        "main.cz:2:50 This could be changed to another variant by a function that is called in the same statement"
     }));
 
     // variables that are unions, and variants with functions
@@ -1381,7 +1380,7 @@ TEST_CASE("checker state hints after a call", "[checker]")
         "proc mut set(x: int) #imply_after(full) { this.u = .Full{x: x}; }\n"
         "proc mut clear() #imply_after(!full) { this.u = .Empty{}; }\n"
         "proc mut take(): bool #imply_after(!full) #imply_result(return => !full) { this.clear(); return true; } }\n"
-        "proc fill(mut b: Box, x: int): int #imply_after(b.full) { if(x == 1) { b.set(x); return 1; } while(b.u != .Full) { b.set(2); } return b.get(); }\n";
+        "proc fill(mut b: Box, _ x: int): int #imply_after(b.full) { if(x == 1) { b.set(x); return 1; } while(b.u != .Full) { b.set(2); } return b.get(); }\n";
     const auto check_box = [&](const std::string& body)
     {
         return check_errors(box + "proc main() {\nvar b = Box{u: .Empty{}};\n" + body + "\n}");
@@ -1418,16 +1417,17 @@ TEST_CASE("checker state hints after a call", "[checker]")
 }
 
 
-TEST_CASE("checker state hints when the order isn't decided", "[checker]")
+TEST_CASE("checker evaluates from left to right", "[checker]")
 {
     const std::string box =
         "struct Box { u: enum union { Empty {}, Full { x: int } }; ok: bool;\n"
         "func get(): int #imply_require(u == .Full) { return this.u.x; }\n"
         "proc mut set(x: int): int #imply_after(u == .Full) { this.u = .Full{x: x}; return x; }\n"
         "proc mut clear(): int { this.u = .Empty{}; return 1; } }\n"
-        "func add(a: int, b: int): int { return a + b; } struct Two { a: int; b: int; } struct Copy { b: Box; x: int; }\n"
-        "func need(b: Box, x: int): int #imply_require(b.u == .Full) { return b.get() + x; } func copied(c: Copy) #imply_require(c.b.u == .Full) { _ = c; }\n"
-        "func is_true(b: bool, x: int): bool #imply_result(return => b) { _ = x; return b; } func need_ok(b: Box) #imply_require(b.ok) { _ = b; } proc not_ok(mut b: Box): int { b.ok = false; return 1; }\n";
+        "func add(a: int, _ b: int): int { return a + b; } struct Two { a: int; b: int; } struct Copy { b: Box; x: int; }\n"
+        "func need(b: Box, _ x: int): int #imply_require(b.u == .Full) { return b.get() + x; } func copied(c: Copy) #imply_require(c.b.u == .Full) { _ = c; }\n"
+        "func is_true(b: bool, _ x: int): bool #imply_result(return => b) { _ = x; return b; } func need_ok(b: Box) #imply_require(b.ok) { _ = b; } proc not_ok(mut b: Box): int { b.ok = false; return 1; }\n"
+        "proc change(mut x: int, _ y: int) { x = y; }\n";
     const auto check_box = [&](const std::string& body)
     {
         return check_errors(box + "proc main() {\nvar b = Box{u: .Empty{}, ok: true};\n" + body + "\n}");
@@ -1436,35 +1436,213 @@ TEST_CASE("checker state hints when the order isn't decided", "[checker]")
     {
         CHECK(StringEq(check_box(body), {}));
     };
-    const auto is_unordered = [&](const std::string& body, int column)
+    const auto is_unknown = [&](const std::string& body, int column)
     {
-        const auto where = "main.cz:10:" + std::to_string(column);
         CHECK(StringEq(check_box(body),
         {
-            where + " 'get' can only be called when it is known that u == .Full",
-            "main.cz:2:17 note: required here",
-            where + " note: something else in the same statement changes this, and the order isn't decided"
+            "main.cz:11:" + std::to_string(column) + " 'get' can only be called when it is known that u == .Full",
+            "main.cz:2:17 note: required here"
         }));
     };
 
-    is_unordered("add(b.set(1), b.get());", 15);
-    is_unordered("b.set(1); add(b.get(), b.clear());", 15);
-    is_unordered("b.set(1); let x = b.clear() + b.get();", 31);
-    is_unordered("let x = Two{a: b.set(1), b: b.get()};", 29);
-    CHECK(StringEq(check_box("b.set(1); let x = b.u.x + b.clear();"),
-        {"main.cz:10:19 This could be changed to another variant by a function that is called in the same statement"}));
+    is_ok("add(b.set(1), b.get());");
+    is_ok("b.set(1); add(b.get(), b.clear());");
+    is_ok("let x = b.set(1) + b.get() + b.u.x + b.clear();");
+    is_ok("let x = Two{b: b.set(1), a: b.get()};");
+    is_ok("add(b.clear(), b.set(1)); b.get();");
+    is_unknown("add(b.get(), b.set(1));", 5);
+    is_unknown("b.set(1); add(b.clear(), b.get());", 26);
+    is_unknown("b.set(1); let x = Two{b: b.clear(), a: b.get()};", 40);
+    is_unknown("add(b.set(1), b.clear()); b.get();", 27);
 
-    // all of it is known afterwards
-    is_ok("add(b.set(1), 2); b.get(); let x = b.get() + b.get() + b.u.x;");
-    is_ok("var c = b; add(b.set(1), c.set(1)); add(b.get(), c.get()); add(b.get(), c.clear()); b.get();");
-    is_ok("if(b.set(1) == 1 && b.get() == 1) {} b.set(1) |> add($, b.get());");
-    CHECK(check_box("add(b.set(1), b.clear()); b.get();").empty() == false);
-    CHECK(check_box("add(b.clear(), b.set(1)); b.get();").empty() == false);
-
-    // references see the change, but copies might not
-    is_ok("need(b, b.set(1));");
+    // arguments are from before the arguments after them
+    is_ok("b.set(1); need(b, b.clear());");
+    CHECK(check_box("need(b, b.set(1));").empty() == false);
     CHECK(check_box("copied(Copy{b: b, x: b.set(1)});").empty() == false);
-    CHECK(check_box("let c = Copy{b: b, x: b.set(1)}; copied(c);").empty() == false);
     is_ok("if(is_true(b.ok, 1)) { need_ok(b); }");
     CHECK(check_box("if(is_true(b.ok, not_ok(mut b))) { need_ok(b); }").empty() == false);
+
+    // but this is a reference
+    is_ok("b.set(1); if(b.u == .Full) { change(mut b.u.x, b.get()); }");
+    CHECK(StringEq(check_box("b.set(1); if(b.u == .Full) { change(mut b.u.x, b.clear()); }"),
+        {"main.cz:11:41 This could be changed to another variant by a function that is called in the same statement"}));
+}
+
+
+TEST_CASE("checker argument names", "[checker]")
+{
+    const std::string functions =
+        "func f(a: int, b: int, from c: int): int { return a + b + c; } proc g(from a: int, mut to b: int) { b = a; }\n"
+        "struct S { x: int; func h(a: int, b: int): int { return this.x + a + b; } } func i(_: int, _ b: int, d _: int): int { return b; } func one(only a: int): int { return a; }\n";
+    const auto check_call = [&](const std::string& body)
+    {
+        return check_errors(functions + "proc main() {\nvar x = 1; let s = S{x: 1};\n" + body + "\n}");
+    };
+
+    CHECK(StringEq(check_call("f(1, b: 2, from: 3); g(from: 1, to: mut x); s.h(1, b: 2); i(1, 2, d: 3); one(only: 1);"), {}));
+
+    // there is no place to write a name
+    CHECK(StringEq(check_call("1 |> one; 1 |> one(only: $);"), {}));
+
+    CHECK(StringEq(check_call("f(1, 2, from: 3);"), {"main.cz:5:6 'f' needs a name for this argument, write 'b:' before it"}));
+    CHECK(StringEq(check_call("f(a: 1, b: 2, from: 3);"), {"main.cz:5:3 This argument for 'f' has no name, remove 'a:'"}));
+    CHECK(StringEq(check_call("f(1, b: 2, c: 3);"), {"main.cz:5:12 Expected 'from:' but found 'c:'"}));
+    CHECK(StringEq(check_call("f(1, from: 3, b: 2);"),
+    {
+        "main.cz:5:6 Expected 'b:' but found 'from:'",
+        "main.cz:1:6 note: the arguments need to be in the same order as here",
+        "main.cz:5:15 Expected 'from:' but found 'b:'",
+        "main.cz:1:6 note: the arguments need to be in the same order as here"
+    }));
+    CHECK(StringEq(check_call("i(1, b: 2, d: 3); s.h(a: 1, b: 2);"),
+        {"main.cz:5:6 This argument for 'i' has no name, remove 'b:'", "main.cz:5:23 This argument for 'h' has no name, remove 'a:'"}));
+    CHECK(StringEq(check_call("f(1, from: 3);"), {"main.cz:5:1 'f' needs 3 argument(s) but got 2"}));
+
+    // the name in the function is what needs to be unique
+    CHECK(StringEq(check_errors("func f(x a: int, x a: int): int { return a; } func main() {}"),
+        {"main.cz:1:20 There is already a variable named 'a'", "main.cz:1:10 note: declared here"}));
+}
+
+
+TEST_CASE("checker functions with the same name", "[checker]")
+{
+    const std::string functions =
+        "func f(a: int): int { return a; } func f(by a: int): string { _ = a; return \"\"; } func f(a: int, b: int): bool { return a == b; } func f(a: int, _ b: int): S { return S{x: a + b}; } func f() {}\n"
+        "struct S { x: int; func get(): int { return this.x; } func get(or x: int): string { _ = x; return \"\"; } proc mut get(and x: int): bool { this.x = x; return true; } }\n";
+    const auto check_call = [&](const std::string& body)
+    {
+        return check_errors(functions + "proc main() {\nvar s = S{x: 1};\n" + body + "\n}");
+    };
+
+    CHECK(StringEq(check_call("let a: int = f(1); let b: string = f(by: 1); let c: bool = f(1, b: 2); let d: S = f(1, 2); f();"), {}));
+    CHECK(StringEq(check_call("let a: int = s.get(); let b: string = s.get(or: 1); let c: bool = s.get(and: 1);"), {}));
+
+    // the one without a name is used if there is no place for it
+    CHECK(StringEq(check_call("let a: int = 1 |> f;"), {}));
+    CHECK(StringEq(check_errors("func f(a: int, b: int) {} func f(by a: int) {} func main() { 1 |> f; }"), {}));
+    CHECK(StringEq(check_errors("func f(to a: int) {} func f(by a: int) {}\nfunc main() { 1 |> f; }"),
+    {
+        "main.cz:2:20 There is no function 'f(_:)'",
+        "main.cz:1:6 note: there is 'f(to:)'",
+        "main.cz:1:27 note: there is 'f(by:)'"
+    }));
+
+    // the types don't matter
+    CHECK(StringEq(check_call("f(true);"), {"main.cz:5:3 Expected i64 but found bool"}));
+    CHECK(StringEq(check_errors("func f(a: int, b: int) {} proc f(mut x: string, b y: int) {} func g() {} func g() {} func main() {}"),
+    {
+        "main.cz:1:32 'f(_:b:)' is already declared, functions with the same name need different argument names",
+        "main.cz:1:6 note: declared here",
+        "main.cz:1:79 'g()' is already declared",
+        "main.cz:1:67 note: declared here"
+    }));
+
+    CHECK(StringEq(check_call("s.get(1, to: 2);"),
+    {
+        "main.cz:5:3 There is no function 'get(_:to:)' in S",
+        "main.cz:2:25 note: there is 'get()'",
+        "main.cz:2:60 note: there is 'get(or:)'",
+        "main.cz:2:114 note: there is 'get(and:)'"
+    }));
+
+    // a name is still only one kind of thing
+    CHECK(StringEq(check_errors("func S(a: int) {} struct S {} func main() {}"), {"main.cz:1:6 'S' is already declared", "main.cz:1:26 note: declared here"}));
+
+    // main can also have others with the same name
+    CHECK(StringEq(check_errors("func main(x: int) {} func main() { main(1); }"), {}));
+    CHECK(StringEq(check_errors("func main(x: int) {}"), {"main.cz:1:6 'main' can't have parameters"}));
+}
+
+
+TEST_CASE("checker functions with the same name in structs", "[checker]")
+{
+    // extended
+    const std::string extended = "struct A { x: int; func f(): int { return 1; } proc mut f(to x: int) { this.x = x; } } struct B #extend A { func f(by x: int): string { _ = x; return \"\"; } }";
+    CHECK(StringEq(check_errors(extended + " proc main() { var b = B{x: 1}; let x: int = b.f(); let y: string = b.f(by: 1); b.f(to: 2); }"), {}));
+    CHECK(StringEq(check_errors("struct A { func f(x: int) {} } struct B #extend A { func f() {} func f(y: string) {} } func main() {}"),
+    {
+        "main.cz:1:70 'f(_:)' is already declared in the extended 'A', functions with the same name need different argument names",
+        "main.cz:1:17 note: declared here"
+    }));
+
+    // generic
+    const std::string generic = "struct G<T> { x: T; func f(): T { return this.x; } func f(by y: T): G<T> { _ = this; return G<T>{x: y}; } func f(sum y: T): T { return this.x + y; } }";
+    CHECK(StringEq(check_errors(generic + " func main() { let g = G<bool>{x: true}; let x: bool = g.f(by: false).f(); let y: int = G<int>{x: 1}.f(sum: 2); }"), {}));
+    CHECK(StringEq(check_errors("struct G<T> { func f(x: T) {} func f(y: int) {} } func main() { G<int>{}.f(1); }"),
+    {
+        "main.cz:1:36 'f(_:)' is already declared in 'G', functions with the same name need different argument names",
+        "main.cz:1:65 note: in 'G<i64>' that is used here",
+        "main.cz:1:20 note: declared here"
+    }));
+
+    // only the one that is called changes the struct
+    CHECK(StringEq(check_errors("struct O { u: enum union { N {}, V { x: int } }; func f(): int #imply_require(u == .V) { return this.u.x; } func f(a: int) { _ = a; } proc mut f(to b: int) { _ = b; this.u = .N{}; } }\n"
+        "func yes(): bool { return true; } proc main() { var o = O{u: .V{x: 1}};\nwhile(yes()) { o.f(); o.f(1); } while(yes()) { o.f(); o.f(to: 1); } }"),
+        {"main.cz:3:48 'f' can only be called when it is known that u == .V", "main.cz:1:64 note: required here"}));
+}
+
+
+TEST_CASE("checker functions with the same name in modules", "[checker]")
+{
+    const std::string a = "export func f(a: int): int { return a; } export func f(by a: int): int { return f(a); } func f(hidden a: int): int { return a; } export func g(): int { return f(hidden: 1); }";
+    const std::string b = "from a export f; export func f(to a: string): string { return a; }";
+    const auto check_modules = [&](const std::string& main)
+    {
+        return check_files({{"main.cz", main}, {"a.cz", a}, {"b.cz", b}});
+    };
+
+    // the import is for all of them, also together with others
+    const auto ok = check_modules("from b import f; from a import g; func f(): int { return g(); } func main(): int { let s: string = f(to: \"\"); return f(1) + f(by: 2) + f(); }");
+    CHECK(StringEq(ok.errors, {}));
+
+    CHECK(StringEq(check_modules("from a import f; from a import g; func main(): int { return f(1) + g(); }").warnings, {}));
+    CHECK(StringEq(check_modules("from a import f, g; func f(): int { return 1; } func main(): int { return f() + g(); }").warnings, {"main.cz:1:15 The import 'f' is never used"}));
+    CHECK(StringEq(check_modules("from a import f, g; func f() {} func main(): int { return f(1) + g(); }").warnings, {"main.cz:1:26 The func 'f' is never used"}));
+
+    CHECK(StringEq(check_modules("from a import f; func f(x: string) {} func main(): int { return f(hidden: 1); }").errors,
+    {
+        "main.cz:1:23 'f(_:)' is already declared, functions with the same name need different argument names",
+        "main.cz:1:15 note: declared here",
+        "main.cz:1:65 There is no function 'f(hidden:)'",
+        "a.cz:1:13 note: there is 'f(_:)'",
+        "a.cz:1:54 note: there is 'f(by:)'"
+    }));
+}
+
+
+TEST_CASE("checker cpp names", "[checker]")
+{
+    CHECK(StringEq(check_errors("[cpp(name: \"g\")] func f(a: int) { _ = a; } [cpp(name: \"h\", code: \"\")] func f(b b: int); struct S { [cpp(name: \"s_f\")] func f() {} } func main() {}"), {}));
+
+    CHECK(StringEq(check_errors("[cpp(name: \"int\")] func a() {} [cpp(name: \"a b\")] func b() {} [cpp(name: \"cz_a\")] func c() {} [cpp(name: \"1\")] func d() {} [cpp(name: \"x\", name: \"y\")] func e() {} [cpp(name: 1)] func f() {} [cpp(name: \"g\")] func g(); func main() {}"),
+    {
+        "main.cz:1:6 'int' can't be used as a name in C++",
+        "main.cz:1:37 'a b' can't be used as a name in C++",
+        "main.cz:1:68 'cz_a' can't be used as a name in C++",
+        "main.cz:1:100 '1' can't be used as a name in C++",
+        "main.cz:1:140 There is already a name for this function",
+        "main.cz:1:169 'name' needs to be a string",
+        "main.cz:1:213 'g' needs a body, or a cpp attribute with code"
+    }));
+    CHECK(StringEq(check_errors("struct G<T> { [cpp(name: \"x\")] func f() {} } func main() { G<int>{}.f(); struct L { [cpp(name: \"x\")] func f() {} } }"),
+    {
+        "main.cz:1:90 Functions in generic and local structs can't have a C++ name, since there could be more than one of them",
+        "main.cz:1:20 Functions in generic and local structs can't have a C++ name, since there could be more than one of them",
+        "main.cz:1:60 note: in 'G<i64>' that is used here"
+    }));
+
+    // names that are used by something else
+    CHECK(StringEq(check_errors("const k = 1; struct S {} [cpp(name: \"k\")] func a() {} [cpp(name: \"S\")] func b() {} func c(x x: int) { _ = x; } [cpp(name: \"c__x\")] func d() {} func main() {}"),
+    {
+        "main.cz:1:48 'a()' and 'k' are both named 'k' in C++, use [cpp(name: \"...\")] to change it",
+        "main.cz:1:1 note: declared here",
+        "main.cz:1:77 'b()' and 'S' are both named 'S' in C++, use [cpp(name: \"...\")] to change it",
+        "main.cz:1:21 note: declared here",
+        "main.cz:1:137 'd()' and 'c(x:)' are both named 'c__x' in C++, use [cpp(name: \"...\")] to change it",
+        "main.cz:1:89 note: declared here"
+    }));
+    const std::string similar = "func a(_b x: int) { _ = x; } ";
+    CHECK(StringEq(check_errors(similar + "func a_(b x: int) { _ = x; } func main() {}"),
+        {"main.cz:1:35 'a_(b:)' and 'a(_b:)' are both named 'a___b' in C++, use [cpp(name: \"...\")] to change it", "main.cz:1:6 note: declared here"}));
+    CHECK(StringEq(check_errors(similar + "[cpp(name: \"other\")] func a_(b x: int) { _ = x; } func main() {}"), {}));
 }

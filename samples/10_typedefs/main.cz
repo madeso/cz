@@ -17,7 +17,7 @@ func speed(distance: Meters, time: Seconds): Speed
     return distance #as int / time #as #base;
 }
 
-func move(from_position: Position, x: Meters): Position
+func move(from_position: Position, by x: Meters): Position
 {
     return Position{...from_position, x: from_position.x + x};
 }
@@ -31,11 +31,11 @@ proc main()
 {
     let distance: Meters = 100; // literals can be used as any type
     let time = 20 #as Seconds;
-    let result: int = speed(distance, time);
+    let result: int = speed(distance, time: time);
     print("speed: " + string_from_int(result) + "\n");
 
     var position = Position{x: 1, y: 2};
-    position = move(position, distance * 2);
+    position = move(position, by: distance * 2);
     position.y += 5;
     print("x: " + string_from_int(position.x #as int) + ", y: " + string_from_int(position.y #as int) + "\n");
 

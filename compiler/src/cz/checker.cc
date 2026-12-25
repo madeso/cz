@@ -13,6 +13,7 @@
 #include <fmt/format.h>
 
 #include "cz/ast.h"
+#include "cz/cpp_names.h"
 #include "cz/errorhandler.h"
 #include "cz/printhandler.h"
 #include "cz/unnamed.h"
@@ -44,7 +45,16 @@ struct GenericInfo
 };
 
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, const FunctionInfo*, GenericInfo*>;
+struct FunctionSymbol
+{
+    const FunctionInfo* function;
+    Offset offset; // where it was declared or imported
+};
+
+/// Functions with the same name, but with different argument names
+using FunctionSymbols = std::vector<FunctionSymbol>;
+
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*>;
 
 struct SymbolEntry
 {
@@ -59,6 +69,65 @@ find_entry(const SymbolTable& table, const std::string& name)
 {
     const auto found = table.find(name);
     return found != table.end() ? &found->second : nullptr;
+}
+
+bool
+has_same_signature(const FunctionDeclaration& lhs, const FunctionDeclaration& rhs)
+{
+    return lhs.name == rhs.name && std::equal
+    (
+        lhs.parameters.begin(), lhs.parameters.end(), rhs.parameters.begin(), rhs.parameters.end(),
+        [](const ParameterDeclaration& x, const ParameterDeclaration& y) { return x.argument_name == y.argument_name; }
+    );
+}
+
+/// The function that a call uses. The types aren't used, so it is always known from only the call.
+std::optional<std::size_t>
+select_function(const std::vector<const FunctionDeclaration*>& functions, const std::vector<Argument>& arguments)
+{
+    const auto find = [&](bool is_implicit_any) -> std::optional<std::size_t>
+    {
+        std::optional<std::size_t> ret;
+        for(std::size_t index = 0; index < functions.size(); index += 1)
+        {
+            const auto& parameters = functions[index]->parameters;
+            const auto is_match = std::equal
+            (
+                arguments.begin(), arguments.end(), parameters.begin(), parameters.end(),
+                [&](const Argument& argument, const ParameterDeclaration& parameter)
+                {
+                    return (argument.is_implicit && is_implicit_any) || (argument.name ? argument.name->name : "") == parameter.argument_name;
+                }
+            );
+            if(is_match == false || (ret && has_same_signature(*functions[*ret], *functions[index])))
+            {
+                // if they are the same then there already is a error, so use the first
+                continue;
+            }
+            if(ret)
+            {
+                // `value |> function` could be any of them
+                return std::nullopt;
+            }
+            ret = index;
+        }
+        return ret;
+    };
+
+    const auto ret = find(false);
+    return ret ? ret : find(true);
+}
+
+/// How a call would be declared
+std::string
+call_to_string(const std::string& name, const std::vector<Argument>& arguments)
+{
+    std::string ret = name + "(";
+    for(const auto& argument: arguments)
+    {
+        ret += (argument.name ? argument.name->name : "_") + ":";
+    }
+    return ret + ")";
 }
 
 struct ModuleExports
@@ -413,13 +482,11 @@ struct Outcome
 };
 
 
-/// Expressions where C++ doesn't decide what is evaluated first, like the arguments in a call.
-struct UnorderedGroup
+/// A argument, operand or field in a struct literal
+struct OrderedValue
 {
-    std::vector<const Expression*> expressions;
-    State before;
-    State last; // after the last checked expression, if they were evaluated in the order they are written
-    std::optional<State> after; // what is known no matter the order
+    const Expression* expression;
+    bool is_mutable; // then it is a reference, and not a value
 };
 
 
@@ -436,7 +503,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     bool is_main_module;
 
     std::vector<Usage> usages;
-    std::map<std::string, std::size_t> usage_from_symbol; // symbols that should be used in this module
+    std::map<std::string, std::size_t> usage_from_symbol; // symbols that should be used in this module, except for functions
+    std::unordered_map<const FunctionInfo*, std::size_t> usage_from_function; // functions that should be used in this module
     std::vector<std::pair<const FunctionInfo*, std::size_t>> usage_from_member; // functions in structs, can be used by other modules
 
     std::vector<std::map<std::string, Local>> scopes;
@@ -446,7 +514,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::optional<Type> expected_type; // input to the expression visitors
 
     State state; // what is known now
-    std::vector<State> ordered_states; // what would be known if the order was decided, only for better errors
+    std::vector<StatePath>* written_paths = nullptr; // if set, forget_changes only finds what is changed
     std::unordered_map<u64, Outcome> outcomes; // from expression, only those that say something about the state
     std::size_t next_narrow_id = 0;
     std::size_t next_switch_id = 0;
@@ -643,16 +711,49 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    /// Returns false if the name is used by something else. The action is only for the error.
     bool
-    add_symbol(const std::string& name, const Offset& offset, Symbol symbol)
+    add_symbol(SymbolTable* table, const std::string& name, const Offset& offset, const Symbol& symbol, std::string_view action = "declared")
     {
-        const auto [found, was_added] = symbols.try_emplace(name, SymbolEntry{symbol, offset});
-        if(was_added == false)
+        const auto [found, was_added] = table->try_emplace(name, SymbolEntry{symbol, offset});
+        if(was_added)
         {
-            reporter->error(offset, fmt::format("'{}' is already declared", name));
-            reporter->note(found->second.offset, "declared here");
+            return true;
         }
-        return was_added;
+
+        const auto* added = std::get_if<FunctionSymbols>(&symbol);
+        auto* known = std::get_if<FunctionSymbols>(&found->second.symbol);
+        if(added == nullptr || known == nullptr)
+        {
+            reporter->error(offset, fmt::format("'{}' is already {}", name, action));
+            reporter->note(found->second.offset, fmt::format("{} here", action));
+            return false;
+        }
+
+        auto is_ok = true;
+        for(const auto& x: *added)
+        {
+            const auto same = std::find_if(known->begin(), known->end(), [&x](const FunctionSymbol& other)
+            {
+                return has_same_signature(*x.function->declaration, *other.function->declaration);
+            });
+            if(same == known->end())
+            {
+                known->emplace_back(x);
+                continue;
+            }
+            report_same_signature(*x.function->declaration, offset, "", action);
+            reporter->note(same->offset, fmt::format("{} here", action));
+            is_ok = false;
+        }
+        return is_ok;
+    }
+
+    void
+    report_same_signature(const FunctionDeclaration& function, const Offset& offset, const std::string& where, std::string_view action = "declared")
+    {
+        const auto help = function.parameters.empty() ? "" : ", functions with the same name need different argument names";
+        reporter->error(offset, fmt::format("'{}' is already {}{}{}", signature_to_string(function), action, where, help));
     }
 
     /// returns false if the name is used by something else
@@ -664,7 +765,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     )
     {
         check_name(name, offset);
-        if(add_symbol(name, offset, symbol) == false)
+        if(add_symbol(&symbols, name, offset, symbol) == false)
         {
             return false;
         }
@@ -675,24 +776,42 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return true;
         }
 
-        exports.not_exported.insert({name, SymbolEntry{symbol, offset}});
-        const auto is_main = is_main_module && name == "main";
+        add_symbol(&exports.not_exported, name, offset, symbol);
+        const auto* functions = std::get_if<FunctionSymbols>(&symbol);
+        const auto is_main = is_main_module && name == "main" && functions != nullptr && functions->front().function->parameters.empty();
         if(is_unused == false && is_main == false)
         {
-            usage_from_symbol.insert({name, add_usage(fmt::format("The {} '{}'", kind, name), offset)});
+            add_symbol_usage(name, symbol, add_usage(fmt::format("The {} '{}'", kind, name), offset));
         }
         return true;
     }
 
     void
-    export_symbol(const std::string& name, const Offset& offset, Symbol symbol)
+    export_symbol(const std::string& name, const Offset& offset, const Symbol& symbol)
     {
-        const auto [found, was_added] = exports.symbols.try_emplace(name, SymbolEntry{symbol, offset});
-        if(was_added == false)
+        add_symbol(&exports.symbols, name, offset, symbol, "exported");
+    }
+
+    void
+    add_symbol_usage(const std::string& name, const Symbol& symbol, std::size_t usage)
+    {
+        if(const auto* functions = std::get_if<FunctionSymbols>(&symbol))
         {
-            reporter->error(offset, fmt::format("'{}' is already exported", name));
-            reporter->note(found->second.offset, "exported here");
+            for(const auto& x: *functions)
+            {
+                usage_from_function.insert({x.function, usage});
+            }
+            return;
         }
+        usage_from_symbol.insert({name, usage});
+    }
+
+    /// Returns null if the name isn't a function
+    const FunctionSymbols*
+    find_function_symbols(const std::string& name) const
+    {
+        const auto* entry = local_types.contains(name) ? nullptr : find_entry(symbols, name);
+        return entry != nullptr ? std::get_if<FunctionSymbols>(&entry->symbol) : nullptr;
     }
 
     template<typename T>
@@ -726,16 +845,22 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return nullptr;
         }
 
-        // calling itself doesn't make a function used
-        if constexpr(std::is_same_v<T, FunctionInfo>)
-        {
-            if(*symbol == current_function)
-            {
-                return *symbol;
-            }
-        }
         mark_symbol_as_used(name);
         return *symbol;
+    }
+
+    static Symbol
+    imported_symbol(const SymbolEntry& entry, const Offset& offset)
+    {
+        auto ret = entry.symbol;
+        if(auto* functions = std::get_if<FunctionSymbols>(&ret))
+        {
+            for(auto& x: *functions)
+            {
+                x.offset = offset;
+            }
+        }
+        return ret;
     }
 
     void
@@ -769,11 +894,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 }
                 else if(import.is_export)
                 {
-                    export_symbol(name.name, name.offset, entry->symbol);
+                    export_symbol(name.name, name.offset, imported_symbol(*entry, name.offset));
                 }
-                else if(add_symbol(name.name, name.offset, entry->symbol) && is_unused == false)
+                else if(add_symbol(&symbols, name.name, name.offset, imported_symbol(*entry, name.offset)) && is_unused == false)
                 {
-                    usage_from_symbol.insert({name.name, add_usage(fmt::format("The import '{}'", name.name), name.offset)});
+                    add_symbol_usage(name.name, entry->symbol, add_usage(fmt::format("The import '{}'", name.name), name.offset));
                 }
             }
         }
@@ -1064,7 +1189,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 info->hint_variables = &declaration.hint_variables;
                 for(const auto& function: declaration.functions)
                 {
-                    info->functions.emplace_back(MemberFunction{function.name, nullptr, function.offset});
+                    info->functions.emplace_back(MemberFunction{function.name, &function, nullptr, function.offset});
                 }
                 ret = type_from_struct(info);
                 structs.emplace_back(info, &declaration.fields);
@@ -1165,7 +1290,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     /// Functions in generic types are only declared if they are called, since they don't need to work for all types.
     const FunctionInfo*
-    declare_generic_function(const StructInfo* structure, const std::string& name)
+    declare_generic_function(const StructInfo* structure, const FunctionDeclaration& declaration)
     {
         const auto context = generic_state->structs.at(structure);
         if(context->checker->is_done)
@@ -1176,13 +1301,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         if(context->checker != this)
         {
-            return context->checker->declare_generic_function(structure, name);
+            return context->checker->declare_generic_function(structure, declaration);
         }
 
-        const auto& functions = context->generic->structure->functions;
-        const auto declaration = std::find_if(functions.begin(), functions.end(), [&name](const auto& x) { return x.name == name; });
-        assert(declaration != functions.end());
-        if(const auto found = usage_from_generic_function.find(&*declaration); found != usage_from_generic_function.end())
+        if(const auto found = usage_from_generic_function.find(&declaration); found != usage_from_generic_function.end())
         {
             usages[found->second].is_used = true;
         }
@@ -1190,13 +1312,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         FunctionInfo* info = nullptr;
         use_context(context.get(), [&]()
         {
-            info = add_function(*declaration, structure);
+            info = add_function(declaration, structure);
             reporter->failure = &info->error;
-            check_attributes(declaration->attributes, true);
+            check_attributes(declaration.attributes, true);
         });
         for(auto& member: const_cast<StructInfo*>(structure)->functions)
         {
-            if(member.name == name && member.function == nullptr)
+            if(member.declaration == &declaration && member.function == nullptr)
             {
                 member.function = info;
                 break;
@@ -1227,15 +1349,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_generic_struct(const StructInfo& structure)
     {
-        std::map<std::string, Offset> names;
         for(const auto& member: structure.functions)
         {
             check_name(member.name, member.offset);
-            const auto [other, was_added] = names.insert({member.name, member.offset});
-            if(was_added == false)
+            // finds itself if there are no others
+            const auto first = std::find_if(structure.functions.begin(), structure.functions.end(), [&member](const MemberFunction& other)
             {
-                reporter->error(member.offset, fmt::format("There is already a function named '{}' in '{}'", member.name, structure.name));
-                reporter->note(other->second, "declared here");
+                return has_same_signature(*other.declaration, *member.declaration);
+            });
+            if(&*first != &member)
+            {
+                report_same_signature(*member.declaration, member.offset, fmt::format(" in '{}'", structure.name));
+                reporter->note(first->offset, "declared here");
             }
         }
         check_struct_function_names(structure);
@@ -1796,10 +1921,100 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto is_unused = check_attributes(x.attributes, true);
             info->is_duplicate = declare_symbol
             (
-                x.kind == FunctionKind::func ? "func" : "proc", x.name, x.offset, info,
+                x.kind == FunctionKind::func ? "func" : "proc", x.name, x.offset, FunctionSymbols{{info, x.offset}},
                 x.is_exported, is_unused
             ) == false;
             reporter->failure = old_failure;
+        }
+        check_cpp_names();
+    }
+
+    /// The default names are different, except for some with many _ in them, but the names in attributes could be anything.
+    void
+    check_cpp_names()
+    {
+        struct UsedName
+        {
+            const FunctionInfo* function; // null if it is something else
+            std::string name;
+            Offset offset;
+        };
+        std::map<std::string, std::vector<UsedName>> used;
+        const auto add_other = [&used](const std::string& name, const Offset& offset)
+        {
+            used[cpp_name(name)].emplace_back(UsedName{nullptr, name, offset});
+        };
+        for(const auto& x: result->structs)
+        {
+            if(x->parent == nullptr && x->generated_name.empty()) { add_other(x->name, x->offset); }
+        }
+        for(const auto& x: result->unions)
+        {
+            if(x->generated_name.empty()) { add_other(x->name, x->offset); }
+        }
+        for(const auto& x: result->consts)
+        {
+            add_other(x->declaration->name, x->declaration->offset);
+        }
+
+        for(std::size_t index = 0; index < result->functions.size(); index += 1)
+        {
+            auto* info = result->functions[index].get();
+            if(info->is_duplicate || (info->structure != nullptr && (info->structure->is_local() || info->structure->arguments.empty() == false)))
+            {
+                continue;
+            }
+
+            const auto name = function_name(*info);
+            auto& others = used[name];
+            const auto same = std::find_if(others.begin(), others.end(), [info](const UsedName& other)
+            {
+                // C++ allows the same name if the parameters are different
+                return other.function == nullptr || info->cpp_name || other.function->cpp_name
+                    || (other.function->structure == info->structure && other.function->parameters.size() == info->parameters.size());
+            });
+            if(same == others.end())
+            {
+                others.emplace_back(UsedName{info, signature_to_string(*info->declaration), info->declaration->offset});
+                continue;
+            }
+
+            auto* const old_failure = std::exchange(reporter->failure, &info->error);
+            reporter->error
+            (
+                info->declaration->offset,
+                fmt::format("'{}' and '{}' are both named '{}' in C++, use [cpp(name: \"...\")] to change it", signature_to_string(*info->declaration), same->name, name)
+            );
+            reporter->note(same->offset, "declared here");
+            reporter->failure = old_failure;
+            // still has to be possible to generate
+            info->cpp_name = fmt::format("cz_conflict_{}", index);
+        }
+    }
+
+    void
+    check_cpp_name(const std::string& name, const Offset& offset, FunctionInfo* info)
+    {
+        const auto is_letter = [](char x) { return (x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z'); };
+        const auto is_valid = name.empty() == false && is_letter(name[0]) && std::all_of(name.begin(), name.end(), [&](char x)
+        {
+            return is_letter(x) || x == '_' || (x >= '0' && x <= '9');
+        });
+        if(is_valid == false || is_reserved_in_cpp(name) || name.starts_with("cz_"))
+        {
+            reporter->error(offset, fmt::format("'{}' can't be used as a name in C++", name));
+        }
+        else if(info->cpp_name)
+        {
+            reporter->error(offset, "There is already a name for this function");
+        }
+        else if(info->structure != nullptr && (info->structure->is_local() || info->structure->arguments.empty() == false))
+        {
+            reporter->error(offset, "Functions in generic and local structs can't have a C++ name, since there could be more than one of them");
+        }
+        else
+        {
+            info->cpp_name = name;
         }
     }
 
@@ -1815,17 +2030,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             const auto found = std::find_if(structure->functions.begin(), structure->functions.end(), [&x](const MemberFunction& member)
             {
-                return member.name == x.name;
+                return has_same_signature(*member.declaration, x);
             });
             if(found != structure->functions.end())
             {
                 info->is_duplicate = true;
-                reporter->error(x.offset, fmt::format("There is already a function named '{}' in '{}'", x.name, structure->name));
+                report_same_signature(x, x.offset, fmt::format(" in '{}'", structure->name));
                 reporter->note(found->offset, "declared here");
             }
             else
             {
-                structure->functions.emplace_back(MemberFunction{x.name, info, x.offset});
+                structure->functions.emplace_back(MemberFunction{x.name, &x, info, x.offset});
                 if(is_unused == false && is_exported == false)
                 {
                     const auto kind = x.kind == FunctionKind::func ? "func" : "proc";
@@ -1865,7 +2080,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         };
         for(const auto& member: structure.functions)
         {
-            check_extended(member.name, member.offset);
+            for(const auto& found: embedded->type.structure->find_functions(member.name))
+            {
+                if(has_same_signature(*found.member->declaration, *member.declaration))
+                {
+                    report_same_signature(*member.declaration, member.offset, fmt::format(" in the extended '{}'", embedded->type.to_string()));
+                    reporter->note(found.member->offset, "declared here");
+                }
+            }
         }
         for(const auto& field: structure.fields)
         {
@@ -1900,7 +2122,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 check_is_proc(x.offset);
             }
-            info->parameters.emplace_back(ParameterInfo{std::string{this_name}, type_from_struct(structure), x.is_this_mutable});
+            info->parameters.emplace_back(ParameterInfo{std::string{this_name}, type_from_struct(structure), x.is_this_mutable, ""});
         }
 
         for(const auto& parameter: x.parameters)
@@ -1920,7 +2142,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 );
             }
             const auto type = resolve_or_declare_type(parameter.type, parameter.name);
-            info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable});
+            info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable, parameter.argument_name});
         }
 
         resolve_hints(x, info);
@@ -2285,95 +2507,54 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     // --------------------------------------------------------------------------------------------
-    // undecided order
+    // evaluation order
 
-    UnorderedGroup
-    begin_unordered(std::vector<const Expression*> expressions) const
+    /// Find all variables and fields that are changed in the expression
+    std::vector<StatePath>
+    find_written_paths(const Expression& expression)
     {
-        return UnorderedGroup{std::move(expressions), state, state, std::nullopt};
+        std::vector<StatePath> ret;
+        auto* old_paths = std::exchange(written_paths, &ret);
+        forget_changes(expression);
+        written_paths = old_paths;
+        return ret;
     }
 
-    /// Check one of the expressions, it can't depend on what is changed by the others.
-    template<typename Check>
-    auto
-    check_unordered(UnorderedGroup* group, const Expression& expression, Check check_expression)
+    static bool
+    is_any_overlapping(const std::vector<StatePath>& paths, const StatePath& path)
     {
-        if(group->expressions.size() < 2)
+        return std::any_of(paths.begin(), paths.end(), [&path](const StatePath& other)
         {
-            return check_expression();
-        }
+            return is_starting_with(path, other) || is_starting_with(other, path);
+        });
+    }
 
-        state = group->before;
-        forget_changes_in_others(*group, &expression);
-        ordered_states.emplace_back(group->before);
-        ordered_states.emplace_back(group->last);
-        auto ret = check_expression();
-        ordered_states.pop_back();
-        ordered_states.pop_back();
-
-        group->last = state;
-        forget_changes_in_others(*group, &expression);
-        if(group->after.has_value() == false)
+    /// The generated code needs to know what can't be moved. Call it when all of the values are checked.
+    void
+    find_changed_values(const std::vector<OrderedValue>& values)
+    {
+        std::vector<std::vector<StatePath>> written;
+        for(const auto& value: values)
         {
-            group->after = state;
+            written.emplace_back(find_written_paths(*value.expression));
         }
-        else
+        for(std::size_t index = 0; index < values.size(); index += 1)
         {
-            // everything is true
-            group->after->is_unreachable = group->after->is_unreachable || state.is_unreachable;
-            for(const auto& [path, values]: state.possible)
+            const auto& value = values[index];
+            const auto place = value.is_mutable ? std::nullopt : find_place(skip_casts(*value.expression));
+            if(place.has_value() == false)
             {
-                const auto [known, was_added] = group->after->possible.insert({path, values});
-                if(was_added == false)
+                continue;
+            }
+            const auto path = to_state_path(*place);
+            for(std::size_t other = 0; other < values.size(); other += 1)
+            {
+                if(other != index && is_any_overlapping(written[other], path))
                 {
-                    std::erase_if(known->second, [&values](std::size_t value) { return values.contains(value) == false; });
-                    if(known->second.empty())
-                    {
-                        group->after->possible.erase(known);
-                    }
+                    (other < index ? code->changed_before : code->changed_after).insert(value.expression->uid.value);
                 }
             }
         }
-        state = *group->after;
-        return ret;
-    }
-
-    /// Use nullptr to forget the changes in all of them
-    void
-    forget_changes_in_others(const UnorderedGroup& group, const Expression* expression)
-    {
-        for(const auto* other: group.expressions)
-        {
-            if(other != expression && state.possible.empty() == false)
-            {
-                forget_changes(*other);
-            }
-        }
-    }
-
-    bool
-    is_changed_in(const UnorderedGroup& group, const StatePath& path)
-    {
-        auto old_state = std::exchange(state, {});
-        state.possible.insert({path, {0}});
-        forget_changes_in_others(group, nullptr);
-        const auto is_changed = state.possible.empty();
-        state = std::move(old_state);
-        return is_changed;
-    }
-
-    template<typename Check>
-    bool
-    is_ok_if_ordered(Check is_ok)
-    {
-        auto old_state = state;
-        const auto ret = std::any_of(ordered_states.begin(), ordered_states.end(), [&](const State& ordered)
-        {
-            state = ordered;
-            return is_ok();
-        });
-        state = std::move(old_state);
-        return ret;
     }
 
     /// The state for each value of a bool, call it directly after the expression is checked
@@ -2424,7 +2605,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return VariantAccess{type.onion->variants[*variant], *variant};
     }
 
-    /// Something else could have changed the union since the expression was checked. The order isn't always known in C++.
+    /// Something else could have changed the union since the expression was checked, and this is still a reference to the old variant.
     void
     check_variants_are_same(const Expression& expression)
     {
@@ -2448,7 +2629,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     /// Check that the call is allowed, all arguments need to be checked.
     void
-    check_required_hints(const FunctionInfo& function, const CallExpression& x, const Expression* object, const FieldPath& embedded, const UnorderedGroup& group)
+    check_required_hints(const FunctionInfo& function, const CallExpression& x, const Expression* object, const FieldPath& embedded, const std::map<std::size_t, State>& known_arguments)
     {
         for(const auto& hint: function.hints)
         {
@@ -2463,22 +2644,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 {
                     return true;
                 }
+                // the argument is from before the arguments after it, but if it is mut then it is a reference
                 State known;
-                const auto old_state = state;
-                if(is_argument_copied(function, *value, comparison.parameter))
+                if(const auto found = known_arguments.find(comparison.parameter); found != known_arguments.end())
                 {
-                    // it could be from before the other arguments changed it
-                    forget_changes_in_others(group, nullptr);
+                    known = found->second;
                 }
-                find_known_in_value(*value, {}, &known);
-                state = old_state;
+                else
+                {
+                    find_known_in_value(*value, {}, &known);
+                }
                 return known.is_known(path_in_argument(object, embedded, comparison), comparison.value, comparison.is_equal);
             };
-            const auto is_hint_ok = [&]()
-            {
-                return std::all_of(hint.comparisons.begin(), hint.comparisons.end(), is_comparison_known);
-            };
-            if(is_hint_ok())
+            if(std::all_of(hint.comparisons.begin(), hint.comparisons.end(), is_comparison_known))
             {
                 continue;
             }
@@ -2486,23 +2664,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto condition = condition_to_string(hint.declaration->condition);
             reporter->error(x.offset, fmt::format("'{}' can only be called when it is known that {}", function.declaration->name, condition));
             reporter->note(hint.declaration->offset, "required here");
-            if(is_ok_if_ordered(is_hint_ok))
-            {
-                reporter->note(x.offset, "something else in the same statement changes this, and the order isn't decided");
-                continue;
-            }
             suggest_check(function, hint);
         }
-    }
-
-    /// Otherwise the function sees all changes that are made before it is called
-    bool
-    is_argument_copied(const FunctionInfo& function, const Expression& value, std::size_t parameter) const
-    {
-        const auto& info = function.parameters[parameter];
-        return (info.is_mutable == false && info.type.is_passed_by_value())
-            || code->conversions.contains(value.uid.value)
-            || find_place(skip_casts(value)).has_value() == false;
     }
 
     /// Find a function that can be used to check what is required
@@ -2515,7 +2678,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         for(const auto& member: function.structure->functions)
         {
-            const auto& other = find_member_declaration(FoundFunction{{}, function.structure, &member});
+            const auto& other = *member.declaration;
             for(const auto& hint: other.hints)
             {
                 if(hint.kind == HintKind::result && condition_to_string(hint.condition) == condition_to_string(required.declaration->condition))
@@ -2525,19 +2688,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 }
             }
         }
-    }
-
-    const FunctionDeclaration&
-    find_member_declaration(const FoundFunction& found) const
-    {
-        if(found.member->function != nullptr)
-        {
-            return *found.member->function->declaration;
-        }
-        const auto& functions = generic_state->structs.at(found.structure)->generic->structure->functions;
-        const auto declaration = std::find_if(functions.begin(), functions.end(), [&](const auto& x) { return x.name == found.member->name; });
-        assert(declaration != functions.end());
-        return *declaration;
     }
 
     /// The argument for the parameter, the object is the argument for this. Returns null if there is no such argument.
@@ -2574,7 +2724,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     add_result_hints
     (
         const FunctionInfo& function, const CallExpression& x, const Expression* object, const FieldPath& embedded,
-        const UnorderedGroup& group, const std::vector<StatePath>& changed
+        const std::vector<StatePath>& changed
     )
     {
         if(function.hints.empty())
@@ -2595,12 +2745,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     const auto rest = path_in_argument(object, embedded, comparison);
                     path.insert(path.end(), rest.begin(), rest.end());
 
-                    // a copy says nothing about the variable if it has changed since then
-                    const auto is_old = is_argument_copied(function, *argument, comparison.parameter)
-                        && (is_changed_in(group, path) || std::any_of(changed.begin(), changed.end(), [&path](const StatePath& other)
-                        {
-                            return is_starting_with(path, other);
-                        }));
+                    // the argument says nothing about the variable if it has changed since then
+                    const auto is_old = function.parameters[comparison.parameter].is_mutable == false
+                        && (code->changed_after.contains(argument->uid.value) || is_any_overlapping(changed, path));
                     if(is_old)
                     {
                         continue;
@@ -2789,7 +2936,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 if(x.callee->get_type() == ExpressionType::getproperty_expression)
                 {
                     const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);
-                    if(could_change_this(callee)) { forget_written(*callee.object); }
+                    if(could_change_this(callee, x.arguments)) { forget_written(*callee.object); }
                 }
             }
             break;
@@ -2846,6 +2993,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             type = fields.back()->type;
         }
+        if(written_paths != nullptr)
+        {
+            written_paths->emplace_back(std::move(full));
+            return;
+        }
         if(full.size() < path.size() + 1)
         {
             // still the same variant, but anything in it could be changed
@@ -2856,24 +3008,40 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     bool
-    could_change_this(const GetPropertyExpression& callee) const
+    could_change_this(const GetPropertyExpression& callee, const std::vector<Argument>& arguments) const
     {
-        auto type = find_declared_type(*callee.object);
+        const auto is_changing = [&](const StructInfo* structure)
+        {
+            const auto declarations = find_declarations(structure->find_functions(callee.name));
+            if(const auto selected = select_function(declarations, arguments))
+            {
+                return declarations[*selected]->is_this_mutable;
+            }
+            return std::any_of(declarations.begin(), declarations.end(), [](const FunctionDeclaration* x) { return x->is_this_mutable; });
+        };
+
+        const auto type = find_declared_type(*callee.object);
         if(type.kind == TypeKind::structure)
         {
-            const auto found = type.structure->find_function(callee.name);
-            return found.member == nullptr || find_member_declaration(found).is_this_mutable;
+            return is_changing(type.structure);
         }
         if(type.kind == TypeKind::onion)
         {
-            return std::any_of(type.onion->variants.begin(), type.onion->variants.end(), [&](const StructInfo* variant)
-            {
-                const auto found = variant->find_function(callee.name);
-                return found.member != nullptr && find_member_declaration(found).is_this_mutable;
-            });
+            return std::any_of(type.onion->variants.begin(), type.onion->variants.end(), is_changing);
         }
         // the type isn't known
         return true;
+    }
+
+    static std::vector<const FunctionDeclaration*>
+    find_declarations(const std::vector<FoundFunction>& functions)
+    {
+        std::vector<const FunctionDeclaration*> ret;
+        for(const auto& x: functions)
+        {
+            ret.emplace_back(x.member->declaration);
+        }
+        return ret;
     }
 
     /// The type of a variable or field, or a error if it isn't known without checking the expression.
@@ -2925,7 +3093,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_cpp_attribute(const FunctionDeclaration& x, FunctionInfo* info)
     {
-        auto has_cpp = false;
+        auto has_cpp = false; // or is it only the name?
 
         for(const auto& attribute: x.attributes)
         {
@@ -2934,17 +3102,22 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 continue;
             }
 
-            has_cpp = true;
+            has_cpp = has_cpp || attribute.arguments.empty();
             for(const auto& argument: attribute.arguments)
             {
+                has_cpp = has_cpp || argument.name != "name";
                 const auto* value = std::get_if<std::string>(&argument.value);
-                if(argument.name != "include" && argument.name != "code")
+                if(argument.name != "include" && argument.name != "code" && argument.name != "name")
                 {
-                    reporter->error(argument.offset, fmt::format("Unknown argument '{}', cpp has include and code", argument.name));
+                    reporter->error(argument.offset, fmt::format("Unknown argument '{}', cpp has include, code and name", argument.name));
                 }
                 else if(value == nullptr)
                 {
                     reporter->error(argument.offset, fmt::format("'{}' needs to be a string", argument.name));
+                }
+                else if(argument.name == "name")
+                {
+                    check_cpp_name(*value, argument.offset, info);
                 }
                 else if(argument.name == "code")
                 {
@@ -3496,30 +3669,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         auto left_type = Type{};
         auto right_type = Type{};
-        auto group = begin_unordered({&left, &right});
-        const auto check_side = [&](const Expression& side, const std::optional<Type>& side_hint)
-        {
-            return check_unordered(&group, side, [&]() { return check(side, side_hint); });
-        };
         if(left_literal != LiteralNumber::none && right_literal != LiteralNumber::none)
         {
             if(hint.has_value() == false && (left_literal == LiteralNumber::has_float || right_literal == LiteralNumber::has_float))
             {
                 hint = type_from_kind(TypeKind::f32);
             }
-            left_type = check_side(left, hint);
-            right_type = check_side(right, hint);
+            left_type = check(left, hint);
+            right_type = check(right, hint);
         }
         else if(left_literal != LiteralNumber::none || (is_string_or_bool_literal(left) && is_string_or_bool_literal(right) == false))
         {
-            right_type = check_side(right, hint);
-            left_type = check_side(left, right_type);
+            right_type = check(right, hint);
+            left_type = check(left, right_type);
         }
         else
         {
-            left_type = check_side(left, hint);
-            right_type = check_side(right, left_type);
+            left_type = check(left, hint);
+            right_type = check(right, left_type);
         }
+
+        find_changed_values({{&left, false}, {&right, false}});
 
         if(left_type.is_error() || right_type.is_error())
         {
@@ -3967,11 +4137,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             add_outcome_of_place(x, field_type);
             return field_type;
         }
-        if(type.kind == TypeKind::onion && is_ok_if_ordered([&]() { return find_known_variant(*x.object, type).has_value(); }))
-        {
-            reporter->error(x.object->offset, "This could be changed to another variant by a function that is called in the same statement");
-            return {};
-        }
         if(type.kind == TypeKind::onion)
         {
             reporter->error
@@ -4109,20 +4274,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->mark_as_failed(describe_error(x.offset, "This depends on something that has a error"));
         }
 
-        std::vector<const Expression*> values;
-        if(x.spread)
-        {
-            values.emplace_back(x.spread.get());
-        }
-        for(const auto& field: x.fields)
-        {
-            values.emplace_back(field.value.get());
-        }
-        auto group = begin_unordered(std::move(values));
-
-        const auto spread_type = x.spread
-            ? check_unordered(&group, *x.spread, [&]() { return check(*x.spread, std::nullopt); })
-            : Type{};
+        const auto spread_type = x.spread ? check(*x.spread, std::nullopt) : Type{};
         auto is_spread_ok = x.spread == nullptr;
         if(spread_type.is_error() == false && structure != nullptr)
         {
@@ -4142,11 +4294,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             const auto path = structure != nullptr ? structure->find_path(field.name) : FieldPath{};
             const auto* info = path.empty() ? nullptr : path.back();
-            check_unordered(&group, *field.value, [&]()
-            {
-                check_convertible(*field.value, info != nullptr ? info->type : Type{});
-                return true;
-            });
+            check_convertible(*field.value, info != nullptr ? info->type : Type{});
 
             if(info != nullptr && info->is_embedded)
             {
@@ -4161,6 +4309,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->error(field.name_offset, fmt::format("'{}' already has a value", field.name));
             }
         }
+
+        std::vector<OrderedValue> values;
+        if(x.spread)
+        {
+            values.emplace_back(OrderedValue{x.spread.get(), false});
+        }
+        for(const auto& field: x.fields)
+        {
+            values.emplace_back(OrderedValue{field.value.get(), false});
+        }
+        find_changed_values(values);
 
         if(structure == nullptr)
         {
@@ -4183,24 +4342,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto* member = x.callee->get_type() == ExpressionType::getproperty_expression
             ? static_cast<const GetPropertyExpression*>(x.callee.get())
             : nullptr;
-        std::vector<const Expression*> values;
-        if(member != nullptr)
-        {
-            values.emplace_back(member->object.get());
-        }
-        for(const auto& argument: x.arguments)
-        {
-            values.emplace_back(argument.value.get());
-        }
-        auto group = begin_unordered(std::move(values));
-
-        const auto found_member = member != nullptr
-            ? check_unordered(&group, *member->object, [&]() { return find_member_function(*member); })
-            : FoundFunction{};
-        const auto* function = member == nullptr ? find_callee(*x.callee)
+        const auto found_member = member != nullptr ? find_member_function(*member, x.arguments) : FoundFunction{};
+        const auto* function = member == nullptr ? find_callee(*x.callee, x.arguments)
             : found_member.member == nullptr ? nullptr
             : found_member.member->function != nullptr ? found_member.member->function
-            : declare_generic_function(found_member.structure, member->name);
+            : declare_generic_function(found_member.structure, *found_member.member->declaration);
         if(function == nullptr)
         {
             // still check the arguments to find more errors
@@ -4236,9 +4382,22 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             Offset offset;
         };
         std::vector<Reference> references;
+        std::vector<OrderedValue> values;
+        std::map<std::size_t, State> known_arguments;
+        const auto add_value = [&](const Expression& value, std::size_t parameter)
+        {
+            const auto is_mutable = function->parameters[parameter].is_mutable;
+            values.emplace_back(OrderedValue{&value, is_mutable});
+            if(is_mutable == false && function->hints.empty() == false)
+            {
+                find_known_in_value(value, {}, &known_arguments[parameter]);
+            }
+        };
 
         if(member != nullptr)
         {
+            add_value(*member->object, 0);
+
             // what is before the . is the argument for this, the type is already correct
             const auto& object = *member->object;
             const auto is_mutable = function->parameters[0].is_mutable;
@@ -4264,6 +4423,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
 
             const auto& parameter = function->parameters[first_parameter + index];
+            if(parameter_count == x.arguments.size())
+            {
+                check_argument_name(*function, argument, parameter);
+            }
             if(parameter.is_mutable == false)
             {
                 if(argument.mut)
@@ -4271,11 +4434,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     reporter->error(*argument.mut, fmt::format("'{}' doesn't modify '{}', remove mut", name, parameter.name));
                 }
 
-                check_unordered(&group, value, [&]()
-                {
-                    check_convertible(value, parameter.type);
-                    return true;
-                });
+                check_convertible(value, parameter.type);
+                add_value(value, first_parameter + index);
 
                 const auto is_copy = parameter.type.is_passed_by_value() || code->conversions.contains(value.uid.value);
                 if(auto place = find_place(skip_casts(value)); place && is_copy == false)
@@ -4291,7 +4451,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
 
             // a converted value would be a copy, so it has to be the exact type
-            const auto type = check_unordered(&group, value, [&]() { return check(value, parameter.type); });
+            const auto type = check(value, parameter.type);
+            add_value(value, first_parameter + index);
             if(parameter.type.is_error())
             {
                 mark_as_dependent(value);
@@ -4326,16 +4487,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
 
-        for(const auto& argument: x.arguments)
+        find_changed_values(values);
+        for(const auto& value: values)
         {
-            check_variants_are_same(*argument.value);
+            if(value.is_mutable)
+            {
+                check_variants_are_same(*value.expression);
+            }
         }
-        if(member != nullptr)
+        if(member != nullptr && function->parameters[0].is_mutable)
         {
             check_variants_are_same(*member);
         }
         const auto* object = member != nullptr ? member->object.get() : nullptr;
-        check_required_hints(*function, x, object, found_member.path, group);
+        check_required_hints(*function, x, object, found_member.path, known_arguments);
         std::vector<StatePath> changed;
         for(const auto& reference: references)
         {
@@ -4345,9 +4510,42 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 state.forget(changed.back());
             }
         }
-        add_result_hints(*function, x, object, found_member.path, group, changed);
+        add_result_hints(*function, x, object, found_member.path, changed);
 
         return find_return_type(function, x.offset);
+    }
+
+    void
+    check_argument_name(const FunctionInfo& function, const Argument& argument, const ParameterInfo& parameter)
+    {
+        const auto& expected = parameter.argument_name;
+        const auto name = argument.name ? argument.name->name : "";
+        if(argument.is_implicit || name == expected)
+        {
+            return;
+        }
+
+        const auto& function_name = function.declaration->name;
+        if(argument.name.has_value() == false)
+        {
+            reporter->error(argument.value->offset, fmt::format("'{}' needs a name for this argument, write '{}:' before it", function_name, expected));
+            return;
+        }
+        if(expected.empty())
+        {
+            reporter->error(argument.name->offset, fmt::format("This argument for '{}' has no name, remove '{}:'", function_name, name));
+            return;
+        }
+
+        reporter->error(argument.name->offset, fmt::format("Expected '{}:' but found '{}:'", expected, name));
+        const auto is_other = std::any_of(function.parameters.begin(), function.parameters.end(), [&name](const ParameterInfo& x)
+        {
+            return x.argument_name == name;
+        });
+        if(is_other)
+        {
+            reporter->note(function.declaration->offset, "the arguments need to be in the same order as here");
+        }
     }
 
     /// Find the unnamed call that decides the value of the expression
@@ -4423,7 +4621,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             call.arguments.emplace_back(UnnamedArgument
             {
-                type, find_literal_number(value), argument.mut.has_value(), std::move(text), name
+                type, find_literal_number(value), argument.mut.has_value(), std::move(text), name, argument.name ? argument.name->name : ""
             });
         }
 
@@ -4449,16 +4647,45 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& [name, entry]: symbols)
         {
-            if(const auto* function = std::get_if<const FunctionInfo*>(&entry.symbol))
+            if(const auto* functions = std::get_if<FunctionSymbols>(&entry.symbol))
             {
-                unnamed.usable.insert(*function);
+                for(const auto& x: *functions)
+                {
+                    unnamed.usable.insert(x.function);
+                }
             }
         }
     }
 
+    /// Returns nullopt and reports a error if it isn't known what function to call. There needs to be at least one function.
+    std::optional<std::size_t>
+    find_selected_function
+    (
+        const std::string& name, const std::vector<const FunctionDeclaration*>& functions, const std::vector<Argument>& arguments,
+        const Offset& offset, const std::string& where
+    )
+    {
+        if(const auto selected = select_function(functions, arguments))
+        {
+            return selected;
+        }
+        if(functions.size() == 1)
+        {
+            // it's clear what function it is, so the errors for the arguments are easier to understand
+            return 0;
+        }
+
+        reporter->error(offset, fmt::format("There is no function '{}'{}", call_to_string(name, arguments), where));
+        for(const auto* function: functions)
+        {
+            reporter->note(function->offset, fmt::format("there is '{}'", signature_to_string(*function)));
+        }
+        return std::nullopt;
+    }
+
     /// Checks what is before the . and reports a error if there is no such function in it.
     FoundFunction
-    find_member_function(const GetPropertyExpression& callee)
+    find_member_function(const GetPropertyExpression& callee, const std::vector<Argument>& arguments)
     {
         const auto type = check(*callee.object, std::nullopt);
         if(type.is_error())
@@ -4477,10 +4704,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             code->variant_accesses.insert({callee.uid.value, *known});
         }
         const auto* structure = known ? known->structure : type.kind == TypeKind::structure ? type.structure : nullptr;
-        auto found = structure != nullptr ? structure->find_function(callee.name) : FoundFunction{};
-        if(found.member != nullptr)
+        const auto found = structure != nullptr ? structure->find_functions(callee.name) : std::vector<FoundFunction>{};
+        if(found.empty() == false)
         {
-            return found;
+            const auto selected = find_selected_function
+            (
+                callee.name, find_declarations(found), arguments, callee.name_offset, " in " + type_from_struct(structure).to_string()
+            );
+            return selected ? found[*selected] : FoundFunction{};
         }
 
         if(structure != nullptr && structure->find_path(callee.name).empty() == false)
@@ -4500,7 +4731,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     const FunctionInfo*
-    find_callee(const Expression& callee)
+    find_callee(const Expression& callee, const std::vector<Argument>& arguments)
     {
         if(callee.get_type() != ExpressionType::variable_expression)
         {
@@ -4515,19 +4746,41 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto is_known = find_local(name) != nullptr || symbols.contains(name) || local_types.contains(name);
-        const auto* function = find_local(name) == nullptr ? find_symbol<FunctionInfo>(name) : nullptr;
+        const auto* functions = find_local(name) == nullptr ? find_function_symbols(name) : nullptr;
         const auto* structure = current_structure();
         if(is_known == false && structure != nullptr && structure->find_function(name).member != nullptr)
         {
             reporter->error(callee.offset, fmt::format("There is no function named '{}', write this.{}() to call the one in the struct", name, name));
         }
-        else if(function == nullptr)
+        else if(functions == nullptr)
         {
             reporter->error
             (
                 callee.offset,
                 is_known ? fmt::format("'{}' isn't a function", name) : fmt::format("There is no function named '{}'", name)
             );
+        }
+        if(functions == nullptr)
+        {
+            return nullptr;
+        }
+
+        std::vector<const FunctionDeclaration*> declarations;
+        for(const auto& x: *functions)
+        {
+            declarations.emplace_back(x.function->declaration);
+        }
+        const auto selected = find_selected_function(name, declarations, arguments, callee.offset, "");
+        if(selected.has_value() == false)
+        {
+            return nullptr;
+        }
+
+        // calling itself doesn't make a function used
+        const auto* function = (*functions)[*selected].function;
+        if(const auto usage = usage_from_function.find(function); usage != usage_from_function.end() && function != current_function)
+        {
+            usages[usage->second].is_used = true;
         }
         return function;
     }
@@ -5137,10 +5390,20 @@ check_unnamed_calls
 const FunctionInfo*
 find_main(const CheckedModule& module, Reporter* reporter)
 {
+    const auto is_named_main = [](const auto& function)
+    {
+        return function->structure == nullptr && function->declaration->name == "main";
+    };
+    const auto has_correct = std::any_of(module.functions.begin(), module.functions.end(), [&](const auto& function)
+    {
+        return is_named_main(function) && function->parameters.empty();
+    });
+
     const FunctionInfo* ret = nullptr;
     for(const auto& function: module.functions)
     {
-        if(function->structure != nullptr || function->declaration->name != "main")
+        // the others with arguments are regular functions
+        if(is_named_main(function) == false || (has_correct && function->parameters.empty() == false))
         {
             continue;
         }
@@ -5177,6 +5440,18 @@ find_main(const CheckedModule& module, Reporter* reporter)
 
 namespace cz
 {
+
+
+std::string
+signature_to_string(const FunctionDeclaration& function)
+{
+    std::string ret = function.name + "(";
+    for(const auto& parameter: function.parameters)
+    {
+        ret += (parameter.argument_name.empty() ? "_" : parameter.argument_name) + ":";
+    }
+    return ret + ")";
+}
 
 
 std::string

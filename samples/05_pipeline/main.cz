@@ -6,7 +6,7 @@ struct Range { from_value: int; to_value: int; }
 // pipelines also work in consts
 const limit = 5 |> $ * $;
 
-func clamp(value: int, range: Range): int
+func clamp(value: int, to range: Range): int
 {
     if(value < range.from_value) return range.from_value;
     if(value > range.to_value) return range.to_value;
@@ -15,13 +15,13 @@ func clamp(value: int, range: Range): int
 
 func double(value: int): int { return value * 2; }
 
-proc add_and_show(mut total: int, value: int)
+proc add_and_show(mut total: int, _ value: int)
 {
     total += value;
     total |> string_from_int |> print("total: " + $ + "\n");
 }
 
-proc replace(mut range: Range, other: Range)
+proc replace(mut range: Range, with other: Range)
 {
     range.from_value = 0;
     range.to_value = other.to_value + other.from_value;
@@ -29,10 +29,10 @@ proc replace(mut range: Range, other: Range)
 
 proc main()
 {
-    // the same as print(string_from_int(clamp(double(20), Range{...})) + "\n")
+    // the same as print(string_from_int(clamp(double(20), to: Range{...})) + "\n")
     20
         |> double
-        |> clamp($, Range{from_value: 0, to_value: limit})
+        |> clamp($, to: Range{from_value: 0, to_value: limit})
         |> string_from_int($) + "\n"
         |> print;
 
@@ -45,6 +45,6 @@ proc main()
 
     // $ is a copy, so it doesn't change when the variable does
     var range = Range{from_value: 3, to_value: 4};
-    range |> replace(mut range, $);
+    range |> replace(mut range, with: $);
     range.to_value |> string_from_int |> print($ + "\n");
 }

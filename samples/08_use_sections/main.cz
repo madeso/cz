@@ -5,7 +5,7 @@ struct Range { start: int; end: int; }
 
 enum union Shape { Square { side: int }, Empty {} }
 
-proc print_int(name: string, value: int)
+proc print_int(name: string, _ value: int)
 {
     print(name + ": " + string_from_int(value) + "\n");
 }
