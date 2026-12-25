@@ -27,13 +27,6 @@ struct ImportDeclaration
     std::vector<ImportedName> names;
 };
 
-struct FieldDeclaration
-{
-    std::string name;
-    Offset offset;
-    TypeName type;
-};
-
 struct StructDeclaration
 {
     std::vector<Attribute> attributes;
@@ -89,6 +82,10 @@ struct FunctionDeclaration
     std::vector<ParameterDeclaration> parameters;
     std::optional<TypeName> return_type;
     std::optional<std::vector<std::shared_ptr<Statement>>> body; // nullopt if there is only a declaration
+
+    // declared anywhere in the body, can be used in all of it
+    std::vector<StructDeclaration> structs;
+    std::vector<UnionDeclaration> unions;
 };
 
 /// The content of a single file.

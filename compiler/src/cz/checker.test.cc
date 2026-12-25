@@ -177,6 +177,249 @@ TEST_CASE("checker structs", "[checker]")
 }
 
 
+TEST_CASE("checker anonymous structs", "[checker]")
+{
+    const std::string f = "func f(): struct { x: i32; b: bool; } { return {b: true, x: 1}; }\n";
+    const auto check_with_f = [&f](const std::string& body)
+    {
+        return check_errors(f + "func main() { " + body + " }");
+    };
+
+    CHECK(StringEq(check_with_f("mut a = f(); a.x += 2; a = f(); a = ({x: 3, b: a.b}); let c: i32 = a.x;"), {}));
+    CHECK(StringEq(check_with_f("mut a = f(); a = 1 |> {x: 3, b: $ == 1}; let c = f().x;"), {}));
+
+    // the content
+    CHECK(StringEq(check_with_f("let a = f().y;"), {"main.cz:2:27 There is no field named 'y' in struct { x: i32; b: bool; }"}));
+    CHECK(StringEq(check_errors("func f(): struct { x: int; } { return {}; } func main() { f(); }"),
+        {"main.cz:1:39 The field 'x' needs a value"}));
+    CHECK(StringEq(check_errors("func f(): struct { x: int; } { return {x: true, y: 1}; } func main() { f(); }"),
+    {
+        "main.cz:1:43 Expected i64 but found bool",
+        "main.cz:1:49 There is no field named 'y' in struct { x: i64; }"
+    }));
+    CHECK(StringEq(check_errors("func f(): struct { x: int; x: Unknown; } { return {x: 1}; } func main() { f(); }"),
+        {"main.cz:1:28 There is already a field named 'x'"}));
+    CHECK(StringEq(check_errors("func f(): struct { x: Unknown; } { return {x: 1}; } func main() { f(); }"),
+        {"main.cz:1:23 There is no type named 'Unknown'"}));
+
+    // the type needs to be known
+    CHECK(StringEq(check_with_f("let a = {x: 1};"), {"main.cz:2:23 It isn't known what struct this is, add the name before '{' or write the type"}));
+    CHECK(StringEq(check_with_f("let a: int = {x: 1};"), {"main.cz:2:28 Expected i64 but found a struct without a name"}));
+    CHECK(StringEq(check_errors("struct S { x: int; } func main() { let a: S = {x: 1}; }"),
+        {"main.cz:1:47 The struct has a name, add 'S' before '{'"}));
+
+    // the struct belongs to the function
+    CHECK(StringEq(check_errors("func f(): struct { x: int; } { return {x: 1}; } func g(): struct { x: int; } { return f(); } func main() { g(); }"),
+    {
+        "main.cz:1:87 Expected struct { x: i64; } but found struct { x: i64; }",
+        "main.cz:1:11 note: this is a new type, even if the fields are the same. Use #auto to get the type from the value, or give the struct a name"
+    }));
+    CHECK(StringEq(check_with_f("let a: f = f();"), {"main.cz:2:22 There is no type named 'f'"}));
+    CHECK(StringEq(check_errors("func main(): struct { x: int; } { return {x: 1}; }"), {"main.cz:1:6 'main' can only return i32, i64 or nothing"}));
+    CHECK(StringEq(check_errors("func f(): struct { x: int; } {} func main() { f(); }"), {"main.cz:1:6 'f' doesn't always return a value"}));
+}
+
+
+
+TEST_CASE("checker anonymous structs in parameters and variables", "[checker]")
+{
+    CHECK(StringEq(check_errors
+    (
+        "const c: struct { x: int; } = {x: 1};\n"
+        "func f(p: struct { x: int; }): int { return p.x; }\n"
+        "func main() { mut a: struct { x: int; } = {x: f({x: 1})}; a = {x: c.x}; let b: #auto = a; a = b; }"
+    ), {}));
+
+    CHECK(StringEq(check_errors("func f(p: struct { x: int; }): int { return p.x; } func main() { let a: struct { x: int; } = {x: 1}; f(a); }"),
+    {
+        "main.cz:1:104 Expected struct { x: i64; } but found struct { x: i64; }",
+        "main.cz:1:73 note: this is a new type, even if the fields are the same. Use #auto to get the type from the value, or give the struct a name"
+    }));
+    CHECK(StringEq(check_errors("proc f(mut p: struct { x: int; }) { p.x = 1; } func main() {}"),
+        {"main.cz:1:15 The struct needs a name since 'p' is mut, or there can't be a variable to call 'f' with"}));
+    CHECK(StringEq(check_errors("func main() { let a: struct { x: int; } = {x: true}; }"), {"main.cz:1:47 Expected i64 but found bool"}));
+    CHECK(StringEq(check_errors("func main() { let a: #auto = {x: 1}; }"),
+        {"main.cz:1:30 It isn't known what struct this is, add the name before '{' or write the type"}));
+}
+
+
+TEST_CASE("checker anonymous structs in fields", "[checker]")
+{
+    CHECK(StringEq(check_errors
+    (
+        "struct S { a: struct { x: struct { t: T; }; }; b: struct { x: int; }; } struct T { y: i32; }\n"
+        "enum union U { V { a: struct { x: int; } } }\n"
+        "func main()\n"
+        "{\n"
+        "  mut s = S{a: {x: {t: T{y: 1}}}, b: {x: 2}}; s.a.x.t.y = 3; s.b = {x: 4}; let b = s.b; s.b = b;\n"
+        "  let u: U = U.V{a: {x: b.x}}; switch(u) { case V: s.b.x = u.a.x; }\n"
+        "}"
+    ), {}));
+
+    CHECK(StringEq(check_errors("struct A { a: struct { x: int; }; b: struct { x: int; }; } func main() { mut a = A{a: {x: 1}, b: {x: 1}}; a.a = a.b; }"),
+    {
+        "main.cz:1:113 Expected struct { x: i64; } but found struct { x: i64; }",
+        "main.cz:1:38 note: this is a new type, even if the fields are the same. Use #auto to get the type from the value, or give the struct a name"
+    }));
+    CHECK(StringEq(check_errors("struct A { b: struct { a: A; }; } func main() {}"), {"main.cz:1:15 This struct contains itself"}));
+}
+
+
+TEST_CASE("checker structs in functions", "[checker]")
+{
+    // can be used before the declaration and outside of the block, and different functions can use the same name
+    CHECK(StringEq(check_errors
+    (
+        "struct G { x: int; }\n"
+        "func f(): #auto { let a = A{b: B{x: 1, c: {g: G{x: 1}}}}; if(true) { struct A { b: B; } } struct B { x: int; c: struct { g: G; }; } return a; }\n"
+        "func g(): int { struct A { y: int; } return A{y: 2}.y; }\n"
+        "func main() { mut a = f(); a = f(); let b: int = a.b.c.g.x + g(); }"
+    ), {}));
+    // f is checked in the middle of main
+    CHECK(StringEq(check_errors("func main() { struct A { x: int; } let a = A{x: f().y}; let b = A{x: a.x}; } func f(): #auto { struct A { y: int; } return A{y: 1}; }"), {}));
+
+    // only in the function
+    CHECK(StringEq(check_errors("func f() { struct A {} let a = A{}; } func main() { f(); let a = A{}; }"), {"main.cz:1:66 There is no type named 'A'"}));
+    CHECK(StringEq(check_errors("func f(a: A): A { struct A {} return A{}; } func main() {}"),
+        {"main.cz:1:15 There is no type named 'A'", "main.cz:1:11 There is no type named 'A'"}));
+    CHECK(StringEq(check_errors("func main() { struct A { x: int; } let a: A = f(); } func f(): #auto { struct A { x: int; } return A{x: 1}; }"),
+    {
+        "main.cz:1:47 Expected A but found A",
+        "main.cz:1:79 note: this 'A' was found",
+        "main.cz:1:22 note: but this 'A' was expected"
+    }));
+
+    // names
+    CHECK(StringEq(check_errors("struct A {} func main() { struct A {} }"),
+        {"main.cz:1:34 'A' is already declared", "main.cz:1:8 note: declared here"}));
+    CHECK(StringEq(check_errors("func main() { struct A {} struct A {} }"),
+        {"main.cz:1:34 'A' is already declared", "main.cz:1:22 note: declared here"}));
+    CHECK(StringEq(check_errors("func main() { struct cz_a {} struct int {} }"),
+        {"main.cz:1:22 Names starting with 'cz_' are reserved for the compiler", "main.cz:1:37 'int' is a built in type"}));
+    CHECK(StringEq(check_errors("func main() { struct A {} A(); }"), {"main.cz:1:27 'A' isn't a function"}));
+
+    // content
+    CHECK(StringEq(check_errors("func main() { struct A { b: B; } struct B { a: struct { a: A; }; } }"), {"main.cz:1:48 This struct contains itself"}));
+    CHECK(StringEq(check_files({{"main.cz", "func main() { struct A {} [unused] struct B {} struct C {} let c = C{}; }"}}).warnings,
+        {"main.cz:1:22 The struct 'A' is never used", "main.cz:1:64 The variable 'c' is never used"}));
+}
+
+
+TEST_CASE("checker unions in functions", "[checker]")
+{
+    // with structs from outside, structs from the function, and its own. Can be used before the declaration.
+    CHECK(StringEq(check_errors
+    (
+        "struct G { x: int; }\n"
+        "func f(p: int): #auto {\n"
+        "  mut u: U = G{x: p}; if(p == 1) { u = L{u: V.A{}}; } if(p == 2) { u = U.I{s: {x: 1}}; }\n"
+        "  switch(u) { case G: return u.x; case L: switch(u.u) { case A: return 1; } case I(i): return i.s.x; }\n"
+        "  enum union U { G, L, I { s: struct { x: int; } } } struct L { u: V; } enum union V { A {} }\n"
+        "}\n"
+        "func g(): #auto { enum union U { A {} } let u: U = U.A{}; return u; }\n"
+        "func main() { mut u = g(); u = g(); let x: int = f(1); switch(u) { case A: } }"
+    ), {}));
+
+    // only in the function
+    CHECK(StringEq(check_errors("func f() { enum union U { A {} } let u: U = U.A{}; } func main() { f(); let u: U = U.A{}; }"),
+        {"main.cz:1:80 There is no type named 'U'", "main.cz:1:84 There is no union named 'U'"}));
+    CHECK(StringEq(check_errors("func main() { enum union U { A {} } mut u: U = U.A{}; u = f(); } func f(): #auto { enum union U { A {} } let u: U = U.A{}; return u; }"),
+    {
+        "main.cz:1:59 Expected U but found U",
+        "main.cz:1:95 note: this 'U' was found",
+        "main.cz:1:26 note: but this 'U' was expected"
+    }));
+    CHECK(StringEq(check_errors("func main() { enum union U { A {} } mut a = U.A{}; a = f(); } func f(): #auto { enum union U { A {} } return U.A{}; }"),
+    {
+        "main.cz:1:56 Expected U.A but found U.A",
+        "main.cz:1:96 note: this 'U.A' was found",
+        "main.cz:1:30 note: but this 'U.A' was expected"
+    }));
+
+    // names and content
+    CHECK(StringEq(check_errors("func main() { struct A {} enum union A { B {} } }"),
+        {"main.cz:1:38 'A' is already declared", "main.cz:1:22 note: declared here"}));
+    CHECK(StringEq(check_errors("func main() { enum union main { B {} } }"),
+        {"main.cz:1:26 'main' is already declared", "main.cz:1:6 note: declared here"}));
+    CHECK(StringEq(check_errors("func main() { enum union A {} enum union B { C, D {}, D {} } }"),
+    {
+        "main.cz:1:26 A union needs at least one variant",
+        "main.cz:1:46 There is no struct named 'C', add {} after the name to declare it here",
+        "main.cz:1:55 There is already a variant named 'D'"
+    }));
+    CHECK(StringEq(check_errors("func main() { struct A { b: B; } enum union B { A } }"), {"main.cz:1:45 'B' contains itself"}));
+    CHECK(StringEq(check_files({{"main.cz", "func main() { enum union A { B {} } [unused] enum union C { D {} } }"}}).warnings,
+        {"main.cz:1:26 The union 'A' is never used"}));
+}
+
+
+TEST_CASE("checker auto return types", "[checker]")
+{
+    // the functions can be in any order
+    CHECK(StringEq(check_errors
+    (
+        "func main() { mut a = g(1); a = f(2); a.x = same(true); let b: string = 1 |> text($); nothing(); }\n"
+        "func g(p: int): #auto { if(p == 1) return f(p); return {x: 1}; }\n"
+        "func f(p: int): struct { x: i32; } { let q = p; if(q == 1) return {x: 2}; return {x: 1}; }\n"
+        "func same(b: bool): #auto { let r: i32 = 1; if(b) return r; return 2; }\n"
+        "func text(p: int): #auto { if(p == 1) return \"\"; return p |> text($); }\n"
+        "func nothing(): #auto { return; }"
+    ), {}));
+
+    // the type can be from a variable or a parameter
+    CHECK(StringEq(check_errors
+    (
+        "func f(p: struct { x: int; }): #auto { return p; }\n"
+        "func g(): #auto { let a: struct { y: int; } = {y: 1}; return a; }\n"
+        "func main() { let a: int = f({x: 1}).x + g().y; }"
+    ), {}));
+
+    // all returns need to match
+    CHECK(StringEq(check_errors("func f(b: bool): #auto { if(b) return 1; return \"\"; } func main() { f(true); }"),
+    {
+        "main.cz:1:49 All returns in 'f' need the same type, expected i64 but found string",
+        "main.cz:1:39 note: the type is from this return"
+    }));
+    CHECK(StringEq(check_errors("func f(b: bool): #auto { if(b) return; return 1; } func main() { f(true); }"),
+    {
+        "main.cz:1:47 All returns in 'f' need the same type, expected nothing but found i64",
+        "main.cz:1:32 note: the type is from this return"
+    }));
+    CHECK(StringEq(check_errors("struct A {} enum union U { A } func f(u: U): #auto { if(true) return u; return A{}; } func main() { f(A{}); }"),
+    {
+        "main.cz:1:80 All returns in 'f' need the same type, expected U but found A",
+        "main.cz:1:70 note: the type is from this return"
+    }));
+    CHECK(StringEq(check_errors("func f(b: bool): #auto { if(b) return 1; } func main() { f(true); }"),
+        {"main.cz:1:6 'f' doesn't always return a value"}));
+
+    // the result has the type
+    CHECK(StringEq(check_errors("func main() { let a: string = f(); } func f(): #auto { return 1; }"),
+        {"main.cz:1:31 Expected string but found i64"}));
+
+    // recursion, without a known type
+    const std::string error = "depends on this call, write the type instead of #auto";
+    CHECK(StringEq(check_errors("func f(): #auto { return f(); } func main() { f(); }"),
+        {"main.cz:1:26 The return type of 'f' " + error}));
+    CHECK(StringEq(check_errors("func f(): #auto { return g(); } func g(): #auto { return f(); } func main() { f(); }"),
+        {"main.cz:1:58 The return type of 'f' " + error}));
+
+    // errors are only reported once, also when the function is called before it is declared
+    CHECK(StringEq(check_errors("func main() { let a: int = f(); f(); } func f(): #auto { return x; }"),
+        {"main.cz:1:65 There is no variable named 'x'"}));
+    // the pipeline and variables in the caller aren't used
+    CHECK(StringEq(check_errors("func main() { let a = 1; a |> f($); } func f(p: int): #auto { return a + $ + p; }"),
+    {
+        "main.cz:1:70 There is no variable named 'a'",
+        "main.cz:1:74 $ can only be used on the right side of |>"
+    }));
+
+    CHECK(StringEq(check_errors("[cpp(code: \"\")] func f(): #auto; func main() { f(); }"),
+        {"main.cz:1:27 'f' has no body, so it can't return #auto"}));
+    CHECK(StringEq(check_errors("func main(): #auto { return \"\"; }"), {"main.cz:1:6 'main' can only return i32, i64 or nothing"}));
+}
+
+
 TEST_CASE("checker unions", "[checker]")
 {
     CHECK(StringEq(check_shapes("let a = s(); switch(a) { case P: case P: case X: case C: }"),

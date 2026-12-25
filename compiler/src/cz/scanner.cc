@@ -118,6 +118,16 @@ struct Scanner
         case ':': add_token(TokenType::COLON);         break;
         case '$': add_token(TokenType::DOLLAR);        break;
 
+        // compiler hint
+        case '#':
+            while(is_alphanum_char(peek()))
+            {
+                advance();
+            }
+            if(get_lexeme() == "#auto") { add_token(TokenType::HASH_AUTO); }
+            else { report_error(fmt::format("Unknown hint '{}', expected '#auto'", get_lexeme())); }
+            break;
+
         // 1 or 2 character tokens
         case '!': add_token(match('=') ? TokenType::BANG_EQUAL : TokenType::BANG);       break;
         case '=': add_token(match('=') ? TokenType::EQUAL_EQUAL : TokenType::EQUAL);     break;

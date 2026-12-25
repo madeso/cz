@@ -45,28 +45,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
 
         for(const auto& x: module.structs)
         {
-            std::vector<std::string> children = {x.name};
-            add_fields(&children, x.fields);
-            ret.emplace_back(print_declaration("struct", x.attributes, x.is_exported, children));
+            ret.emplace_back(print_struct(x));
         }
 
         for(const auto& x: module.unions)
         {
-            std::vector<std::string> children = {x.name};
-            for(const auto& variant: x.variants)
-            {
-                if(variant.fields.has_value())
-                {
-                    std::vector<std::string> fields;
-                    add_fields(&fields, *variant.fields);
-                    children.emplace_back(parenthesize(variant.name, fields));
-                }
-                else
-                {
-                    children.emplace_back(variant.name);
-                }
-            }
-            ret.emplace_back(print_declaration("union", x.attributes, x.is_exported, children));
+            ret.emplace_back(print_union(x));
         }
 
         for(const auto& x: module.consts)
@@ -109,12 +93,57 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         return is_exported ? parenthesize("export", {ret}) : ret;
     }
 
+    std::string
+    print_struct(const StructDeclaration& x)
+    {
+        std::vector<std::string> children = {x.name};
+        add_fields(&children, x.fields);
+        return print_declaration("struct", x.attributes, x.is_exported, children);
+    }
+
+    std::string
+    print_union(const UnionDeclaration& x)
+    {
+        std::vector<std::string> children = {x.name};
+        for(const auto& variant: x.variants)
+        {
+            if(variant.fields.has_value())
+            {
+                std::vector<std::string> fields;
+                add_fields(&fields, *variant.fields);
+                children.emplace_back(parenthesize(variant.name, fields));
+            }
+            else
+            {
+                children.emplace_back(variant.name);
+            }
+        }
+        return print_declaration("union", x.attributes, x.is_exported, children);
+    }
+
+    std::string
+    type_to_string(const TypeName& type)
+    {
+        switch(type.kind)
+        {
+        case TypeNameKind::named: return type.scope.empty() ? type.name : type.scope + "." + type.name;
+        case TypeNameKind::automatic: return "#auto";
+        case TypeNameKind::anonymous:
+            {
+                std::vector<std::string> fields;
+                add_fields(&fields, *type.fields);
+                return parenthesize("struct", fields);
+            }
+        default: assert(false); return "???";
+        }
+    }
+
     void
     add_fields(std::vector<std::string>* children, const std::vector<FieldDeclaration>& fields)
     {
         for(const auto& field: fields)
         {
-            children->emplace_back(fmt::format("{}:{}", field.name, field.type.to_string()));
+            children->emplace_back(fmt::format("{}:{}", field.name, type_to_string(field.type)));
         }
     }
 
@@ -128,14 +157,22 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             parameters.emplace_back(fmt::format
             (
-                "{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mut ? "mut " : "", parameter.name, parameter.type.to_string()
+                "{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mut ? "mut " : "", parameter.name, type_to_string(parameter.type)
             ));
         }
         children.emplace_back(parenthesize("params", parameters));
 
         if(x.return_type)
         {
-            children.emplace_back(parenthesize("returns", {x.return_type->to_string()}));
+            children.emplace_back(parenthesize("returns", {type_to_string(*x.return_type)}));
+        }
+        for(const auto& structure: x.structs)
+        {
+            children.emplace_back(print_struct(structure));
+        }
+        for(const auto& onion: x.unions)
+        {
+            children.emplace_back(print_union(onion));
         }
         if(x.body)
         {
@@ -200,7 +237,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             x.kind == VariableKind::let_variable ? "let" :
             "const";
         const auto name = x.type.has_value()
-            ? fmt::format("{}:{}", x.name, x.type->to_string())
+            ? fmt::format("{}:{}", x.name, type_to_string(*x.type))
             : x.name;
         return parenthesize(kind, {print_attributes(x.attributes) + name, x.initializer->accept(this)});
     }
@@ -322,7 +359,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
-        std::vector<std::string> children = {x.type.to_string()};
+        std::vector<std::string> children = {x.type ? type_to_string(*x.type) : "_"};
         for(const auto& field: x.fields)
         {
             children.emplace_back(parenthesize(field.name, {field.value->accept(this)}));

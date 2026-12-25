@@ -37,18 +37,30 @@ struct Attribute
     std::vector<AttributeArgument> arguments;
 };
 
-/// A type written in the source: `name` or `scope.name`.
+struct FieldDeclaration;
+
+enum class TypeNameKind
+{
+    named, // `name` or `scope.name`
+    anonymous, // `struct { x: int; }`, declares a new struct
+    automatic // `#auto`, use the type of the value
+};
+
+/// A type written in the source
 struct TypeName
 {
     std::string scope; // name of the union for a variant, otherwise empty
     std::string name;
     Offset offset;
+    TypeNameKind kind = TypeNameKind::named;
+    std::shared_ptr<const std::vector<FieldDeclaration>> fields = nullptr; // only if anonymous
+};
 
-    std::string
-    to_string() const
-    {
-        return scope.empty() ? name : scope + "." + name;
-    }
+struct FieldDeclaration
+{
+    std::string name;
+    Offset offset;
+    TypeName type;
 };
 
 struct Argument

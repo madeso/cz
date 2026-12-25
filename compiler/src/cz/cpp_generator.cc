@@ -61,7 +61,21 @@ global_name(const std::string& module_name, const std::string& name)
 std::string
 variant_namespace(const UnionInfo& onion)
 {
-    return "cz_variants_" + onion.name;
+    return "cz_variants_" + (onion.generated_name.empty() ? onion.name : onion.generated_name);
+}
+
+
+std::string
+struct_name(const StructInfo& x)
+{
+    return x.generated_name.empty() ? cpp_name(x.name) : x.generated_name;
+}
+
+
+std::string
+union_name(const UnionInfo& x)
+{
+    return x.generated_name.empty() ? cpp_name(x.name) : x.generated_name;
 }
 
 
@@ -81,10 +95,10 @@ type_name(const Type& type)
         {
             const auto& x = *type.structure;
             return x.parent != nullptr
-                ? fmt::format("{}::{}::{}", namespace_name(x.module_name), variant_namespace(*x.parent), cpp_name(x.name))
-                : global_name(x.module_name, x.name);
+                ? fmt::format("{}::{}::{}", namespace_name(x.module_name), variant_namespace(*x.parent), struct_name(x))
+                : fmt::format("{}::{}", namespace_name(x.module_name), struct_name(x));
         }
-    case TypeKind::onion:     return global_name(type.onion->module_name, type.onion->name);
+    case TypeKind::onion:     return fmt::format("{}::{}", namespace_name(type.onion->module_name), union_name(*type.onion));
     default:                  assert(false && "types with errors can't be generated"); return "???";
     }
 }
@@ -252,7 +266,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.begin();
         }
 
-        out.line(fmt::format("struct {}", cpp_name(x.name)));
+        out.line(fmt::format("struct {}", struct_name(x)));
         out.begin();
         for(const auto& field: x.fields)
         {
@@ -269,7 +283,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     generate_type(const UnionInfo& x)
     {
-        out.line(fmt::format("using {} = std::variant", cpp_name(x.name)));
+        out.line(fmt::format("using {} = std::variant", union_name(x)));
         out.line("<");
         for(std::size_t index = 0; index < x.variants.size(); index += 1)
         {

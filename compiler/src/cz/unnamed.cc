@@ -117,6 +117,15 @@ match_call(const UnnamedCall& call, const FunctionInfo& function)
 }
 
 
+/// Is this a type that other functions can't write the type of?
+bool
+is_local(const Type& type)
+{
+    return (type.kind == TypeKind::structure && type.structure->is_local())
+        || (type.kind == TypeKind::onion && type.onion->is_local());
+}
+
+
 std::string
 parameter_to_string(const std::string& name, const Type& type, bool is_mut)
 {
@@ -125,9 +134,10 @@ parameter_to_string(const std::string& name, const Type& type, bool is_mut)
 
 
 std::string
-declaration_to_string(bool is_func, const std::string& name, const std::vector<std::string>& parameters, const std::optional<Type>& return_type)
+declaration_to_string(bool is_func, const std::string& name, const std::vector<std::string>& parameters, const std::optional<Type>& return_type, bool is_auto = false)
 {
     const auto suffix =
+        is_auto ? ": #auto" :
         return_type.has_value() == false ? ": ?" :
         return_type->kind == TypeKind::nothing ? "" :
         ": " + return_type->to_string();
@@ -434,7 +444,7 @@ suggest_declaration(const Usages& usages)
         const auto& argument = arguments[index];
         const auto is_taken = std::find(names.begin(), names.end(), argument.name) != names.end();
         names.emplace_back(argument.name.empty() || is_taken ? fmt::format("arg{}", index + 1) : argument.name);
-        parameters.emplace_back(parameter_to_string(names.back(), argument.type, argument.is_mut));
+        parameters.emplace_back(parameter_to_string(names.back(), is_local(argument.type) ? Type{} : argument.type, argument.is_mut));
         has_mut = has_mut || argument.is_mut;
     }
 
@@ -444,7 +454,8 @@ suggest_declaration(const Usages& usages)
     {
         return_type = type_from_kind(TypeKind::nothing);
     }
-    return declaration_to_string(is_func, first.name.empty() ? "new_function" : first.name, parameters, return_type);
+    const auto is_auto = return_type && is_local(*return_type);
+    return declaration_to_string(is_func, first.name.empty() ? "new_function" : first.name, parameters, return_type, is_auto);
 }
 
 

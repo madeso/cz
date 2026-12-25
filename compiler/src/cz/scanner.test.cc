@@ -34,12 +34,12 @@ namespace
 
 TEST_CASE("scanner operators", "[scanner]")
 {
-    const auto out = scan("a&&b||!c != %= -= |>$");
+    const auto out = scan("a&&b||!c != %= -= |>$ #auto");
     CHECK(StringEq(out.errors, {}));
     CHECK(StringEq(out.tokens,
     {
         "identifier \"a\"", "&& \"&&\"", "identifier \"b\"", "|| \"||\"", "! \"!\"", "identifier \"c\"",
-        "!= \"!=\"", "%= \"%=\"", "-= \"-=\"", "|> \"|>\"", "$ \"$\"", "end of file \"\""
+        "!= \"!=\"", "%= \"%=\"", "-= \"-=\"", "|> \"|>\"", "$ \"$\"", "#auto \"#auto\"", "end of file \"\""
     }));
 }
 
@@ -70,6 +70,7 @@ TEST_CASE("scanner errors", "[scanner]")
     CHECK(StringEq(scan("a | b").errors, {"main.cz:1:3 Expected '||' or '|>'"}));
     CHECK(StringEq(scan("\n  \"abc\nd").errors, {"main.cz:2:3 Unterminated string"}));
     CHECK(StringEq(scan("\"a\\qb\"").errors, {"main.cz:1:3 Unknown escape sequence"}));
+    CHECK(StringEq(scan("a #b").errors, {"main.cz:1:3 Unknown hint '#b', expected '#auto'"}));
     CHECK(StringEq(scan("a /* b").errors, {"main.cz:1:3 Unterminated comment"}));
     CHECK(StringEq(scan("\xc3\xa5 @").errors, {"main.cz:1:1 Unexpected character", "main.cz:1:4 Unexpected character"}));
     CHECK(StringEq(scan("99999999999999999999").errors, {"main.cz:1:1 Number is too large"}));

@@ -7,21 +7,23 @@ importedName   -> attributes* IDENTIFIER ;
 struct         -> "struct" IDENTIFIER "{" ( field ";" )* "}" ;
 union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
-field          -> IDENTIFIER ":" type ;
+field          -> IDENTIFIER ":" ( type | anonymous ) ;
 type           -> IDENTIFIER ( "." IDENTIFIER )? ;
 
-function       -> ( "func" | "proc" ) IDENTIFIER "(" parameters? ")" ( ":" type )? ( block | ";" ) ;
+function       -> ( "func" | "proc" ) IDENTIFIER "(" parameters? ")" ( ":" newType )? ( block | ";" ) ;
+anonymous      -> "struct" "{" ( field ";" )* "}" ;
+newType        -> type | anonymous | "#auto" ;
 parameters     -> parameter ( "," parameter )* ;
-parameter      -> attributes* "mut"? IDENTIFIER ":" type ;
+parameter      -> attributes* "mut"? IDENTIFIER ":" ( type | anonymous ) ;
 attributes     -> "[" attribute ( "," attribute )* "]" ;
 attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )? ;
 attributeArg   -> IDENTIFIER ":" literal ;
 
 block          -> "{" blockItem* "}" ;
-blockItem      -> attributes* ( varDecl | constDecl ) | statement ;
+blockItem      -> attributes* ( varDecl | constDecl | struct | union ) | statement ;
 varDecl        -> ( "mut" | "let" ) variable ;
 constDecl      -> "const" variable ;
-variable       -> IDENTIFIER ( ":" type )? "=" expression ";" ;
+variable       -> IDENTIFIER ( ":" newType )? "=" expression ";" ;
 
 statement      -> ifStmt | whileStmt | switchStmt | returnStmt | assignStmt | exprStmt | block ;
 ifStmt         -> "if" "(" expression ")" statement ( "else" statement )? ;
@@ -46,6 +48,6 @@ arguments      -> argument ( "," argument )* ;
 argument       -> "mut"? expression ;
 primary        -> literal | structLiteral | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
 unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
-structLiteral  -> type "{" ( fieldValue ( "," fieldValue )* ","? )? "}" ;
+structLiteral  -> type? "{" ( fieldValue ( "," fieldValue )* ","? )? "}" ;
 fieldValue     -> IDENTIFIER ":" expression ;
 literal        -> "true" | "false" | NUMBER | STRING ;

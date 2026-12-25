@@ -162,14 +162,22 @@ struct Parser
         auto ret = StructDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
 
         consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
+        ret.fields = parse_struct_fields();
+
+        return ret;
+    }
+
+    std::vector<FieldDeclaration>
+    parse_struct_fields()
+    {
+        std::vector<FieldDeclaration> fields;
         while(check(TokenType::RIGHT_BRACE) == false)
         {
-            ret.fields.emplace_back(parse_field());
+            fields.emplace_back(parse_field());
             consume_semicolon("struct field");
         }
         consume(TokenType::RIGHT_BRACE, "Expected '}' after struct fields");
-
-        return ret;
+        return fields;
     }
 
     FieldDeclaration
@@ -177,7 +185,7 @@ struct Parser
     {
         const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
         consume(TokenType::COLON, "Expected ':' after field name");
-        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type()};
+        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field)};
     }
 
     UnionDeclaration
@@ -224,8 +232,37 @@ struct Parser
         return ret;
     }
 
+    enum class TypeUse
+    {
+        field, parameter, variable, return_type
+    };
+
+    /// Parse a type that is after a :
     TypeName
-    parse_type()
+    parse_type(TypeUse use)
+    {
+        if(match({TokenType::STRUCT}))
+        {
+            const auto start = previous_offset();
+            consume(TokenType::LEFT_BRACE, "Expected '{' after struct");
+            auto fields = std::make_shared<std::vector<FieldDeclaration>>(parse_struct_fields());
+            return TypeName{"", "", offset_start_end(start, previous_offset()), TypeNameKind::anonymous, std::move(fields)};
+        }
+
+        if(match({TokenType::HASH_AUTO}))
+        {
+            if(use == TypeUse::field || use == TypeUse::parameter)
+            {
+                error(previous_offset(), "#auto can only be used for variables and return types");
+            }
+            return TypeName{"", "", previous_offset(), TypeNameKind::automatic};
+        }
+
+        return parse_named_type();
+    }
+
+    TypeName
+    parse_named_type()
     {
         const auto& first = consume(TokenType::IDENTIFIER, "Expected type");
         if(match({TokenType::DOT}))
@@ -303,7 +340,7 @@ struct Parser
         const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected {} name", kind_name));
         auto ret = FunctionDeclaration
         {
-            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt
+            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}
         };
 
         consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {} name", kind_name));
@@ -317,7 +354,7 @@ struct Parser
                 consume(TokenType::COLON, "Expected ':' after parameter name");
                 ret.parameters.emplace_back(ParameterDeclaration
                 {
-                    std::move(parameter_attributes), is_mut, std::string{parameter.lexeme}, parameter.offset, parse_type()
+                    std::move(parameter_attributes), is_mut, std::string{parameter.lexeme}, parameter.offset, parse_type(TypeUse::parameter)
                 });
             } while(match({TokenType::COMMA}));
         }
@@ -325,13 +362,18 @@ struct Parser
 
         if(match({TokenType::COLON}))
         {
-            ret.return_type = parse_type();
+            ret.return_type = parse_type(TypeUse::return_type);
         }
 
         if(match({TokenType::SEMICOLON}) == false)
         {
             consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
+            // there could be some left after a error
+            local_structs.clear();
+            local_unions.clear();
             ret.body = parse_block_to_statements();
+            ret.structs = std::move(local_structs);
+            ret.unions = std::move(local_unions);
         }
 
         return ret;
@@ -350,7 +392,7 @@ struct Parser
         std::optional<TypeName> type;
         if(match({TokenType::COLON}))
         {
-            type = parse_type();
+            type = parse_type(TypeUse::variable);
         }
 
         consume(TokenType::EQUAL, "Expected '=', variables need a initial value");
@@ -364,8 +406,9 @@ struct Parser
         );
     }
 
+    /// Returns null if it was a struct or union, those belong to the function
     std::shared_ptr<Statement>
-    parse_statement_or_variable()
+    parse_statement_or_declaration()
     {
         auto attributes = parse_attributes();
         const auto has_attributes = attributes.empty() == false;
@@ -374,9 +417,20 @@ struct Parser
         if(match({TokenType::LET})) { return parse_var_declaration(std::move(attributes), VariableKind::let_variable); }
         if(match({TokenType::CONST})) { return parse_var_declaration(std::move(attributes), VariableKind::const_variable); }
 
+        if(match({TokenType::STRUCT}))
+        {
+            local_structs.emplace_back(parse_struct(std::move(attributes), false));
+            return nullptr;
+        }
+        if(match({TokenType::ENUM}))
+        {
+            local_unions.emplace_back(parse_union(std::move(attributes), false));
+            return nullptr;
+        }
+
         if(has_attributes)
         {
-            throw error(peek().offset, fmt::format("Expected a variable after the attributes but found {}", token_to_string(peek())));
+            throw error(peek().offset, fmt::format("Expected a variable, struct or union after the attributes but found {}", token_to_string(peek())));
         }
 
         return parse_statement();
@@ -486,11 +540,19 @@ struct Parser
     parse_statements()
     {
         std::vector<std::shared_ptr<Statement>> statements;
-        while(check(TokenType::RIGHT_BRACE) == false && check(TokenType::CASE) == false && is_at_declaration_or_end() == false)
+        const auto is_at_statement = [this]()
+        {
+            return check(TokenType::STRUCT) || check(TokenType::ENUM)
+                || (check(TokenType::RIGHT_BRACE) == false && check(TokenType::CASE) == false && is_at_declaration_or_end() == false);
+        };
+        while(is_at_statement())
         {
             try
             {
-                statements.emplace_back(parse_statement_or_variable());
+                if(auto statement = parse_statement_or_declaration())
+                {
+                    statements.emplace_back(std::move(statement));
+                }
             }
             catch(const ParseError&)
             {
@@ -731,7 +793,10 @@ struct Parser
                 ;
             if(is_struct || is_variant)
             {
-                return parse_struct_literal();
+                auto type = parse_named_type();
+                const auto start = type.offset;
+                consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
+                return parse_struct_literal(start, std::move(type));
             }
 
             const auto& name = advance();
@@ -752,6 +817,11 @@ struct Parser
             );
         }
 
+        if(match({TokenType::LEFT_BRACE}))
+        {
+            return parse_struct_literal(previous_offset(), std::nullopt);
+        }
+
         if(match({TokenType::DOLLAR}))
         {
             return std::make_shared<PlaceholderExpression>(previous_offset(), new_expr());
@@ -768,14 +838,11 @@ struct Parser
         throw error(peek().offset, fmt::format("Expected expression but found {}", token_to_string(peek())));
     }
 
+    /// parse the fields, without a type it depends on where the literal is used
     std::shared_ptr<Expression>
-    parse_struct_literal()
+    parse_struct_literal(const Offset& start, std::optional<TypeName> type)
     {
-        auto type = parse_type();
-        const auto start = type.offset;
-
         std::vector<FieldInitializer> fields;
-        consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
         while(check(TokenType::RIGHT_BRACE) == false)
         {
             const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
@@ -894,7 +961,7 @@ struct Parser
     // --------------------------------------------------------------------------------------------
     // error recovery
 
-    /// tokens that only can be used outside of functions
+    /// tokens that only can be used outside of functions, except for struct and enum
     bool
     is_at_declaration_or_end() const
     {
@@ -963,6 +1030,10 @@ struct Parser
     }
 
     bool has_unnamed_calls = false;
+
+    // in the current function
+    std::vector<StructDeclaration> local_structs;
+    std::vector<UnionDeclaration> local_unions;
 
     std::optional<std::size_t> last_synchronize; // where the last error recovery ended
 };

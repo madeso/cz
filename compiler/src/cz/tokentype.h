@@ -17,6 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, SEMICOLON, COLON, DOLLAR,
+        HASH_AUTO,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -59,6 +60,7 @@ namespace cz
         case TokenType::SEMICOLON:      return ";";
         case TokenType::COLON:          return ":";
         case TokenType::DOLLAR:         return "$";
+        case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::BANG:           return "!";
         case TokenType::BANG_EQUAL:     return "!=";
         case TokenType::EQUAL:          return "=";

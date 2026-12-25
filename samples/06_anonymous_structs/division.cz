@@ -1,0 +1,4 @@
+export func divide(value: int, by: int): struct { quotient: int; rest: int; }
+{
+    return {quotient: value / by, rest: value % by};
+}

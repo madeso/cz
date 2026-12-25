@@ -53,10 +53,16 @@ struct FieldInfo
 struct StructInfo
 {
     std::string module_name;
-    std::string name;
+    std::string name; // empty for a anonymous struct
     Offset offset;
     const UnionInfo* parent; // the union this was declared in, or null
+    std::string generated_name; // set if the name can't be used in the generated code, since it is anonymous or local to a function
     std::vector<FieldInfo> fields;
+
+    bool is_anonymous() const;
+
+    /// Can the name only be used in the function it was declared in, or not at all?
+    bool is_local() const;
 
     const FieldInfo* find_field(const std::string& field_name) const;
 };
@@ -66,7 +72,10 @@ struct UnionInfo
     std::string module_name;
     std::string name;
     Offset offset;
+    std::string generated_name; // set if this is local to a function
     std::vector<const StructInfo*> variants;
+
+    bool is_local() const;
 
     std::optional<std::size_t> find_variant(const std::string& variant_name) const;
     std::optional<std::size_t> find_variant(const StructInfo* structure) const;

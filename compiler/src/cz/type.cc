@@ -29,6 +29,15 @@ Type::to_string() const
     case TypeKind::boolean:   return "bool";
     case TypeKind::string:    return "string";
     case TypeKind::structure:
+        if(structure->is_anonymous())
+        {
+            std::string ret = "struct { ";
+            for(const auto& field: structure->fields)
+            {
+                ret += field.name + ": " + field.type.to_string() + "; ";
+            }
+            return ret + "}";
+        }
         return structure->parent != nullptr
             ? structure->parent->name + "." + structure->name
             : structure->name;
@@ -36,6 +45,11 @@ Type::to_string() const
     default:                  assert(false); return "???";
     }
 }
+
+
+bool StructInfo::is_anonymous() const { return name.empty(); }
+bool StructInfo::is_local() const { return generated_name.empty() == false || (parent != nullptr && parent->is_local()); }
+bool UnionInfo::is_local() const { return generated_name.empty() == false; }
 
 
 const FieldInfo*

@@ -341,7 +341,7 @@ write_code
             {
                 "StructLiteral",
                 {
-                    {"TypeName", "type"},
+                    {"std::optional<TypeName>", "type"},
                     {"std::vector<FieldInitializer>", "fields"}
                 }
             }

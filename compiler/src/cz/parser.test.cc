@@ -121,13 +121,50 @@ TEST_CASE("parser statements", "[parser]")
 }
 
 
+TEST_CASE("parser anonymous structs", "[parser]")
+{
+    CHECK(StringEq(parse("func f(): struct { x: int; y: S; } { return {x: 1, y: S{}}; }").ast,
+        "(module (func f (params) (returns (struct x:int y:S)) ({} (return (new _ (x 1) (y (new S)))))))"));
+    CHECK(StringEq(parse("func f(): struct {};").ast, "(module (func f (params) (returns (struct))))"));
+    CHECK(StringEq(parse_body("a |> {x: $};"), "(expr (|> (get a) (new _ (x $))))"));
+
+    // a statement that starts with { is still a block
+    CHECK(StringEq(parse_body("{ a; }"), "({} (expr (get a)))"));
+
+    CHECK(StringEq(parse("func f(a: struct { x: int; }): #auto {}").ast,
+        "(module (func f (params a:(struct x:int)) (returns #auto) ({})))"));
+    CHECK(StringEq(parse_body("let a: struct { x: int; } = b; mut c: #auto = d;"),
+        "(let a:(struct x:int) (get b)) (mut c:#auto (get d))"));
+
+    CHECK(StringEq(parse("struct S { a: struct { x: struct { y: int; }; }; }").ast, "(module (struct S a:(struct x:(struct y:int))))"));
+    CHECK(StringEq(parse("enum union U { V { a: struct { x: int; } } }").ast, "(module (union U (V a:(struct x:int))))"));
+
+    const std::string auto_error = "#auto can only be used for variables and return types";
+    CHECK(StringEq(parse("struct S { a: #auto; }").errors, {"main.cz:1:15 " + auto_error}));
+    CHECK(StringEq(parse("func f(a: #auto) {}").errors, {"main.cz:1:11 " + auto_error}));
+}
+
+
+TEST_CASE("parser structs in functions", "[parser]")
+{
+    CHECK(StringEq(parse("func f() { a(); struct A { x: int; } if(b) { [unused] struct B {} } } func g() {}").ast,
+        "(module (func f (params) (struct A x:int) (struct [(unused)] B) ({} (expr (call (get a))) (if (get b) ({})))) (func g (params) ({})))"));
+    CHECK(StringEq(parse("func f() { enum union U { A, B { x: int } } [unused] enum union V { A } }").ast,
+        "(module (func f (params) (union U A (B x:int)) (union [(unused)] V A) ({})))"));
+    CHECK(StringEq(parse("func f() { struct 1 {}").errors,
+        {"main.cz:1:19 Expected struct name but found '1'"}));
+    CHECK(StringEq(parse("func f() { export struct A {} }").errors,
+        {"main.cz:1:12 Expected '}' after block but found 'export'", "main.cz:1:31 Expected a declaration but found '}'"}));
+}
+
+
 TEST_CASE("parser errors", "[parser]")
 {
     CHECK(StringEq(parse_body("let a = 1 return a;"), "main.cz:1:20 Missing ';' after variable declaration\n"));
     CHECK(StringEq(parse_body("let a;"), "main.cz:1:16 Expected '=', variables need a initial value but found ';'\n"));
     CHECK(StringEq(parse_body("return +;"), "main.cz:1:18 Expected expression but found '+'\n"));
     CHECK(StringEq(parse("from a b;").errors, {"main.cz:1:8 Expected 'import' or 'export' after module name but found 'b'"}));
-    CHECK(StringEq(parse_body("[unused] return;"), "main.cz:1:20 Expected a variable after the attributes but found 'return'\n"));
+    CHECK(StringEq(parse_body("[unused] return;"), "main.cz:1:20 Expected a variable, struct or union after the attributes but found 'return'\n"));
     CHECK(StringEq(parse("export from a import b;").errors, {"main.cz:1:8 Expected a declaration but found 'from'"}));
     CHECK(StringEq(parse("let a = 1;").errors, {"main.cz:1:1 Only const variables are allowed outside of functions"}));
     CHECK(StringEq(parse("func f() {").errors, {"main.cz:1:11 Expected '}' after block but found end of file"}));
@@ -162,7 +199,7 @@ TEST_CASE("parser never gets stuck", "[parser]")
     // cut a valid program everywhere, and remove each token
     const std::string source =
         "from a import b; from a export c; struct A { x: int; } enum union B { A, C { y: int } } [cpp(code: \"\")] proc p(mut a: A);"
-        "[unused] export func f([unused] b: B): int { [unused] let u = 1; switch(b) { case A: return A{x: 1}.x; case C(c): if(true) { return 2; } else while(1 < 2) f(b); } }";
+        "[unused] export func f([unused] b: B): int { [unused] let u = 1; switch(b) { case A: return A{x: 1}.x; case C(c): if(true) { return 2; } else while(1 < 2) f(b); } struct L { s: struct { z: int; }; } enum union M { L, N {} } }";
     for(std::size_t index = 0; index < source.size(); index += 1)
     {
         CollectErrors errors;

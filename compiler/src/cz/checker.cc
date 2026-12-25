@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <unordered_set>
+#include <utility>
 
 #include <fmt/format.h>
 
@@ -191,6 +192,28 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     bool narrow_pipelines;
     const Expression* unused_value = nullptr; // a call that is used as a statement
 
+    std::size_t next_type_id = 0; // for types that need a generated name
+    bool can_sort_types = false; // is everything that a new type could contain already sorted?
+
+    struct LocalType
+    {
+        SymbolEntry entry;
+        std::optional<std::size_t> usage;
+    };
+    std::map<std::string, LocalType> local_types; // declared in the current function
+
+    enum class CheckStatus { checking, checked };
+    std::unordered_map<const FunctionInfo*, CheckStatus> function_status;
+
+    /// What is known about the type of a function that returns #auto
+    struct AutoReturn
+    {
+        Type type; // error if it isn't known yet
+        std::optional<Offset> offset; // the return that decided the type
+        bool has_error = false;
+    };
+    AutoReturn auto_return; // for the current function
+
 
     explicit ModuleChecker(Reporter* r, const std::map<std::string, ModuleExports>& e, CheckedModule* m, bool is_main, bool narrow)
         : reporter(r)
@@ -351,6 +374,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     const T*
     find_symbol(const std::string& name)
     {
+        if(const auto local = local_types.find(name); local != local_types.end())
+        {
+            const auto* type = std::get_if<const T*>(&local->second.entry.symbol);
+            if(type == nullptr)
+            {
+                return nullptr;
+            }
+            if(local->second.usage)
+            {
+                usages[*local->second.usage].is_used = true;
+            }
+            return *type;
+        }
+
         const auto found = symbols.find(name);
         if(found == symbols.end())
         {
@@ -426,10 +463,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     StructInfo*
-    add_struct(const std::string& name, const Offset& offset, const UnionInfo* parent)
+    add_struct(const std::string& name, const Offset& offset, const UnionInfo* parent, std::string generated_name = "")
     {
-        result->structs.emplace_back(std::make_unique<StructInfo>(StructInfo{module.name, name, offset, parent, {}}));
+        result->structs.emplace_back(std::make_unique<StructInfo>(StructInfo{module.name, name, offset, parent, std::move(generated_name), {}}));
         return result->structs.back().get();
+    }
+
+    UnionInfo*
+    add_union(const std::string& name, const Offset& offset, std::string generated_name = "")
+    {
+        result->unions.emplace_back(std::make_unique<UnionInfo>(UnionInfo{module.name, name, offset, std::move(generated_name), {}}));
+        return result->unions.back().get();
     }
 
     // the infos that belong to the declarations in the module
@@ -448,8 +492,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         for(const auto& x: module.unions)
         {
-            result->unions.emplace_back(std::make_unique<UnionInfo>(UnionInfo{module.name, x.name, x.offset, {}}));
-            auto* info = result->unions.back().get();
+            auto* info = add_union(x.name, x.offset);
             declared_unions.emplace_back(info);
             declare_type("union", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes));
         }
@@ -458,69 +501,116 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     resolve_types()
     {
-        // all variants need to be known before a field can refer to one
-        std::vector<std::pair<StructInfo*, const std::vector<FieldDeclaration>*>> structs;
+        Structs structs;
         for(std::size_t index = 0; index < declared_structs.size(); index += 1)
         {
             structs.emplace_back(declared_structs[index], &module.structs[index].fields);
         }
-
+        Unions unions;
         for(std::size_t index = 0; index < declared_unions.size(); index += 1)
         {
-            const auto& declaration = module.unions[index];
-            auto* info = declared_unions[index];
-
-            if(declaration.variants.empty())
-            {
-                reporter->error(declaration.offset, "A union needs at least one variant");
-            }
-
-            for(const auto& variant: declaration.variants)
-            {
-                if(info->find_variant(variant.name))
-                {
-                    reporter->error(variant.offset, fmt::format("There is already a variant named '{}'", variant.name));
-                }
-                else if(variant.fields)
-                {
-                    check_name(variant.name, variant.offset);
-                    auto* structure = add_struct(variant.name, variant.offset, info);
-                    structs.emplace_back(structure, &*variant.fields);
-                    info->variants.emplace_back(structure);
-                }
-                else if(const auto* structure = find_symbol<StructInfo>(variant.name); structure != nullptr)
-                {
-                    info->variants.emplace_back(structure);
-                }
-                else
-                {
-                    reporter->error
-                    (
-                        variant.offset,
-                        fmt::format("There is no struct named '{}', add {{}} after the name to declare it here", variant.name)
-                    );
-                }
-            }
+            unions.emplace_back(declared_unions[index], &module.unions[index]);
         }
+        resolve_structs_and_unions(std::move(structs), unions);
+    }
 
+    using Structs = std::vector<std::pair<StructInfo*, const std::vector<FieldDeclaration>*>>;
+    using Unions = std::vector<std::pair<UnionInfo*, const UnionDeclaration*>>;
+
+    void
+    resolve_structs_and_unions(Structs structs, const Unions& unions)
+    {
+        // all variants need to be known before a field can refer to one
+        for(const auto& [info, declaration]: unions)
+        {
+            resolve_variants(info, *declaration, &structs);
+        }
         for(const auto& [info, fields]: structs)
         {
-            for(const auto& field: *fields)
+            resolve_fields(info, *fields);
+        }
+    }
+
+    /// The variants that are declared in the union are added to structs
+    void
+    resolve_variants(UnionInfo* info, const UnionDeclaration& declaration, Structs* structs)
+    {
+        if(declaration.variants.empty())
+        {
+            reporter->error(declaration.offset, "A union needs at least one variant");
+        }
+
+        for(const auto& variant: declaration.variants)
+        {
+            if(info->find_variant(variant.name))
             {
-                check_name(field.name, field.offset);
-                if(info->find_field(field.name) != nullptr)
-                {
-                    reporter->error(field.offset, fmt::format("There is already a field named '{}'", field.name));
-                    continue;
-                }
-                info->fields.emplace_back(FieldInfo{field.name, resolve_type(field.type)});
+                reporter->error(variant.offset, fmt::format("There is already a variant named '{}'", variant.name));
+            }
+            else if(variant.fields)
+            {
+                check_name(variant.name, variant.offset);
+                auto* structure = add_struct(variant.name, variant.offset, info);
+                structs->emplace_back(structure, &*variant.fields);
+                info->variants.emplace_back(structure);
+            }
+            else if(const auto* structure = find_symbol<StructInfo>(variant.name); structure != nullptr)
+            {
+                info->variants.emplace_back(structure);
+            }
+            else
+            {
+                reporter->error
+                (
+                    variant.offset,
+                    fmt::format("There is no struct named '{}', add {{}} after the name to declare it here", variant.name)
+                );
             }
         }
+    }
+
+    void
+    resolve_fields(StructInfo* info, const std::vector<FieldDeclaration>& fields)
+    {
+        for(const auto& field: fields)
+        {
+            check_name(field.name, field.offset);
+            if(info->find_field(field.name) != nullptr)
+            {
+                reporter->error(field.offset, fmt::format("There is already a field named '{}'", field.name));
+                continue;
+            }
+            info->fields.emplace_back(FieldInfo{field.name, resolve_or_declare_type(field.type, field.name)});
+        }
+    }
+
+    /// For types that can be a anonymous struct. The name of what has the type is only used in the generated code.
+    Type
+    resolve_or_declare_type(const TypeName& type, const std::string& name, bool is_return_type = false)
+    {
+        if(type.kind != TypeNameKind::anonymous)
+        {
+            return resolve_type(type);
+        }
+
+        auto* structure = add_struct("", type.offset, nullptr, is_return_type ? "cz_result_" + name : new_type_name("struct", name));
+        resolve_fields(structure, *type.fields);
+        if(can_sort_types)
+        {
+            sort_type(structure);
+        }
+        return type_from_struct(structure);
+    }
+
+    std::string
+    new_type_name(std::string_view kind, const std::string& name)
+    {
+        return fmt::format("cz_{}_{}_{}", kind, next_type_id++, name);
     }
 
     Type
     resolve_type(const TypeName& type)
     {
+        assert(type.kind == TypeNameKind::named);
         if(type.scope.empty() == false)
         {
             const auto* onion = find_symbol<UnionInfo>(type.scope);
@@ -556,6 +646,77 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& x: result->structs) { sort_type(x.get()); }
         for(const auto& x: result->unions) { sort_type(x.get()); }
+        can_sort_types = true;
+    }
+
+    /// The same as declaring them outside, except that only this function can use the names.
+    void
+    declare_local_types(const FunctionDeclaration& function)
+    {
+        const auto first_struct = result->structs.size();
+        const auto first_union = result->unions.size();
+
+        Structs structs;
+        for(const auto& x: function.structs)
+        {
+            if(can_declare_local_type(x.name, x.offset))
+            {
+                auto* info = add_struct(x.name, x.offset, nullptr, new_type_name("struct", x.name));
+                structs.emplace_back(info, &x.fields);
+                add_local_type("struct", x.name, x.offset, info, check_attributes(x.attributes));
+            }
+        }
+
+        Unions unions;
+        for(const auto& x: function.unions)
+        {
+            if(can_declare_local_type(x.name, x.offset))
+            {
+                auto* info = add_union(x.name, x.offset, new_type_name("union", x.name));
+                unions.emplace_back(info, &x);
+                add_local_type("union", x.name, x.offset, info, check_attributes(x.attributes));
+            }
+        }
+
+        // they can contain each other, so all need to be complete before they are sorted
+        can_sort_types = false;
+        resolve_structs_and_unions(std::move(structs), unions);
+        can_sort_types = true;
+
+        for(std::size_t index = first_struct; index < result->structs.size(); index += 1)
+        {
+            sort_type(result->structs[index].get());
+        }
+        for(std::size_t index = first_union; index < result->unions.size(); index += 1)
+        {
+            sort_type(result->unions[index].get());
+        }
+    }
+
+    bool
+    can_declare_local_type(const std::string& name, const Offset& offset)
+    {
+        check_name(name, offset);
+        if(find_builtin_type(name))
+        {
+            reporter->error(offset, fmt::format("'{}' is a built in type", name));
+        }
+
+        const auto local = local_types.find(name);
+        const auto* found = local != local_types.end() ? &local->second.entry : find_entry(symbols, name);
+        if(found != nullptr)
+        {
+            reporter->error(offset, fmt::format("'{}' is already declared", name));
+            reporter->note(found->offset, "declared here");
+        }
+        return found == nullptr;
+    }
+
+    void
+    add_local_type(std::string_view kind, const std::string& name, const Offset& offset, Symbol symbol, bool is_unused)
+    {
+        const auto usage = is_unused ? std::nullopt : std::optional{add_usage(fmt::format("The {} '{}'", kind, name), offset)};
+        local_types.insert({name, LocalType{SymbolEntry{symbol, offset}, usage}});
     }
 
     /// returns false if the type contains itself
@@ -597,7 +758,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(is_ok == false)
         {
-            reporter->error(offset, fmt::format("'{}' contains itself", name));
+            reporter->error(offset, name.empty() ? "This struct contains itself" : fmt::format("'{}' contains itself", name));
         }
 
         // only report a cycle once
@@ -631,9 +792,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     check_initializer(const VarStatement& x)
     {
         auto type = Type{};
-        if(x.type)
+        if(x.type && x.type->kind != TypeNameKind::automatic)
         {
-            type = resolve_type(*x.type);
+            type = resolve_or_declare_type(*x.type, x.name);
             check_convertible(*x.initializer, type);
         }
         else
@@ -720,7 +881,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             auto info = std::make_unique<FunctionInfo>();
             info->module_name = module.name;
             info->declaration = &x;
-            info->return_type = x.return_type ? resolve_type(*x.return_type) : type_from_kind(TypeKind::nothing);
+            info->return_type = resolve_return_type(x);
 
             for(const auto& parameter: x.parameters)
             {
@@ -732,7 +893,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                         fmt::format("A func can't modify its arguments, make '{}' a proc to use mut", x.name)
                     );
                 }
-                info->parameters.emplace_back(ParameterInfo{parameter.name, resolve_type(parameter.type), parameter.is_mut});
+                if(parameter.is_mut && parameter.type.kind == TypeNameKind::anonymous)
+                {
+                    // the argument needs to be a variable of the same type
+                    reporter->error
+                    (
+                        parameter.type.offset,
+                        fmt::format("The struct needs a name since '{}' is mut, or there can't be a variable to call '{}' with", parameter.name, x.name)
+                    );
+                }
+                const auto type = resolve_or_declare_type(parameter.type, parameter.name);
+                info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mut});
             }
 
             const auto is_unused = check_attributes(x.attributes, true);
@@ -745,6 +916,31 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             );
             result->functions.emplace_back(std::move(info));
         }
+    }
+
+    Type
+    resolve_return_type(const FunctionDeclaration& x)
+    {
+        if(x.return_type.has_value() == false)
+        {
+            return type_from_kind(TypeKind::nothing);
+        }
+        if(is_returning_auto(x))
+        {
+            // decided when the body is checked
+            if(x.body.has_value() == false)
+            {
+                reporter->error(x.return_type->offset, fmt::format("'{}' has no body, so it can't return #auto", x.name));
+            }
+            return {};
+        }
+        return resolve_or_declare_type(*x.return_type, x.name, true);
+    }
+
+    static bool
+    is_returning_auto(const FunctionDeclaration& x)
+    {
+        return x.return_type && x.return_type->kind == TypeNameKind::automatic;
     }
 
     void
@@ -810,35 +1006,114 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         assert(module.functions.size() == result->functions.size());
         for(const auto& info: result->functions)
         {
-            const auto& x = *info->declaration;
-            current_function = info.get();
-            scopes.emplace_back();
-
-            for(std::size_t index = 0; index < x.parameters.size(); index += 1)
+            // it could be checked already, if it returns #auto
+            if(function_status.contains(info.get()) == false)
             {
-                const auto& parameter = x.parameters[index];
-                declare_local
+                check_function(info.get());
+            }
+        }
+    }
+
+    /// Can be called in the middle of checking another function
+    void
+    check_function(FunctionInfo* info)
+    {
+        const auto& x = *info->declaration;
+        function_status[info] = CheckStatus::checking;
+
+        auto* const old_function = std::exchange(current_function, info);
+        const auto* const old_unused_value = std::exchange(unused_value, nullptr);
+        const auto old_auto_return = std::exchange(auto_return, AutoReturn{});
+        std::vector<std::map<std::string, Local>> old_scopes;
+        std::vector<Pipeline> old_pipelines;
+        std::map<std::string, LocalType> old_local_types;
+        // swap, since there could be pointers to the locals
+        scopes.swap(old_scopes);
+        pipelines.swap(old_pipelines);
+        local_types.swap(old_local_types);
+
+        declare_local_types(x);
+        scopes.emplace_back();
+        for(std::size_t index = 0; index < x.parameters.size(); index += 1)
+        {
+            const auto& parameter = x.parameters[index];
+            declare_local
+            (
+                parameter.name,
+                Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mut, std::nullopt, std::nullopt},
+                // we don't know what the C++ code uses
+                check_attributes(parameter.attributes) || x.body.has_value() == false
+            );
+        }
+
+        if(x.body)
+        {
+            check_statements(*x.body);
+
+            if(is_returning_auto(x))
+            {
+                const auto has_no_return = auto_return.type.is_error() && auto_return.has_error == false;
+                info->return_type = has_no_return ? type_from_kind(TypeKind::nothing) : auto_return.type;
+            }
+            if(info->return_type.kind != TypeKind::nothing && always_returns(*x.body) == false)
+            {
+                reporter->error(x.offset, fmt::format("'{}' doesn't always return a value", x.name));
+            }
+        }
+
+        scopes.swap(old_scopes);
+        pipelines.swap(old_pipelines);
+        local_types.swap(old_local_types);
+        auto_return = old_auto_return;
+        unused_value = old_unused_value;
+        current_function = old_function;
+        function_status[info] = CheckStatus::checked;
+    }
+
+    /// The type of a call. If the function returns #auto then it might need to be checked first.
+    Type
+    find_return_type(const FunctionInfo* function, const Offset& call)
+    {
+        if(is_returning_auto(*function->declaration) == false)
+        {
+            return function->return_type;
+        }
+
+        const auto found = std::find_if(result->functions.begin(), result->functions.end(), [function](const auto& x)
+        {
+            return x.get() == function;
+        });
+        if(found == result->functions.end())
+        {
+            // imported modules are already checked
+            return function->return_type;
+        }
+
+        const auto status = function_status.find(function);
+        if(status == function_status.end())
+        {
+            check_function(found->get());
+        }
+        else if(status->second == CheckStatus::checking)
+        {
+            // all returns have the same type, so the first is enough
+            if(function == current_function && auto_return.type.is_error() == false)
+            {
+                return auto_return.type;
+            }
+
+            if(function != current_function || auto_return.has_error == false)
+            {
+                reporter->error
                 (
-                    parameter.name,
-                    Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mut, std::nullopt, std::nullopt},
-                    // we don't know what the C++ code uses
-                    check_attributes(parameter.attributes) || x.body.has_value() == false
+                    call,
+                    fmt::format("The return type of '{}' depends on this call, write the type instead of #auto", function->declaration->name)
                 );
             }
-
-            if(x.body)
-            {
-                check_statements(*x.body);
-
-                if(info->return_type.kind != TypeKind::nothing && always_returns(*x.body) == false)
-                {
-                    reporter->error(x.offset, fmt::format("'{}' doesn't always return a value", x.name));
-                }
-            }
-
-            scopes.pop_back();
+            auto_return.has_error = true;
+            return {};
         }
-        current_function = nullptr;
+        return function->return_type;
     }
 
 
@@ -968,12 +1243,47 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         report_wrong_type(expression, type, expected.to_string());
+        explain_similar_types(type, expected);
     }
 
     void
     report_wrong_type(const Expression& expression, const Type& type, const std::string& expected)
     {
         reporter->error(expression.offset, fmt::format("Expected {} but found {}", expected, type.to_string()));
+    }
+
+    /// Two different types could look the same in a error
+    void
+    explain_similar_types(const Type& type, const Type& expected)
+    {
+        const auto is_anonymous = [](const Type& x) { return x.kind == TypeKind::structure && x.structure->is_anonymous(); };
+        const auto find_declaration = [](const Type& x) -> const Offset*
+        {
+            if(x.kind == TypeKind::structure) { return &x.structure->offset; }
+            if(x.kind == TypeKind::onion) { return &x.onion->offset; }
+            return nullptr;
+        };
+
+        const auto* found = find_declaration(type);
+        const auto* wanted = find_declaration(expected);
+        if(found == nullptr || wanted == nullptr)
+        {
+            return;
+        }
+
+        if(is_anonymous(type) == false && type.to_string() == expected.to_string())
+        {
+            reporter->note(*found, fmt::format("this '{}' was found", type.to_string()));
+            reporter->note(*wanted, fmt::format("but this '{}' was expected", expected.to_string()));
+        }
+        else if(is_anonymous(type) && is_anonymous(expected))
+        {
+            reporter->note
+            (
+                type.structure->offset,
+                "this is a new type, even if the fields are the same. Use #auto to get the type from the value, or give the struct a name"
+            );
+        }
     }
 
     /// Check both sides of a operator, and return their type if they agree
@@ -1269,15 +1579,43 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return field->type;
     }
 
+    /// The type is decided by where the literal is used. Returns a struct or a error.
+    Type
+    find_type_of_anonymous_literal(const StructLiteralExpression& x)
+    {
+        if(expected_type.has_value() == false)
+        {
+            reporter->error(x.offset, "It isn't known what struct this is, add the name before '{' or write the type");
+            return {};
+        }
+
+        const auto type = *expected_type;
+        if(type.is_error())
+        {
+            return {};
+        }
+        if(type.kind != TypeKind::structure)
+        {
+            reporter->error(x.offset, fmt::format("Expected {} but found a struct without a name", type.to_string()));
+            return {};
+        }
+        if(type.structure->is_anonymous() == false)
+        {
+            reporter->error(x.offset, fmt::format("The struct has a name, add '{}' before '{{'", type.to_string()));
+            return {};
+        }
+        return type;
+    }
+
     Type
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
-        const auto type = resolve_type(x.type);
+        const auto type = x.type ? resolve_type(*x.type) : find_type_of_anonymous_literal(x);
         const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
 
         if(type.is_error() == false && structure == nullptr)
         {
-            reporter->error(x.type.offset, fmt::format("{} isn't a struct", type.to_string()));
+            reporter->error(x.type->offset, fmt::format("{} isn't a struct", type.to_string()));
         }
 
         std::unordered_set<std::string> names;
@@ -1305,7 +1643,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             if(names.contains(field.name) == false)
             {
-                reporter->error(x.type.offset, fmt::format("The field '{}' needs a value", field.name));
+                reporter->error(x.type ? x.type->offset : x.offset, fmt::format("The field '{}' needs a value", field.name));
             }
         }
 
@@ -1415,7 +1753,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
 
-        return function->return_type;
+        return find_return_type(function, x.offset);
     }
 
     /// Find the unnamed call that decides the value of the expression
@@ -1518,7 +1856,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto& name = static_cast<const VariableExpression&>(callee).name;
-        const auto is_known = find_local(name) != nullptr || symbols.contains(name);
+        const auto is_known = find_local(name) != nullptr || symbols.contains(name) || local_types.contains(name);
         const auto* function = find_local(name) == nullptr ? find_symbol<FunctionInfo>(name) : nullptr;
         if(function == nullptr)
         {
@@ -1592,6 +1930,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_return_statement(const ReturnStatement& x) override
     {
+        if(is_returning_auto(*current_function->declaration))
+        {
+            check_auto_return(x);
+            return;
+        }
+
         const auto& expected = current_function->return_type;
         const auto& name = current_function->declaration->name;
 
@@ -1610,6 +1954,48 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         else
         {
             check_convertible(*x.value, expected);
+        }
+    }
+
+    /// The first return decides the type, and the others need to have exactly the same.
+    void
+    check_auto_return(const ReturnStatement& x)
+    {
+        const auto& offset = x.value ? x.value->offset : x.offset;
+        const auto is_known = auto_return.type.is_error() == false;
+
+        auto type = type_from_kind(TypeKind::nothing);
+        if(x.value)
+        {
+            // literals can use the type from the first return
+            type = check(*x.value, is_known ? std::optional{auto_return.type} : std::nullopt);
+            if(type.kind == TypeKind::nothing)
+            {
+                reporter->error(offset, "This doesn't return a value");
+                type = {};
+            }
+        }
+
+        if(type.is_error())
+        {
+            auto_return.has_error = true;
+        }
+        else if(auto_return.type.is_error())
+        {
+            // could be known now even if it wasn't before the value was checked
+            auto_return.type = type;
+            auto_return.offset = offset;
+        }
+        else if(type != auto_return.type)
+        {
+            reporter->error
+            (
+                offset,
+                fmt::format("All returns in '{}' need the same type, expected {} but found {}",
+                    current_function->declaration->name, auto_return.type.to_string(), type.to_string())
+            );
+            reporter->note(*auto_return.offset, "the type is from this return");
+            explain_similar_types(type, auto_return.type);
         }
     }
 

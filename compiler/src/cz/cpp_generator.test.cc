@@ -200,6 +200,95 @@ TEST_CASE("generate pipeline", "[generator]")
 }
 
 
+TEST_CASE("generate anonymous structs", "[generator]")
+{
+    const auto files = generate
+    ({
+        {"main.cz", "from b import f; func main() { let a = f(); }"},
+        {"b.cz", "from a export f;"},
+        {"a.cz", "struct S {} export func f(): struct { s: S; int: int; } { return {int: 1, s: S{}}; }"}
+    });
+
+    const auto header = find_file(files, "a.hpp");
+    const std::string expected =
+        "    struct cz_result_f\n"
+        "    {\n"
+        "        cz_a::S s;\n"
+        "        std::int64_t cz_int;\n"
+        "    };\n"
+        "\n"
+        "    cz_a::cz_result_f f();\n";
+    CHECK(header.find(expected) != std::string::npos);
+    CHECK(find_file(files, "a.cpp").find("return cz_a::cz_result_f{cz_a::S{}, std::int64_t{1}};") != std::string::npos);
+    CHECK(find_file(files, "main.cpp").find("const cz_a::cz_result_f a = cz_a::f();") != std::string::npos);
+}
+
+
+
+TEST_CASE("generate anonymous structs in parameters, variables and auto", "[generator]")
+{
+    const auto files = generate
+    ({
+        {"main.cz", "from a import f; func g(): #auto { return f({x: 1}); } func main() { let a: struct { y: int; } = {y: g().x}; }"},
+        {"a.cz", "export func f(p: struct { x: int; }): #auto { return p; }"}
+    });
+    CHECK(find_file(files, "a.hpp").find("    cz_a::cz_struct_0_p f(const cz_a::cz_struct_0_p& p);\n") != std::string::npos);
+
+    const auto source = find_file(files, "main.cpp");
+    CHECK(source.find("    cz_a::cz_struct_0_p g()\n") != std::string::npos);
+    CHECK(source.find("return cz_a::f(cz_a::cz_struct_0_p{std::int64_t{1}});") != std::string::npos);
+    CHECK(source.find("const cz_main::cz_struct_0_a a = cz_main::cz_struct_0_a{cz_main::g().x};") != std::string::npos);
+}
+
+
+TEST_CASE("generate structs in functions and fields", "[generator]")
+{
+    const auto files = generate
+    ({{
+        "main.cz",
+        "struct A { b: struct { x: int; }; }"
+        "func main() { let l = L{m: M{x: 1}, a: A{b: {x: 1}}}; struct L { m: M; a: A; } struct M { x: int; } }"
+    }});
+
+    // in the order that they are needed
+    const auto header = find_file(files, "main.hpp");
+    const auto find = [&header](const std::string& name)
+    {
+        const auto found = header.find("    struct " + name + "\n");
+        CHECK(found != std::string::npos);
+        return found;
+    };
+    CHECK(find("cz_struct_0_b") < find("A"));
+    CHECK(find("A") < find("cz_struct_1_L"));
+    CHECK(find("cz_struct_2_M") < find("cz_struct_1_L"));
+    CHECK(header.find("        cz_main::cz_struct_2_M m;\n        cz_main::A a;\n") != std::string::npos);
+}
+
+
+TEST_CASE("generate unions in functions", "[generator]")
+{
+    const auto files = generate
+    ({{
+        "main.cz",
+        "enum union U { A { x: int } }"
+        "func main() { let a: U = U.A{x: 1}; f(); }"
+        "func f() { enum union V { A { x: int }, B } struct B {} let v: V = V.A{x: 1}; }"
+    }});
+
+    const std::string expected =
+        "    namespace cz_variants_cz_union_1_V\n"
+        "    {\n"
+        "        struct A\n";
+    const auto header = find_file(files, "main.hpp");
+    CHECK(header.find(expected) != std::string::npos);
+    CHECK(header.find("    using cz_union_1_V = std::variant\n    <\n        cz_main::cz_variants_cz_union_1_V::A,\n        cz_main::cz_struct_0_B\n    >;\n") != std::string::npos);
+    CHECK(find_file(files, "main.cpp").find
+    (
+        "const cz_main::cz_union_1_V v = cz_main::cz_union_1_V(std::in_place_index<0>, cz_main::cz_variants_cz_union_1_V::A{std::int64_t{1}});"
+    ) != std::string::npos);
+}
+
+
 TEST_CASE("generate names that are reserved in C++", "[generator]")
 {
     CHECK(StringEq(generate_body("mut class = 1; class = 2;"),

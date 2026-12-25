@@ -376,3 +376,41 @@ TEST_CASE("unnamed calls don't cause other errors", "[unnamed]")
         "main.cz:3:11 note: no function matches, it could be declared as: func new_function(): ?"
     }));
 }
+
+
+TEST_CASE("unnamed calls and anonymous structs", "[unnamed]")
+{
+    const std::string f = "func f(a: int): struct { x: int; } { return {x: a}; }";
+    CHECK(StringEq(check_unnamed(f, "let a = .(1).x;"),
+    {
+        "main.cz:3:9 The function to call isn't decided",
+        "main.cz:1:6 note: could be f(1), declared as: func f(a: i64): struct { x: i64; }"
+    }));
+
+    // a new function can't use the type
+    CHECK(StringEq(check_unnamed(f, "mut a = f(1); a = .(a);"),
+    {
+        "main.cz:3:19 The function to call isn't decided",
+        "main.cz:3:19 note: no function matches, it could be declared as: func new_function(a: ?): #auto"
+    }));
+
+    // the same for structs in functions
+    CHECK(StringEq(check_unnamed("", "struct A {} mut a = A{}; a = .(a);"),
+    {
+        "main.cz:3:30 The function to call isn't decided",
+        "main.cz:3:30 note: no function matches, it could be declared as: func new_function(a: ?): #auto"
+    }));
+
+    CHECK(StringEq(check_unnamed("", "enum union U { A {} } mut u: U = U.A{}; u = .(u, U.A{});"),
+    {
+        "main.cz:3:45 The function to call isn't decided",
+        "main.cz:3:45 note: no function matches, it could be declared as: func new_function(u: ?, arg2: ?): #auto"
+    }));
+
+    // the struct in a parameter is shown
+    CHECK(StringEq(check_unnamed("proc f(a: int, b: struct { x: int; }) {}", ".(1);"),
+    {
+        "main.cz:3:1 The function to call isn't decided",
+        "main.cz:1:6 note: could be f(1, <b: struct { x: i64; }>), declared as: proc f(a: i64, b: struct { x: i64; })"
+    }));
+}
