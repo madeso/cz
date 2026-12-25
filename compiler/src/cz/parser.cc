@@ -93,22 +93,30 @@ struct Parser
         if(match({TokenType::FROM}))
         {
             module->imports.emplace_back(parse_import());
+            return;
         }
-        else if(match({TokenType::STRUCT}))
+
+        auto attributes = parse_attributes();
+        const auto is_exported = match({TokenType::EXPORT});
+
+        if(match({TokenType::STRUCT}))
         {
-            module->structs.emplace_back(parse_struct());
+            module->structs.emplace_back(parse_struct(std::move(attributes), is_exported));
         }
         else if(match({TokenType::ENUM}))
         {
-            module->unions.emplace_back(parse_union());
+            module->unions.emplace_back(parse_union(std::move(attributes), is_exported));
         }
         else if(match({TokenType::CONST}))
         {
-            module->consts.emplace_back(parse_var_declaration(VariableKind::const_variable));
+            module->consts.emplace_back(ConstDeclaration
+            {
+                is_exported, parse_var_declaration(std::move(attributes), VariableKind::const_variable)
+            });
         }
-        else if(check(TokenType::LEFT_BRACKET) || check(TokenType::FUNC) || check(TokenType::PROC))
+        else if(match({TokenType::FUNC, TokenType::PROC}))
         {
-            module->functions.emplace_back(parse_function());
+            module->functions.emplace_back(parse_function(std::move(attributes), is_exported));
         }
         else if(check(TokenType::LET) || check(TokenType::MUT))
         {
@@ -137,8 +145,9 @@ struct Parser
 
         do
         {
+            auto attributes = parse_attributes();
             const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected name to {}", ret.is_export ? "export" : "import"));
-            ret.names.emplace_back(ImportedName{std::string{name.lexeme}, name.offset});
+            ret.names.emplace_back(ImportedName{std::move(attributes), std::string{name.lexeme}, name.offset});
         } while(match({TokenType::COMMA}));
         consume_semicolon(ret.is_export ? "export" : "import");
 
@@ -146,10 +155,10 @@ struct Parser
     }
 
     StructDeclaration
-    parse_struct()
+    parse_struct(std::vector<Attribute> attributes, bool is_exported)
     {
         const auto& name = consume(TokenType::IDENTIFIER, "Expected struct name");
-        auto ret = StructDeclaration{std::string{name.lexeme}, name.offset, {}};
+        auto ret = StructDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
 
         consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
         while(check(TokenType::RIGHT_BRACE) == false)
@@ -171,11 +180,11 @@ struct Parser
     }
 
     UnionDeclaration
-    parse_union()
+    parse_union(std::vector<Attribute> attributes, bool is_exported)
     {
         consume(TokenType::UNION, "Expected 'union' after 'enum'");
         const auto& name = consume(TokenType::IDENTIFIER, "Expected union name");
-        auto ret = UnionDeclaration{std::string{name.lexeme}, name.offset, {}};
+        auto ret = UnionDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
 
         consume(TokenType::LEFT_BRACE, "Expected '{' after union name");
         while(check(TokenType::RIGHT_BRACE) == false)
@@ -285,21 +294,15 @@ struct Parser
     }
 
     FunctionDeclaration
-    parse_function()
+    parse_function(std::vector<Attribute> attributes, bool is_exported)
     {
-        auto attributes = parse_attributes();
-
-        if(match({TokenType::FUNC, TokenType::PROC}) == false)
-        {
-            throw error(peek().offset, "Expected 'func' or 'proc' after attributes");
-        }
         const auto kind = previous().type == TokenType::FUNC ? FunctionKind::func : FunctionKind::proc;
         const auto kind_name = kind == FunctionKind::func ? "function" : "procedure";
 
         const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected {} name", kind_name));
         auto ret = FunctionDeclaration
         {
-            std::move(attributes), kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt
+            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt
         };
 
         consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {} name", kind_name));
@@ -307,12 +310,13 @@ struct Parser
         {
             do
             {
+                auto parameter_attributes = parse_attributes();
                 const auto is_mut = match({TokenType::MUT});
                 const auto& parameter = consume(TokenType::IDENTIFIER, "Expected parameter name");
                 consume(TokenType::COLON, "Expected ':' after parameter name");
                 ret.parameters.emplace_back(ParameterDeclaration
                 {
-                    is_mut, std::string{parameter.lexeme}, parameter.offset, parse_type()
+                    std::move(parameter_attributes), is_mut, std::string{parameter.lexeme}, parameter.offset, parse_type()
                 });
             } while(match({TokenType::COMMA}));
         }
@@ -337,7 +341,7 @@ struct Parser
     // statements
 
     std::shared_ptr<VarStatement>
-    parse_var_declaration(VariableKind kind)
+    parse_var_declaration(std::vector<Attribute> attributes, VariableKind kind)
     {
         const auto start = previous_offset();
         const auto& name = consume(TokenType::IDENTIFIER, "Expected variable name");
@@ -355,16 +359,24 @@ struct Parser
         return std::make_shared<VarStatement>
         (
             offset_start_end(start, previous_offset()), new_stmt(),
-            kind, std::string{name.lexeme}, name.offset, std::move(type), std::move(initializer)
+            std::move(attributes), kind, std::string{name.lexeme}, name.offset, std::move(type), std::move(initializer)
         );
     }
 
     std::shared_ptr<Statement>
     parse_statement_or_variable()
     {
-        if(match({TokenType::MUT})) { return parse_var_declaration(VariableKind::mut_variable); }
-        if(match({TokenType::LET})) { return parse_var_declaration(VariableKind::let_variable); }
-        if(match({TokenType::CONST})) { return parse_var_declaration(VariableKind::const_variable); }
+        auto attributes = parse_attributes();
+        const auto has_attributes = attributes.empty() == false;
+
+        if(match({TokenType::MUT})) { return parse_var_declaration(std::move(attributes), VariableKind::mut_variable); }
+        if(match({TokenType::LET})) { return parse_var_declaration(std::move(attributes), VariableKind::let_variable); }
+        if(match({TokenType::CONST})) { return parse_var_declaration(std::move(attributes), VariableKind::const_variable); }
+
+        if(has_attributes)
+        {
+            throw error(peek().offset, fmt::format("Expected a variable after the attributes but found {}", token_to_string(peek())));
+        }
 
         return parse_statement();
     }
@@ -452,8 +464,9 @@ struct Parser
 
             if(match({TokenType::LEFT_PAREN}))
             {
+                auto attributes = parse_attributes();
                 const auto& binding = consume(TokenType::IDENTIFIER, "Expected a name for the value");
-                c.binding = SwitchBinding{std::string{binding.lexeme}, binding.offset};
+                c.binding = SwitchBinding{std::move(attributes), std::string{binding.lexeme}, binding.offset};
                 consume(TokenType::RIGHT_PAREN, "Expected ')' after the name of the value");
             }
 
@@ -847,7 +860,7 @@ struct Parser
         case TokenType::ENUM:
         case TokenType::FUNC:
         case TokenType::PROC:
-        case TokenType::LEFT_BRACKET:
+        case TokenType::EXPORT:
         case TokenType::EOF:
             return true;
         default:
@@ -864,7 +877,8 @@ struct Parser
             advance();
         }
 
-        while(is_at_declaration_or_end() == false)
+        // the declaration may start with attributes
+        while(is_at_declaration_or_end() == false && check(TokenType::LEFT_BRACKET) == false)
         {
             advance();
         }

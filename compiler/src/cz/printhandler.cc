@@ -60,6 +60,13 @@ PrintHandler::on_errors(const Offset& offset, const std::vector<std::string>& me
 
 
 void
+PrintHandler::on_warnings(const Offset& offset, const std::vector<std::string>& messages)
+{
+    print_message(this, "warning", offset, messages);
+}
+
+
+void
 PrintHandler::on_notes(const Offset& offset, const std::vector<std::string>& messages)
 {
     print_message(this, "note", offset, messages);

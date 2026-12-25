@@ -63,13 +63,18 @@ TEST_CASE("parser declarations", "[parser]")
         [cpp(include: "<a>", code: "b")]
         proc native(mut a: Point, b: Shape.Circle): bool;
         func f() {}
+        [unused] export struct A {}
+        export enum union B { A }
+        export const c = 1;
+        [a, b] [c] export func g([unused] mut d: int) {}
+        from io import [unused] e;
     )cz");
     CHECK(StringEq(out.errors, {}));
     CHECK(StringEq(out.ast,
-        "(module (import io print read) (export io write) (struct Point x:int y:int) (struct Nothing) "
-        "(union Shape Point (Circle center:Point radius:float) (Empty)) (const a:i32 1) "
-        "(proc native [(cpp include:\"<a>\" code:\"b\")] (params mut a:Point b:Shape.Circle) (returns bool)) "
-        "(func f (params) ({})))"));
+        "(module (import io print read) (export io write) (import io [(unused)] e) (struct Point x:int y:int) (struct Nothing) (export (struct [(unused)] A)) "
+        "(union Shape Point (Circle center:Point radius:float) (Empty)) (export (union B A)) (const a:i32 1) (export (const c 1)) "
+        "(proc [(cpp include:\"<a>\" code:\"b\")] native (params mut a:Point b:Shape.Circle) (returns bool)) "
+        "(func f (params) ({})) (export (func [(a)] [(b)] [(c)] g (params [(unused)] mut d:int) ({}))))"));
 }
 
 
@@ -86,6 +91,8 @@ TEST_CASE("parser statements", "[parser]")
 {
     CHECK(StringEq(parse_body("mut a: int = 1; a += 2; a.b = 3;"), "(mut a:int 1) (+= (get a) 2) (= (. (get a) b) 3)"));
     CHECK(StringEq(parse_body("if(a) return; else if(b) { return 1; }"), "(if (get a) (return) (if (get b) ({} (return 1))))"));
+    CHECK(StringEq(parse_body("[unused] let a = 1; switch(b) { case C([unused] d): }"),
+        "(let [(unused)] a 1) (switch (get b) (case C([(unused)] d)))"));
     CHECK(StringEq(parse_body("while(true) f(mut a, b.c);"), "(while true (expr (call (get f) (mut (get a)) (. (get b) c))))"));
     CHECK(StringEq(parse_body("let a = Point{x: 1, y: Shape.Empty{}};"), "(let a (new Point (x 1) (y (new Shape.Empty))))"));
     CHECK(StringEq
@@ -102,6 +109,8 @@ TEST_CASE("parser errors", "[parser]")
     CHECK(StringEq(parse_body("let a;"), "main.cz:1:16 Expected '=', variables need a initial value but found ';'\n"));
     CHECK(StringEq(parse_body("return +;"), "main.cz:1:18 Expected expression but found '+'\n"));
     CHECK(StringEq(parse("from a b;").errors, {"main.cz:1:8 Expected 'import' or 'export' after module name but found 'b'"}));
+    CHECK(StringEq(parse_body("[unused] return;"), "main.cz:1:20 Expected a variable after the attributes but found 'return'\n"));
+    CHECK(StringEq(parse("export from a import b;").errors, {"main.cz:1:8 Expected a declaration but found 'from'"}));
     CHECK(StringEq(parse("let a = 1;").errors, {"main.cz:1:1 Only const variables are allowed outside of functions"}));
     CHECK(StringEq(parse("func f() {").errors, {"main.cz:1:11 Expected '}' after block but found end of file"}));
 }
@@ -135,7 +144,7 @@ TEST_CASE("parser never gets stuck", "[parser]")
     // cut a valid program everywhere, and remove each token
     const std::string source =
         "from a import b; from a export c; struct A { x: int; } enum union B { A, C { y: int } } [cpp(code: \"\")] proc p(mut a: A);"
-        "func f(b: B): int { switch(b) { case A: return A{x: 1}.x; case C(c): if(true) { return 2; } else while(1 < 2) f(b); } }";
+        "[unused] export func f([unused] b: B): int { [unused] let u = 1; switch(b) { case A: return A{x: 1}.x; case C(c): if(true) { return 2; } else while(1 < 2) f(b); } }";
     for(std::size_t index = 0; index < source.size(); index += 1)
     {
         CollectErrors errors;

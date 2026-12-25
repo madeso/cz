@@ -170,7 +170,7 @@ TEST_CASE("checker structs", "[checker]")
     CHECK(StringEq(check_shapes("let p = P{x: 1, y: 2, x: 3};"), {"main.cz:3:23 'x' already has a value"}));
     CHECK(StringEq(check_shapes("let p = P{x: 1, y: true};"), {"main.cz:3:20 Expected i64 but found bool"}));
     CHECK(StringEq(check_shapes("let p = S.X{};"), {"main.cz:3:9 There is no variant named 'X' in 'S'"}));
-    CHECK(StringEq(check_shapes("let p = s().x;"), {"main.cz:3:13 Use a switch to get values from the union 'S'"}));
+    CHECK(StringEq(check_shapes("let p = s().x;"), {"main.cz:3:13 Use a switch with case X(name) to get values from the union 'S'"}));
     CHECK(StringEq(check_errors("struct A { a: int; a: int; } func main() {}"), {"main.cz:1:20 There is already a field named 'a'"}));
     CHECK(StringEq(check_errors("struct A { b: B; } struct B { a: A; } func main() {}"), {"main.cz:1:27 'B' contains itself"}));
     CHECK(StringEq(check_errors("enum union A { B { a: A } } func main() {}"), {"main.cz:1:12 'A' contains itself"}));
@@ -186,8 +186,13 @@ TEST_CASE("checker unions", "[checker]")
         "main.cz:3:14 The switch has no case for 'E'"
     }));
     CHECK(StringEq(check_shapes("switch(1) {}"), {"main.cz:3:8 Expected a union but found i64"}));
-    CHECK(StringEq(check_shapes("switch(s()) { case P: case C(a): case E(a): }"),
-        {"main.cz:3:20 The switch isn't on a variable, so name the value: case P(name)"}));
+
+    // the value only needs a name if it is used
+    CHECK(StringEq(check_files({{"main.cz", shapes + "func main() { switch(s()) { case P: case C(a): let b = a; main(); case E: } }"}}).warnings,
+        {"main.cz:2:52 The variable 'b' is never used"}));
+    CHECK(StringEq(check_errors(shapes + "struct H { s: S; } func main() { let h = H{s: s()}; switch(h.s) { case P: let x = h.s.x; case C: case E: } }"),
+        {"main.cz:2:87 Use a switch with case X(name) to get values from the union 'S'"}));
+
     CHECK(StringEq(check_errors("enum union A {} func main() {}"), {"main.cz:1:12 A union needs at least one variant"}));
     CHECK(StringEq(check_errors("enum union A { B } func main() {}"),
         {"main.cz:1:16 There is no struct named 'B', add {} after the name to declare it here"}));
@@ -243,4 +248,105 @@ TEST_CASE("checker main", "[checker]")
     CHECK(StringEq(check_errors("func main(a: int) {}"), {"main.cz:1:6 'main' can't have parameters"}));
     CHECK(StringEq(check_errors("func main(): bool { return true; }"), {"main.cz:1:6 'main' can only return i32, i64 or nothing"}));
     CHECK(StringEq(check_errors("func main(): i32 { return 1; }"), {}));
+}
+
+
+TEST_CASE("checker unused", "[checker]")
+{
+    const auto check_warnings = [](const std::string& source)
+    {
+        const auto out = check_files
+        ({
+            {"main.cz", source},
+            {"a.cz", "export func f() {} export func g() {} export struct S {} func hidden() {}"}
+        });
+        CHECK(StringEq(out.errors, {}));
+
+        // a.cz is always the same and checked before main.cz
+        auto ret = out.warnings;
+        if(ret.empty() == false && ret[0] == "a.cz:1:63 The func 'hidden' is never used")
+        {
+            ret.erase(ret.begin());
+        }
+        return ret;
+    };
+
+    // declarations and imports, sorted by location
+    CHECK(StringEq(check_warnings
+    (
+        "from a import f, g, S;\n"
+        "struct A {}\n"
+        "enum union B { C {} }\n"
+        "const c = 1;\n"
+        "func d() {}\n"
+        "proc e() {}\n"
+        "func main() { f(); }"
+    ),
+    {
+        "main.cz:1:18 The import 'g' is never used",
+        "main.cz:1:21 The import 'S' is never used",
+        "main.cz:2:8 The struct 'A' is never used",
+        "main.cz:3:12 The union 'B' is never used",
+        "main.cz:4:7 The const 'c' is never used",
+        "main.cz:5:6 The func 'd' is never used",
+        "main.cz:6:6 The proc 'e' is never used"
+    }));
+
+    // attribute, export and use
+    CHECK(StringEq(check_warnings
+    (
+        "from a import f, [unused] g, S; from a export g;"
+        "[unused] struct A {} export struct A2 {} struct A3 {}"
+        "[unused] enum union B { A3 } export enum union B2 { A3 }"
+        "[unused] const c = 1; export const c2 = 1; const c3 = 1;"
+        "[unused] func d() {}\n"
+        "export func d2(s: S) {}\n"
+        "func d3(a: int) {}\n"
+        "func main() { f(); d3(c3); }"
+    ),
+    {
+        "main.cz:2:16 The parameter 's' is never used",
+        "main.cz:3:9 The parameter 'a' is never used"
+    }));
+
+    // a function that only is used by itself
+    CHECK(StringEq(check_warnings("func a() { a(); } func main() {}"), {"main.cz:1:6 The func 'a' is never used"}));
+
+    // locals
+    CHECK(StringEq(check_warnings("func main() {\nlet a = 1;\nmut b = 1; b = 2; b += 1;\nmut c = 1; c = c + 1;\n[unused] let d = 1;\n}"),
+        {"main.cz:2:5 The variable 'a' is never used", "main.cz:3:5 The variable 'b' is assigned but never read"}));
+
+    // parameters
+    CHECK(StringEq(check_warnings
+    (
+        "func a(b: int, [unused] c: int) {}\n"
+        "proc d(mut e: int) { e = 1; }\n"
+        "[cpp(code: \"\")] func f(g: int);\n"
+        "func main() { mut x = 1; d(mut x); a(1, 2); f(1); }"
+    ), {"main.cz:1:8 The parameter 'b' is never used"}));
+
+    // cases
+    CHECK(StringEq(check_warnings
+    (
+        "enum union A { B { b: int }, C {}, D { d: int } }\n"
+        "func f(): A { return A.C{}; }\n"
+        "func main() { switch(f()) {\n"
+        "case B(b):\n"
+        "case C([unused] c):\n"
+        "case D(d): [unused] let e = d.d;\n"
+        "}\n"
+        "mut g = f(); switch(g) { case B: g.b = 1; case C: case D: } }"
+    ), {"main.cz:4:8 The variable 'b' is never used"}));
+
+    // errors hide the warnings
+    CHECK(StringEq(check_files({{"main.cz", "func main() { let a = 1; b(); }"}}).warnings, {}));
+}
+
+
+TEST_CASE("checker unused attribute errors", "[checker]")
+{
+    CHECK(StringEq(check_body("[unused(a: 1)] let a = 1;"), {"main.cz:2:9 unused has no arguments"}));
+    CHECK(StringEq(check_body("[cpp(code: '')] let a = 1;"), {"main.cz:2:2 cpp can only be used on functions"}));
+    CHECK(StringEq(check_errors("[a] struct A {} func main([b] c: int) {}"),
+        {"main.cz:1:2 Unknown attribute 'a'", "main.cz:1:28 Unknown attribute 'b'", "main.cz:1:22 'main' can't have parameters"}));
 }

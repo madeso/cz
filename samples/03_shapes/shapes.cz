@@ -1,12 +1,12 @@
 // Structs and unions, used by main.cz
 
-struct Point
+export struct Point
 {
     x: float;
     y: float;
 }
 
-struct Rect
+export struct Rect
 {
     corner: Point;
     width: float;
@@ -14,16 +14,16 @@ struct Rect
 }
 
 // a union can use existing structs, declare its own, or do both
-enum union Shape
+export enum union Shape
 {
     Rect,
     Circle { center: Point, radius: float },
     Empty {}
 }
 
-const pi = 3.14;
+export const pi = 3.14;
 
-func area(shape: Shape): float
+export func area(shape: Shape): float
 {
     switch(shape)
     {
@@ -37,7 +37,7 @@ func area(shape: Shape): float
     }
 }
 
-func name_of(shape: Shape): string
+export func name_of(shape: Shape): string
 {
     switch(shape)
     {
@@ -48,13 +48,13 @@ func name_of(shape: Shape): string
 }
 
 // Only a proc can change its arguments.
-proc move(mut point: Point, x: float, y: float)
+export proc move(mut point: Point, x: float, y: float)
 {
     point.x += x;
     point.y += y;
 }
 
-proc grow(mut shape: Shape, factor: float)
+export proc grow(mut shape: Shape, factor: float)
 {
     switch(shape)
     {
@@ -68,7 +68,7 @@ proc grow(mut shape: Shape, factor: float)
 }
 
 // This is still a func, since the only thing that grow changes is a local variable.
-func area_when_grown(shape: Shape, factor: float): float
+export func area_when_grown(shape: Shape, factor: float): float
 {
     mut copy = shape;
     grow(mut copy, factor);

@@ -1,8 +1,8 @@
-struct Vector { x: int; y: int; }
+export struct Vector { x: int; y: int; }
 
-const zero = Vector{x: 0, y: 0};
+export const zero = Vector{x: 0, y: 0};
 
-func add(a: Vector, b: Vector): Vector
+export func add(a: Vector, b: Vector): Vector
 {
     return Vector{x: a.x + b.x, y: a.y + b.y};
 }

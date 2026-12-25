@@ -107,6 +107,7 @@ struct CheckedProgram
     const FunctionInfo* main = nullptr;
 };
 
+/// Unused things are reported as warnings, but only if there are no errors.
 CheckedProgram
 check_program(const Program& program, ErrorHandler* error_handler);
 

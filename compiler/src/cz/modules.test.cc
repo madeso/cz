@@ -26,8 +26,8 @@ TEST_CASE("modules are sorted and only loaded once", "[modules]")
     const auto out = check_files
     ({
         {"main.cz", "from a import f; from b import g; func main() { f(); g(); }"},
-        {"a.cz", "from b import g; func f() { g(); }"},
-        {"b.cz", "func g() {}"}
+        {"a.cz", "from b import g; export func f() { g(); }"},
+        {"b.cz", "export func g() {}"}
     });
     CHECK(StringEq(out.errors, {}));
     CHECK(StringEq(module_names(out.program), {"b.cz", "a.cz", "main.cz"}));
@@ -39,9 +39,9 @@ TEST_CASE("local modules are used before the standard modules", "[modules]")
     const auto out = check_files
     ({
         {"main.cz", "from a import f; from b import g; func main() { f(); g(); }"},
-        {"a.cz", "func f() {}"},
+        {"a.cz", "export func f() {}"},
         {"std/a.cz", ""},
-        {"std/b.cz", "func g() {}"}
+        {"std/b.cz", "export func g() {}"}
     });
     CHECK(StringEq(out.errors, {}));
     CHECK(StringEq(module_names(out.program), {"a.cz", "std/b.cz", "main.cz"}));
@@ -71,7 +71,7 @@ TEST_CASE("module errors", "[modules]")
     ));
     CHECK(StringEq
     (
-        check_files({{"main.cz", "from a import f, g; func main() {}"}, {"a.cz", "from b import f;"}, {"b.cz", "func f() {}"}}).errors,
+        check_files({{"main.cz", "from a import f, g; func main() {}"}, {"a.cz", "from b import f;"}, {"b.cz", "export func f() {}"}}).errors,
         {"main.cz:1:15 There is no 'f' in module 'a'", "main.cz:1:18 There is no 'g' in module 'a'"}
     ));
 }
@@ -79,7 +79,7 @@ TEST_CASE("module errors", "[modules]")
 
 TEST_CASE("modules can export names from other modules", "[modules]")
 {
-    const std::string a = "struct S { x: int; } enum union U { S } const c = 1; func f(): S { return S{x: c}; }";
+    const std::string a = "export struct S { x: int; } export enum union U { S } export const c = 1; export func f(): S { return S{x: c}; }";
 
     // through more than one module, and all kinds of names
     CHECK(StringEq
@@ -126,12 +126,44 @@ TEST_CASE("export errors", "[modules]")
     ));
     CHECK(StringEq
     (
-        check_files({{"main.cz", "from a export f, f; func main() {}"}, {"a.cz", "func f() {}"}}).errors,
+        check_files({{"main.cz", "from a export f, f; func main() {}"}, {"a.cz", "export func f() {}"}}).errors,
         {"main.cz:1:18 'f' is already exported", "main.cz:1:15 note: exported here"}
     ));
     CHECK(StringEq
     (
-        check_files({{"main.cz", "from a export f; func f() {} func main() {}"}, {"a.cz", "func f() {}"}}).errors,
-        {"main.cz:1:23 'f' is already exported", "main.cz:1:15 note: exported here"}
+        check_files({{"main.cz", "from a export f; export func f() {} func main() {}"}, {"a.cz", "export func f() {}"}}).errors,
+        {"main.cz:1:30 'f' is already exported", "main.cz:1:15 note: exported here"}
+    ));
+}
+
+
+TEST_CASE("only exported names can be imported", "[modules]")
+{
+    CHECK(StringEq
+    (
+        check_files
+        ({
+            {"main.cz", "from a import S, c; from a export f; func main() {}"},
+            {"a.cz", "struct S {}\nconst c = 1;\nfunc f() {}"}
+        }).errors,
+        {
+            "main.cz:1:15 'S' isn't exported from module 'a'", "a.cz:1:8 note: add export here",
+            "main.cz:1:18 'c' isn't exported from module 'a'", "a.cz:2:7 note: add export here",
+            "main.cz:1:35 'f' isn't exported from module 'a'", "a.cz:3:6 note: add export here"
+        }
+    ));
+
+    // the import is the only error
+    CHECK(StringEq
+    (
+        check_files({{"main.cz", "from a import f; func main() { f(); }"}, {"a.cz", "func f() {}"}}).errors,
+        {"main.cz:1:15 'f' isn't exported from module 'a'", "a.cz:1:6 note: add export here"}
+    ));
+
+    // a private name doesn't block the export of the same name from another module
+    CHECK(StringEq
+    (
+        check_files({{"main.cz", "from a export f; func f() {} func main() { f(); }"}, {"a.cz", "export func f() {}"}}).errors,
+        {}
     ));
 }

@@ -38,7 +38,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             std::vector<std::string> names = {x.module_name};
             for(const auto& name: x.names)
             {
-                names.emplace_back(name.name);
+                names.emplace_back(print_attributes(name.attributes) + name.name);
             }
             ret.emplace_back(parenthesize(x.is_export ? "export" : "import", names));
         }
@@ -47,7 +47,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             std::vector<std::string> children = {x.name};
             add_fields(&children, x.fields);
-            ret.emplace_back(parenthesize("struct", children));
+            ret.emplace_back(print_declaration("struct", x.attributes, x.is_exported, children));
         }
 
         for(const auto& x: module.unions)
@@ -66,12 +66,13 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
                     children.emplace_back(variant.name);
                 }
             }
-            ret.emplace_back(parenthesize("union", children));
+            ret.emplace_back(print_declaration("union", x.attributes, x.is_exported, children));
         }
 
         for(const auto& x: module.consts)
         {
-            ret.emplace_back(x->accept(this));
+            const auto variable = x.variable->accept(this);
+            ret.emplace_back(x.is_exported ? parenthesize("export", {variable}) : variable);
         }
 
         for(const auto& x: module.functions)
@@ -80,6 +81,32 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         }
 
         return parenthesize("module", ret);
+    }
+
+    /// each attribute is followed by a space
+    std::string
+    print_attributes(const std::vector<Attribute>& attributes)
+    {
+        std::string ret;
+        for(const auto& attribute: attributes)
+        {
+            std::vector<std::string> arguments;
+            for(const auto& argument: attribute.arguments)
+            {
+                arguments.emplace_back(fmt::format("{}:{}", argument.name, literal_to_string(argument.value)));
+            }
+            ret += fmt::format("[{}] ", parenthesize(attribute.name, arguments));
+        }
+        return ret;
+    }
+
+    /// The first child is the name
+    std::string
+    print_declaration(std::string_view kind, const std::vector<Attribute>& attributes, bool is_exported, std::vector<std::string> children)
+    {
+        children[0] = print_attributes(attributes) + children[0];
+        const auto ret = parenthesize(kind, children);
+        return is_exported ? parenthesize("export", {ret}) : ret;
     }
 
     void
@@ -96,22 +123,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         std::vector<std::string> children = {x.name};
 
-        for(const auto& attribute: x.attributes)
-        {
-            std::vector<std::string> arguments;
-            for(const auto& argument: attribute.arguments)
-            {
-                arguments.emplace_back(fmt::format("{}:{}", argument.name, literal_to_string(argument.value)));
-            }
-            children.emplace_back(fmt::format("[{}]", parenthesize(attribute.name, arguments)));
-        }
-
         std::vector<std::string> parameters;
         for(const auto& parameter: x.parameters)
         {
             parameters.emplace_back(fmt::format
             (
-                "{}{}:{}", parameter.is_mut ? "mut " : "", parameter.name, parameter.type.to_string()
+                "{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mut ? "mut " : "", parameter.name, parameter.type.to_string()
             ));
         }
         children.emplace_back(parenthesize("params", parameters));
@@ -125,7 +142,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             children.emplace_back(parenthesize("{}", print_statements(*x.body)));
         }
 
-        return parenthesize(x.kind == FunctionKind::func ? "func" : "proc", children);
+        return print_declaration(x.kind == FunctionKind::func ? "func" : "proc", x.attributes, x.is_exported, children);
     }
 
     // --------------------------------------------------------------------------------------------
@@ -185,7 +202,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         const auto name = x.type.has_value()
             ? fmt::format("{}:{}", x.name, x.type->to_string())
             : x.name;
-        return parenthesize(kind, {name, x.initializer->accept(this)});
+        return parenthesize(kind, {print_attributes(x.attributes) + name, x.initializer->accept(this)});
     }
 
     std::string
@@ -208,7 +225,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             std::vector<std::string> case_children =
             {
-                c.binding.has_value() ? fmt::format("{}({})", c.variant, c.binding->name) : c.variant
+                c.binding.has_value() ? fmt::format("{}({}{})", c.variant, print_attributes(c.binding->attributes), c.binding->name) : c.variant
             };
             for(auto& statement: print_statements(c.body))
             {

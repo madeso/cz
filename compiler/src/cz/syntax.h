@@ -23,6 +23,20 @@ enum class VariableKind
     mut_variable, let_variable, const_variable
 };
 
+struct AttributeArgument
+{
+    std::string name;
+    Offset offset;
+    Literal value;
+};
+
+struct Attribute
+{
+    std::string name;
+    Offset offset;
+    std::vector<AttributeArgument> arguments;
+};
+
 /// A type written in the source: `name` or `scope.name`.
 struct TypeName
 {
@@ -52,6 +66,7 @@ struct FieldInitializer
 
 struct SwitchBinding
 {
+    std::vector<Attribute> attributes;
     std::string name;
     Offset offset;
 };

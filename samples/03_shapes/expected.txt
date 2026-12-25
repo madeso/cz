@@ -5,4 +5,5 @@ grown: 3.14
 circle: 0.785
 rect: 24
 empty: 0
+visible: true false
 done: true

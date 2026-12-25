@@ -16,6 +16,16 @@ CollectErrors::on_errors(const cz::Offset& offset, const std::vector<std::string
 
 
 void
+CollectErrors::on_warnings(const cz::Offset& offset, const std::vector<std::string>& messages)
+{
+    for(const auto& message: messages)
+    {
+        warnings.emplace_back(fmt::format("{} {}", cz::location_to_string(offset), message));
+    }
+}
+
+
+void
 CollectErrors::on_notes(const cz::Offset& offset, const std::vector<std::string>& messages)
 {
     for(const auto& message: messages)
@@ -43,6 +53,7 @@ check_files(const Files& files)
         ret.checked = cz::check_program(ret.program, &errors);
     }
     ret.errors = std::move(errors.errors);
+    ret.warnings = std::move(errors.warnings);
     return ret;
 }
 
@@ -53,7 +64,7 @@ check_errors(const std::string& source)
     return check_files
     ({
         {"main.cz", source},
-        {"std/io.cz", "[cpp(code: \"std::cout << message;\")] proc print(message: string);"}
+        {"std/io.cz", "[cpp(code: \"std::cout << message;\")] export proc print(message: string);"}
     }).errors;
 }
 

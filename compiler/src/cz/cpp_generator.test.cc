@@ -48,7 +48,7 @@ TEST_CASE("generate a hpp and cpp for each module", "[generator]")
     const auto files = generate
     ({
         {"main.cz", "from io import print; proc main() { print(\"hi\"); }"},
-        {"std/io.cz", "[cpp(include: \"<iostream>\", code: \"std::cout << message;\")] proc print(message: string);"}
+        {"std/io.cz", "[cpp(include: \"<iostream>\", code: \"std::cout << message;\")] export proc print(message: string);"}
     });
     REQUIRE(files.size() == 4);
 
@@ -158,6 +158,31 @@ TEST_CASE("generate literals", "[generator]")
     CHECK(StringEq(generate_value(": f64 = 2.0"), "2.0"));
     CHECK(StringEq(generate_value(" = \"\\\"a\\\\\\n\xc3\xa5""1\""), "std::string(\"\\\"a\\\\\\n\\303\\2451\")"));
     CHECK(StringEq(generate_value(" = 'a\\0b'"), "std::string(\"a\\000b\", 3)"));
+}
+
+
+TEST_CASE("generate switch on a expression", "[generator]")
+{
+    const auto source = find_file(generate
+    ({{
+        "main.cz",
+        "enum union A { B {}, C {} } func f(): A { return A.B{}; } func main() { switch(f()) { case C: return; case B: } }"
+    }}), "main.cpp");
+    CHECK(source.find(
+        "        {\n"
+        "            const auto cz_subject_0 = cz_main::f();\n"
+        "            switch(cz_subject_0.index())\n"
+        "            {\n"
+        "                case 1: // C\n"
+        "                {\n"
+        "                    return;\n"
+        "                }\n"
+        "                case 0: // B\n"
+        "                {\n"
+        "                    break;\n"
+        "                }\n"
+        "                default:\n"
+    ) != std::string::npos);
 }
 
 

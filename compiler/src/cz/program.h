@@ -13,6 +13,7 @@ namespace cz
 
 struct ImportedName
 {
+    std::vector<Attribute> attributes;
     std::string name;
     Offset offset;
 };
@@ -35,6 +36,8 @@ struct FieldDeclaration
 
 struct StructDeclaration
 {
+    std::vector<Attribute> attributes;
+    bool is_exported;
     std::string name;
     Offset offset;
     std::vector<FieldDeclaration> fields;
@@ -49,27 +52,22 @@ struct VariantDeclaration
 
 struct UnionDeclaration
 {
+    std::vector<Attribute> attributes;
+    bool is_exported;
     std::string name;
     Offset offset;
     std::vector<VariantDeclaration> variants;
 };
 
-struct AttributeArgument
+struct ConstDeclaration
 {
-    std::string name;
-    Offset offset;
-    Literal value;
-};
-
-struct Attribute
-{
-    std::string name;
-    Offset offset;
-    std::vector<AttributeArgument> arguments;
+    bool is_exported;
+    std::shared_ptr<VarStatement> variable; // has the attributes
 };
 
 struct ParameterDeclaration
 {
+    std::vector<Attribute> attributes;
     bool is_mut;
     std::string name;
     Offset offset;
@@ -84,6 +82,7 @@ enum class FunctionKind
 struct FunctionDeclaration
 {
     std::vector<Attribute> attributes;
+    bool is_exported;
     FunctionKind kind;
     std::string name;
     Offset offset;
@@ -101,7 +100,7 @@ struct Module
     std::vector<ImportDeclaration> imports;
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
-    std::vector<std::shared_ptr<VarStatement>> consts;
+    std::vector<ConstDeclaration> consts;
     std::vector<FunctionDeclaration> functions;
 };
 

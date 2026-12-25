@@ -26,6 +26,28 @@ struct SymbolEntry
 
 using SymbolTable = std::map<std::string, SymbolEntry>;
 
+const SymbolEntry*
+find_entry(const SymbolTable& table, const std::string& name)
+{
+    const auto found = table.find(name);
+    return found != table.end() ? &found->second : nullptr;
+}
+
+struct ModuleExports
+{
+    SymbolTable symbols;
+    SymbolTable not_exported; // to explain why something can't be imported
+};
+
+/// Something that should be used
+struct Usage
+{
+    std::string description; // for the warning
+    Offset offset;
+    bool is_used = false;
+    bool is_assigned = false; // only for variables
+};
+
 
 struct Reporter
 {
@@ -67,6 +89,7 @@ struct Local
     Offset offset;
     bool is_mut;
     std::optional<std::size_t> narrow_id;
+    std::optional<std::size_t> usage; // index of the usage, a narrowed variable shares it with the original
 };
 
 /// A variable, or a field in one.
@@ -140,12 +163,16 @@ find_literal_number(const Expression& expression)
 struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 {
     Reporter* reporter;
-    const std::map<std::string, SymbolTable>& exports_from_module;
+    const std::map<std::string, ModuleExports>& exports_from_module;
     CheckedModule* result;
     const Module& module;
 
     SymbolTable symbols; // everything that can be used in this module
-    SymbolTable exports; // everything that other modules can import from this module
+    ModuleExports exports; // everything that other modules can import from this module
+    bool is_main_module;
+
+    std::vector<Usage> usages;
+    std::map<std::string, std::size_t> usage_from_symbol; // symbols that should be used in this module
 
     std::vector<std::map<std::string, Local>> scopes;
     FunctionInfo* current_function = nullptr;
@@ -154,11 +181,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::size_t next_switch_id = 0;
 
 
-    explicit ModuleChecker(Reporter* r, const std::map<std::string, SymbolTable>& e, CheckedModule* m)
+    explicit ModuleChecker(Reporter* r, const std::map<std::string, ModuleExports>& e, CheckedModule* m, bool is_main)
         : reporter(r)
         , exports_from_module(e)
         , result(m)
         , module(*m->module)
+        , is_main_module(is_main)
     {
     }
 
@@ -172,6 +200,75 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         check_consts();
         declare_functions();
         check_functions();
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // attributes and usage
+
+    /// Reports all attributes that can't be used, except for cpp if it is allowed.
+    /// Returns true if there is a unused attribute.
+    bool
+    check_attributes(const std::vector<Attribute>& attributes, bool is_cpp_allowed = false)
+    {
+        auto is_unused = false;
+        for(const auto& attribute: attributes)
+        {
+            if(attribute.name == "unused")
+            {
+                is_unused = true;
+                if(attribute.arguments.empty() == false)
+                {
+                    reporter->error(attribute.arguments[0].offset, "unused has no arguments");
+                }
+            }
+            else if(attribute.name != "cpp")
+            {
+                reporter->error(attribute.offset, fmt::format("Unknown attribute '{}'", attribute.name));
+            }
+            else if(is_cpp_allowed == false)
+            {
+                reporter->error(attribute.offset, "cpp can only be used on functions");
+            }
+        }
+        return is_unused;
+    }
+
+    std::size_t
+    add_usage(std::string description, const Offset& offset)
+    {
+        usages.emplace_back(Usage{std::move(description), offset});
+        return usages.size() - 1;
+    }
+
+    void
+    mark_symbol_as_used(const std::string& name)
+    {
+        if(const auto found = usage_from_symbol.find(name); found != usage_from_symbol.end())
+        {
+            usages[found->second].is_used = true;
+        }
+    }
+
+    void
+    report_unused() const
+    {
+        auto sorted = usages;
+        std::stable_sort(sorted.begin(), sorted.end(), [](const Usage& lhs, const Usage& rhs)
+        {
+            return lhs.offset.start < rhs.offset.start;
+        });
+        for(const auto& usage: sorted)
+        {
+            if(usage.is_used == false)
+            {
+                reporter->error_handler->on_warning
+                (
+                    usage.offset,
+                    fmt::format("{} is {}", usage.description, usage.is_assigned ? "assigned but never read" : "never used")
+                );
+            }
+        }
     }
 
 
@@ -200,19 +297,36 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     void
-    declare_symbol(const std::string& name, const Offset& offset, Symbol symbol)
+    declare_symbol
+    (
+        std::string_view kind, const std::string& name, const Offset& offset, Symbol symbol,
+        bool is_exported, bool is_unused
+    )
     {
         check_name(name, offset);
-        if(add_symbol(name, offset, symbol))
+        if(add_symbol(name, offset, symbol) == false)
+        {
+            return;
+        }
+
+        if(is_exported)
         {
             export_symbol(name, offset, symbol);
+            return;
+        }
+
+        exports.not_exported.insert({name, SymbolEntry{symbol, offset}});
+        const auto is_main = is_main_module && name == "main";
+        if(is_unused == false && is_main == false)
+        {
+            usage_from_symbol.insert({name, add_usage(fmt::format("The {} '{}'", kind, name), offset)});
         }
     }
 
     void
     export_symbol(const std::string& name, const Offset& offset, Symbol symbol)
     {
-        const auto [found, was_added] = exports.try_emplace(name, SymbolEntry{symbol, offset});
+        const auto [found, was_added] = exports.symbols.try_emplace(name, SymbolEntry{symbol, offset});
         if(was_added == false)
         {
             reporter->error(offset, fmt::format("'{}' is already exported", name));
@@ -222,7 +336,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     template<typename T>
     const T*
-    find_symbol(const std::string& name) const
+    find_symbol(const std::string& name)
     {
         const auto found = symbols.find(name);
         if(found == symbols.end())
@@ -230,7 +344,21 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return nullptr;
         }
         const auto* symbol = std::get_if<const T*>(&found->second.symbol);
-        return symbol != nullptr ? *symbol : nullptr;
+        if(symbol == nullptr)
+        {
+            return nullptr;
+        }
+
+        // calling itself doesn't make a function used
+        if constexpr(std::is_same_v<T, FunctionInfo>)
+        {
+            if(*symbol == current_function)
+            {
+                return *symbol;
+            }
+        }
+        mark_symbol_as_used(name);
+        return *symbol;
     }
 
     void
@@ -241,18 +369,30 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto& exported = exports_from_module.at(import.module_name);
             for(const auto& name: import.names)
             {
-                const auto found = exported.find(name.name);
-                if(found == exported.end())
+                const auto is_unused = check_attributes(name.attributes);
+                const auto* entry = find_entry(exported.symbols, name.name);
+                if(entry == nullptr)
+                {
+                    // use it even if it isn't exported, to not get more errors about a unknown name
+                    entry = find_entry(exported.not_exported, name.name);
+                    if(entry != nullptr)
+                    {
+                        reporter->error(name.offset, fmt::format("'{}' isn't exported from module '{}'", name.name, import.module_name));
+                        reporter->note(entry->offset, "add export here");
+                    }
+                }
+
+                if(entry == nullptr)
                 {
                     reporter->error(name.offset, fmt::format("There is no '{}' in module '{}'", name.name, import.module_name));
                 }
                 else if(import.is_export)
                 {
-                    export_symbol(name.name, name.offset, found->second.symbol);
+                    export_symbol(name.name, name.offset, entry->symbol);
                 }
-                else
+                else if(add_symbol(name.name, name.offset, entry->symbol) && is_unused == false)
                 {
-                    add_symbol(name.name, name.offset, found->second.symbol);
+                    usage_from_symbol.insert({name.name, add_usage(fmt::format("The import '{}'", name.name), name.offset)});
                 }
             }
         }
@@ -263,13 +403,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     // types
 
     void
-    declare_type(const std::string& name, const Offset& offset, Symbol symbol)
+    declare_type(std::string_view kind, const std::string& name, const Offset& offset, Symbol symbol, bool is_exported, bool is_unused)
     {
         if(find_builtin_type(name))
         {
             reporter->error(offset, fmt::format("'{}' is a built in type", name));
         }
-        declare_symbol(name, offset, symbol);
+        declare_symbol(kind, name, offset, symbol, is_exported, is_unused);
     }
 
     StructInfo*
@@ -290,7 +430,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             auto* info = add_struct(x.name, x.offset, nullptr);
             declared_structs.emplace_back(info);
-            declare_type(x.name, x.offset, info);
+            declare_type("struct", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes));
         }
 
         for(const auto& x: module.unions)
@@ -298,7 +438,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             result->unions.emplace_back(std::make_unique<UnionInfo>(UnionInfo{module.name, x.name, x.offset, {}}));
             auto* info = result->unions.back().get();
             declared_unions.emplace_back(info);
-            declare_type(x.name, x.offset, info);
+            declare_type("union", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes));
         }
     }
 
@@ -460,11 +600,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_consts()
     {
-        for(const auto& x: module.consts)
+        for(const auto& declaration: module.consts)
         {
-            const auto type = check_initializer(*x);
-            result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{module.name, x.get(), type}));
-            declare_symbol(x->name, x->name_offset, result->consts.back().get());
+            const auto& x = *declaration.variable;
+            const auto type = check_initializer(x);
+            result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{module.name, &x, type}));
+            declare_symbol
+            (
+                "const", x.name, x.name_offset, result->consts.back().get(),
+                declaration.is_exported, check_attributes(x.attributes)
+            );
         }
     }
 
@@ -569,15 +714,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 info->parameters.emplace_back(ParameterInfo{parameter.name, resolve_type(parameter.type), parameter.is_mut});
             }
 
-            check_attributes(x, info.get());
+            const auto is_unused = check_attributes(x.attributes, true);
+            check_cpp_attribute(x, info.get());
 
-            declare_symbol(x.name, x.offset, info.get());
+            declare_symbol
+            (
+                x.kind == FunctionKind::func ? "func" : "proc", x.name, x.offset, info.get(),
+                x.is_exported, is_unused
+            );
             result->functions.emplace_back(std::move(info));
         }
     }
 
     void
-    check_attributes(const FunctionDeclaration& x, FunctionInfo* info)
+    check_cpp_attribute(const FunctionDeclaration& x, FunctionInfo* info)
     {
         auto has_cpp = false;
 
@@ -585,7 +735,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             if(attribute.name != "cpp")
             {
-                reporter->error(attribute.offset, fmt::format("Unknown attribute '{}'", attribute.name));
                 continue;
             }
 
@@ -650,7 +799,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 declare_local
                 (
                     parameter.name,
-                    Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mut, std::nullopt}
+                    Local{LocalKind::parameter, info->parameters[index].type, parameter.offset, parameter.is_mut, std::nullopt, std::nullopt},
+                    // we don't know what the C++ code uses
+                    check_attributes(parameter.attributes) || x.body.has_value() == false
                 );
             }
 
@@ -687,7 +838,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     void
-    declare_local(const std::string& name, const Local& local)
+    declare_local(const std::string& name, Local local, bool is_unused)
     {
         check_name(name, local.offset);
         if(const auto* found = find_local(name); found != nullptr)
@@ -695,6 +846,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(local.offset, fmt::format("There is already a variable named '{}'", name));
             reporter->note(found->offset, "declared here");
             return;
+        }
+        if(is_unused == false)
+        {
+            const auto kind = local.kind == LocalKind::parameter ? "parameter" : "variable";
+            local.usage = add_usage(fmt::format("The {} '{}'", kind, name), local.offset);
         }
         scopes.back().insert({name, local});
     }
@@ -996,6 +1152,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         if(const auto* local = find_local(x.name))
         {
+            if(local->usage)
+            {
+                usages[*local->usage].is_used = true;
+            }
             result->variables.insert({x.uid.value, VariableInfo{nullptr, local->narrow_id}});
             return local->type;
         }
@@ -1021,7 +1181,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(type.kind == TypeKind::onion)
         {
-            reporter->error(x.name_offset, fmt::format("Use a switch to get values from the union '{}'", type.to_string()));
+            reporter->error(x.name_offset, fmt::format("Use a switch with case X(name) to get values from the union '{}'", type.to_string()));
             return {};
         }
 
@@ -1290,14 +1450,25 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             LocalKind::const_variable;
 
         result->variable_types.insert({x.uid.value, type});
-        declare_local(x.name, Local{kind, type, x.name_offset, kind == LocalKind::mut_variable, std::nullopt});
+        declare_local(x.name, Local{kind, type, x.name_offset, kind == LocalKind::mut_variable, std::nullopt, std::nullopt}, check_attributes(x.attributes));
     }
 
     void
     on_assign_statement(const AssignStatement& x) override
     {
+        // assigning to a local variable isn't a use, but a mut parameter is visible to the caller
+        const auto place = find_place(*x.target);
+        const auto usage = place && place->root->kind != LocalKind::parameter ? place->root->usage : std::nullopt;
+        const auto was_used = usage && usages[*usage].is_used;
+
         const auto type = check(*x.target, std::nullopt);
         check_mutable(*x.target, "change");
+
+        if(usage)
+        {
+            usages[*usage].is_used = was_used;
+            usages[*usage].is_assigned = true;
+        }
 
         if(x.op == TokenType::EQUAL)
         {
@@ -1337,7 +1508,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             report_wrong_type(*x.subject, type, "a union");
         }
 
-        // the subject can be narrowed if it is a variable
+        // the subject can be narrowed if it is a variable, otherwise a case needs a binding to use the value
         std::optional<Local> subject;
         std::string subject_name;
         if(x.subject->get_type() == ExpressionType::variable_expression)
@@ -1349,7 +1520,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             else
             {
-                subject = Local{LocalKind::const_variable, type, x.subject->offset, false, std::nullopt};
+                subject = Local{LocalKind::const_variable, type, x.subject->offset, false, std::nullopt, std::nullopt};
             }
         }
 
@@ -1374,7 +1545,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             scopes.emplace_back();
             if(c.binding)
             {
-                declare_local(c.binding->name, Local{LocalKind::case_binding, variant_type, c.binding->offset, false, std::nullopt});
+                declare_local
+                (
+                    c.binding->name,
+                    Local{LocalKind::case_binding, variant_type, c.binding->offset, false, std::nullopt, std::nullopt},
+                    check_attributes(c.binding->attributes)
+                );
             }
             else if(subject)
             {
@@ -1383,10 +1559,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 narrowed.type = variant_type;
                 narrowed.narrow_id = case_info.narrow_id;
                 scopes.back().insert({subject_name, narrowed});
-            }
-            else
-            {
-                reporter->error(c.variant_offset, fmt::format("The switch isn't on a variable, so name the value: case {}(name)", c.variant));
             }
             check_statements(c.body);
             scopes.pop_back();
@@ -1536,22 +1708,33 @@ check_program(const Program& program, ErrorHandler* error_handler)
 {
     CheckedProgram result;
     auto reporter = Reporter{error_handler};
-    std::map<std::string, SymbolTable> exports_from_module;
+    std::map<std::string, ModuleExports> exports_from_module;
+    std::vector<std::unique_ptr<ModuleChecker>> checkers;
 
     for(const auto& module: program.modules)
     {
         result.modules.emplace_back(std::make_unique<CheckedModule>());
         result.modules.back()->module = module;
 
-        auto checker = ModuleChecker{&reporter, exports_from_module, result.modules.back().get()};
-        checker.run();
-        exports_from_module.insert({module->name, std::move(checker.exports)});
+        const auto is_main = module == program.modules.back();
+        checkers.emplace_back(std::make_unique<ModuleChecker>(&reporter, exports_from_module, result.modules.back().get(), is_main));
+        checkers.back()->run();
+        exports_from_module.insert({module->name, checkers.back()->exports});
     }
 
     check_purity(result, &reporter);
     if(result.modules.empty() == false)
     {
         result.main = find_main(*result.modules.back(), &reporter);
+    }
+
+    // things could look unused because of a error
+    if(reporter.errors == 0)
+    {
+        for(const auto& checker: checkers)
+        {
+            checker->report_unused();
+        }
     }
 
     result.errors = reporter.errors;

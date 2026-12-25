@@ -482,9 +482,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
                 out.line(fmt::format("[[maybe_unused]] const auto {} = {};", cpp_name(c.binding->name), value));
             }
-            else
+            else if(case_info.narrow_id)
             {
-                assert(case_info.narrow_id.has_value());
                 out.line(fmt::format("[[maybe_unused]] auto& {} = {};", narrow_name(*case_info.narrow_id), value));
             }
             generate_statements(c.body);

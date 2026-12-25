@@ -2,6 +2,23 @@ from io import print;
 from convert import string_from_float, string_from_bool;
 from shapes import Point, Rect, Shape, area, area_when_grown, grow, move, name_of;
 
+func circle_or_empty(radius: float): Shape
+{
+    if(radius > 0) return Shape.Circle{center: Point{x: 0, y: 0}, radius: radius};
+    return Shape.Empty{};
+}
+
+func is_visible(radius: float): bool
+{
+    // the value isn't used so it doesn't need a name
+    switch(circle_or_empty(radius))
+    {
+        case Rect: return true;
+        case Circle: return true;
+        case Empty: return false;
+    }
+}
+
 proc describe(shape: Shape)
 {
     print(name_of(shape) + ": " + string_from_float(area(shape)) + "\n");
@@ -25,6 +42,8 @@ proc main()
 
     shape = Shape.Empty{};
     describe(shape);
+
+    print("visible: " + string_from_bool(is_visible(1)) + " " + string_from_bool(is_visible(0)) + "\n");
 
     print("done: " + string_from_bool(area(shape) == 0 && !false) + "\n");
 }

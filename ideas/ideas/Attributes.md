@@ -22,13 +22,21 @@ fun fun_b([out][in] f32 x);
 fun fun_c([in, out] f32 x);
 ```
 
+### Unused things
+
+The proof of concept compiler warns about private things that are never used: functions, types, consts, imports, parameters and local variables. The `[unused]` attribute removes the warning.
+
+```c
+func on_click(x: int, [unused] y: int): bool { return x > 10; }
+```
+
 ### Implementing functions in C++
 
-The proof of concept compiler has a single attribute: `cpp`. It is used by the standard modules to describe how a function is implemented in the generated C++ code. `code` is the body of the C++ function and `include` is optional.
+The `cpp` attribute is used by the standard modules to describe how a function is implemented in the generated C++ code. `code` is the body of the C++ function and `include` is optional.
 
 ```c
 [cpp(include: "<iostream>", code: "std::cout << message;")]
-proc print(message: string);
+export proc print(message: string);
 ```
 
 Design thoughts:

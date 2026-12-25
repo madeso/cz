@@ -9,13 +9,17 @@
 #include "cz/printhandler.h"
 
 
-/// Collects errors as `file:line:column message`, notes have a "note: " before the message.
+/// Collects errors and warnings as `file:line:column message`, notes have a "note: " before the message.
 struct CollectErrors : cz::ErrorHandler
 {
     std::vector<std::string> errors;
+    std::vector<std::string> warnings;
 
     void
     on_errors(const cz::Offset& offset, const std::vector<std::string>& messages) override;
+
+    void
+    on_warnings(const cz::Offset& offset, const std::vector<std::string>& messages) override;
 
     void
     on_notes(const cz::Offset& offset, const std::vector<std::string>& messages) override;
@@ -28,6 +32,7 @@ using Files = std::map<std::string, std::string>;
 struct CheckOutput
 {
     std::vector<std::string> errors;
+    std::vector<std::string> warnings;
     cz::Program program;
     cz::CheckedProgram checked; // only valid if there are no errors
 };
@@ -35,7 +40,7 @@ struct CheckOutput
 CheckOutput
 check_files(const Files& files);
 
-/// Check a single file, it can import print from io
+/// Check a single file and ignore the warnings, it can import print from io
 std::vector<std::string>
 check_errors(const std::string& source);
 

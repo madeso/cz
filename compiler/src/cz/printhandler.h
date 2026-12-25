@@ -19,6 +19,9 @@ struct PrintHandler : ErrorHandler
     on_errors(const Offset& offset, const std::vector<std::string>& messages) override;
 
     void
+    on_warnings(const Offset& offset, const std::vector<std::string>& messages) override;
+
+    void
     on_notes(const Offset& offset, const std::vector<std::string>& messages) override;
 };
 

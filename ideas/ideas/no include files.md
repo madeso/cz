@@ -13,7 +13,15 @@ Task: Learn more about typescprip imports.
 
 ### Proof of concept
 
-The proof of concept compiler can import names from other files. An import is private to the file, use `export` instead of `import` to pass the names on to other modules.
+The proof of concept compiler can import names from other files. Everything is private to the file unless it is marked with `export`.
+
+```c
+// vector.cz
+export struct Vector { x: int; y: int; }
+export func add(a: Vector, b: Vector): Vector { return Vector{x: a.x + b.x, y: a.y + b.y}; }
+```
+
+A import is also private to the file, use `export` instead of `import` to pass the names on to other modules.
 
 ```c
 // geometry.cz

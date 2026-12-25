@@ -2,58 +2,58 @@
 // Converting a number to a type where it doesn't fit works like static_cast in C++.
 
 [cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
-func string_from_i32(value: i32): string;
+export func string_from_i32(value: i32): string;
 
 [cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
-func string_from_i64(value: i64): string;
+export func string_from_i64(value: i64): string;
 
 [cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
-func string_from_f32(value: f32): string;
+export func string_from_f32(value: f32): string;
 
 [cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
-func string_from_f64(value: f64): string;
+export func string_from_f64(value: f64): string;
 
-func string_from_int(value: int): string { return string_from_i64(value); }
-func string_from_float(value: float): string { return string_from_f32(value); }
+export func string_from_int(value: int): string { return string_from_i64(value); }
+export func string_from_float(value: float): string { return string_from_f32(value); }
 
-func string_from_bool(value: bool): string
+export func string_from_bool(value: bool): string
 {
     if(value) return "true";
     return "false";
 }
 
 [cpp(code: "return static_cast<std::int32_t>(value);")]
-func i32_from_i64(value: i64): i32;
+export func i32_from_i64(value: i64): i32;
 
 [cpp(code: "return static_cast<std::int32_t>(value);")]
-func i32_from_f32(value: f32): i32;
+export func i32_from_f32(value: f32): i32;
 
 [cpp(code: "return static_cast<std::int32_t>(value);")]
-func i32_from_f64(value: f64): i32;
+export func i32_from_f64(value: f64): i32;
 
 [cpp(code: "return static_cast<std::int64_t>(value);")]
-func i64_from_i32(value: i32): i64;
+export func i64_from_i32(value: i32): i64;
 
 [cpp(code: "return static_cast<std::int64_t>(value);")]
-func i64_from_f32(value: f32): i64;
+export func i64_from_f32(value: f32): i64;
 
 [cpp(code: "return static_cast<std::int64_t>(value);")]
-func i64_from_f64(value: f64): i64;
+export func i64_from_f64(value: f64): i64;
 
 [cpp(code: "return static_cast<float>(value);")]
-func f32_from_i32(value: i32): f32;
+export func f32_from_i32(value: i32): f32;
 
 [cpp(code: "return static_cast<float>(value);")]
-func f32_from_i64(value: i64): f32;
+export func f32_from_i64(value: i64): f32;
 
 [cpp(code: "return static_cast<float>(value);")]
-func f32_from_f64(value: f64): f32;
+export func f32_from_f64(value: f64): f32;
 
 [cpp(code: "return static_cast<double>(value);")]
-func f64_from_i32(value: i32): f64;
+export func f64_from_i32(value: i32): f64;
 
 [cpp(code: "return static_cast<double>(value);")]
-func f64_from_i64(value: i64): f64;
+export func f64_from_i64(value: i64): f64;
 
 [cpp(code: "return static_cast<double>(value);")]
-func f64_from_f32(value: f32): f64;
+export func f64_from_f32(value: f32): f64;

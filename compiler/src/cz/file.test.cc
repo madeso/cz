@@ -57,7 +57,7 @@ TEST_CASE("only changed files are written", "[file]")
     auto files = Files
     {
         {"main.cz", "from a import f; func main(): int { return f(); }"},
-        {"a.cz", "func f(): int { return 1; }"}
+        {"a.cz", "export func f(): int { return 1; }"}
     };
     using Names = std::vector<std::string>;
 
@@ -69,7 +69,7 @@ TEST_CASE("only changed files are written", "[file]")
     CHECK(generate_to(folder.path, files) == Names{});
     CHECK(std::filesystem::last_write_time(folder.path / "a.cpp") == old);
 
-    files["a.cz"] = "func f(): int { return 2; }";
+    files["a.cz"] = "export func f(): int { return 2; }";
     CHECK(generate_to(folder.path, files) == Names{"a.cpp"});
     CHECK(std::filesystem::last_write_time(folder.path / "a.cpp") != old);
 }

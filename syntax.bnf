@@ -1,7 +1,8 @@
 module         -> declaration* EOF ;
-declaration    -> import | struct | union | constDecl | function ;
+declaration    -> import | attributes* "export"? ( struct | union | constDecl | function ) ;
 
-import         -> "from" IDENTIFIER ( "import" | "export" ) IDENTIFIER ( "," IDENTIFIER )* ";" ;
+import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
+importedName   -> attributes* IDENTIFIER ;
 
 struct         -> "struct" IDENTIFIER "{" ( field ";" )* "}" ;
 union          -> "enum" "union" IDENTIFIER "{" ( variant ( "," variant )* ","? )? "}" ;
@@ -9,15 +10,15 @@ variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> IDENTIFIER ":" type ;
 type           -> IDENTIFIER ( "." IDENTIFIER )? ;
 
-function       -> attributes* ( "func" | "proc" ) IDENTIFIER "(" parameters? ")" ( ":" type )? ( block | ";" ) ;
+function       -> ( "func" | "proc" ) IDENTIFIER "(" parameters? ")" ( ":" type )? ( block | ";" ) ;
 parameters     -> parameter ( "," parameter )* ;
-parameter      -> "mut"? IDENTIFIER ":" type ;
+parameter      -> attributes* "mut"? IDENTIFIER ":" type ;
 attributes     -> "[" attribute ( "," attribute )* "]" ;
 attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )? ;
 attributeArg   -> IDENTIFIER ":" literal ;
 
 block          -> "{" blockItem* "}" ;
-blockItem      -> varDecl | constDecl | statement ;
+blockItem      -> attributes* ( varDecl | constDecl ) | statement ;
 varDecl        -> ( "mut" | "let" ) variable ;
 constDecl      -> "const" variable ;
 variable       -> IDENTIFIER ( ":" type )? "=" expression ";" ;
@@ -26,7 +27,7 @@ statement      -> ifStmt | whileStmt | switchStmt | returnStmt | assignStmt | ex
 ifStmt         -> "if" "(" expression ")" statement ( "else" statement )? ;
 whileStmt      -> "while" "(" expression ")" statement ;
 switchStmt     -> "switch" "(" expression ")" "{" case* "}" ;
-case           -> "case" IDENTIFIER ( "(" IDENTIFIER ")" )? ":" blockItem* ;
+case           -> "case" IDENTIFIER ( "(" attributes* IDENTIFIER ")" )? ":" blockItem* ;
 returnStmt     -> "return" expression? ";" ;
 assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expression ";" ;
 exprStmt       -> expression ";" ;

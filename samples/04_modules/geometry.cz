@@ -6,7 +6,7 @@ from vector export Vector, add, zero;
 // a export doesn't make the name usable here, that needs a import
 from vector import Vector;
 
-func dot(a: Vector, b: Vector): int
+export func dot(a: Vector, b: Vector): int
 {
     return a.x * b.x + a.y * b.y;
 }

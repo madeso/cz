@@ -366,6 +366,7 @@ write_code
             {
                 "Var",
                 {
+                    {"std::vector<Attribute>", "attributes"},
                     {"VariableKind", "kind"},
                     {"std::string", "name"},
                     {"Offset", "name_offset"},

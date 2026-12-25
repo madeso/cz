@@ -38,6 +38,8 @@ let a: Var = Int{i: 42};
 let b: Var = Var.AnotherFloat{f: 4.2};
 ```
 
+The value only needs a name if the switch isn't on a variable and the value is used.
+
 Cases don't fall through so there is no `break`.
 
 The proof of concept compiler supports closed enums.
