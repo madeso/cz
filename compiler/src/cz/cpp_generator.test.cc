@@ -775,3 +775,32 @@ TEST_CASE("generate break and continue", "[generator]")
     CHECK(with_step.find("goto cz_continue_") != std::string::npos);
     CHECK(with_step.find("i += ") != std::string::npos);
 }
+
+TEST_CASE("generate traits", "[generator]")
+{
+    const auto files = generate({{"main.cz",
+        "trait Sized { func size(): int; } struct A: Sized { func size(): int { return 1; } } struct Box<T: Sized> { v: T; func f(): int { return this.v.size(); } } "
+        "func len<T: Sized>(t: T): int { return t.size(); } func main() { _ = len(A{}) + Box<A>{v: A{}}.f(); }"
+    }});
+    // only checked, so there is nothing for it
+    CHECK(files.size() == 2);
+    const auto header = find_file(files, "main.hpp");
+    CAPTURE(header);
+    CHECK(header.find("placeholder") == std::string::npos);
+    CHECK(header.find("Sized") == std::string::npos);
+    const auto first = header.find("cz_generic_len");
+    CHECK(first != std::string::npos);
+    CHECK(header.find("cz_generic_len", first + 1) == std::string::npos);
+}
+
+TEST_CASE("generate each with size and get", "[generator]")
+{
+    const auto files = generate({{"main.cz",
+        "struct A { func size(): int { return 1; } func get(i: int): int { return i; } } struct B #extend A {} func main() { let b = B{}; for(b each x) { _ = x; } }"
+    }});
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("const cz_main::B& cz_loop_") != std::string::npos);
+    CHECK(source.find("cz_main::cz_method_A_size(cz_loop_") != std::string::npos);
+    CHECK(source.find("[[maybe_unused]] const std::int64_t x = cz_main::cz_method_A_get(cz_loop_") != std::string::npos);
+}

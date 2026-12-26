@@ -41,6 +41,7 @@ struct StructDeclaration
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
     std::vector<HintVariable> hint_variables = {};
     StructKind kind = StructKind::regular;
+    std::vector<TypeName> traits = {}; // `struct Name: TraitA, TraitB`, it is a error if the struct doesn't have them
 };
 
 /// `type Name = type;` or `alias Name = type;`
@@ -117,6 +118,17 @@ struct FunctionDeclaration
     bool is_static = false; // only for functions in a struct, there is no this
 };
 
+/// `trait Name<T> { func size(): int; }`, all structs with the functions have the trait
+struct TraitDeclaration
+{
+    std::vector<Attribute> attributes;
+    bool is_exported;
+    std::string name;
+    Offset offset;
+    std::vector<FunctionDeclaration> functions; // without a body
+    std::vector<TypeParameter> type_parameters;
+};
+
 /// The content of a single file.
 struct Module
 {
@@ -127,6 +139,7 @@ struct Module
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
     std::vector<TypedefDeclaration> typedefs;
+    std::vector<TraitDeclaration> traits;
     std::vector<ConstDeclaration> consts;
     std::vector<FunctionDeclaration> functions;
 

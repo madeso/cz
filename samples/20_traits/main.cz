@@ -1,0 +1,101 @@
+from io import print;
+from convert import string_from_int;
+from array import Array;
+
+// all structs with these functions have the trait
+trait ArrayLike<T>
+{
+    func size(): int;
+    func get(index: int): T;
+}
+
+trait Shape
+{
+    func area(): int;
+    func scaled(times: int): Self; // the type that has the trait
+}
+
+proc print_int(name: string, value: int)
+{
+    print(name + ": " + string_from_int(value) + "\n");
+}
+
+// what T is comes from the functions in A
+func last<A: ArrayLike<T>, T>(values: A): T
+{
+    return values.get(values.size() - 1);
+}
+
+func sum<A: ArrayLike<int>>(values: A): int
+{
+    var ret = 0;
+    for(values each value)
+    {
+        ret += value;
+    }
+    return ret;
+}
+
+func total_area<A: ArrayLike<T>, T: Shape>(shapes: A): int
+{
+    var ret = 0;
+    for(shapes each shape)
+    {
+        ret += shape.scaled(2).area();
+    }
+    return ret;
+}
+
+// it is a error here if something is missing
+struct Range: ArrayLike<int>
+{
+    from_value: int;
+    to_value: int;
+
+    func size(): int { return this.to_value - this.from_value; }
+    func get(index: int): int { return this.from_value + index; }
+}
+
+// this is a shape too, but only the functions that need one check it
+struct Square
+{
+    width: int;
+
+    func area(): int { return this.width * this.width; }
+    func scaled(times: int): Square { return Square{width: this.width * times}; }
+}
+
+struct Largest<T: Shape>
+{
+    shape: T;
+
+    proc mut add(shape: T)
+    {
+        if(shape.area() > this.shape.area()) this.shape = shape;
+    }
+}
+
+proc main()
+{
+    let range = Range{from_value: 3, to_value: 6};
+    print_int("sum of range", value: sum(range));
+    print_int("last in range", value: last(range));
+
+    // everything with a size and a get works with each
+    for(range each value)
+    {
+        print(string_from_int(value) + " ");
+    }
+    print("\n");
+
+    // Array has a size and a get
+    print_int("sum of array", value: sum(Array [1, 2]));
+    print(last(Array ["a", "b"]) + "\n");
+
+    print_int("area", value: total_area(Array [Square{width: 1}, Square{width: 2}]));
+
+    var largest = Largest<Square>{shape: Square{width: 1}};
+    largest.add(Square{width: 5});
+    largest.add(Square{width: 4});
+    print_int("largest", value: largest.shape.width);
+}

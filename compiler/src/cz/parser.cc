@@ -123,6 +123,10 @@ struct Parser
         {
             add_if_ok(&module->typedefs, parse_typedef(std::move(attributes), is_exported));
         }
+        else if(match({TokenType::TRAIT}))
+        {
+            add_if_ok(&module->traits, parse_trait(std::move(attributes), is_exported));
+        }
         else if(match({TokenType::CONST}))
         {
             add_if_ok(&module->consts, ConstDeclaration
@@ -214,6 +218,13 @@ struct Parser
         ret.kind = kind;
 
         ret.type_parameters = parse_type_parameters();
+        if(match({TokenType::COLON}))
+        {
+            do
+            {
+                ret.traits.emplace_back(parse_trait_name());
+            } while(match({TokenType::COMMA}));
+        }
 
         std::optional<FieldDeclaration> embedded;
         if(match({TokenType::HASH_EXTEND}))
@@ -263,6 +274,92 @@ struct Parser
         }
 
         return ret;
+    }
+
+    TypeName
+    parse_trait_name()
+    {
+        auto ret = parse_named_type();
+        if(ret.scope.empty() == false)
+        {
+            throw error(ret.offset, "Expected the name of a trait");
+        }
+        return ret;
+    }
+
+    TraitDeclaration
+    parse_trait(std::vector<Attribute> attributes, bool is_exported)
+    {
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected trait name");
+        auto ret = TraitDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}, parse_type_parameters()};
+        for(auto& parameter: ret.type_parameters)
+        {
+            if(parameter.traits.empty() == false)
+            {
+                error(parameter.traits[0].offset, "The type parameters of a trait can't have traits");
+                parameter.traits.clear();
+            }
+        }
+
+        consume(TokenType::LEFT_BRACE, "Expected '{' after trait name");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            const auto is_static = match({TokenType::STATIC});
+            if(match({TokenType::FUNC, TokenType::PROC}) == false)
+            {
+                throw error(peek().offset, fmt::format("Expected func or proc in the trait but found {}", token_to_string(peek())));
+            }
+            if(auto function = parse_struct_function({}, is_static); function && check_trait_function(*function))
+            {
+                ret.functions.emplace_back(std::move(*function));
+            }
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected '}' after trait functions");
+        return ret;
+    }
+
+    /// returns false if the function can't be used
+    bool
+    check_trait_function(const FunctionDeclaration& x)
+    {
+        if(x.syntax_error)
+        {
+            return false;
+        }
+        auto is_ok = true;
+        const auto report = [&](const Offset& offset, const std::string& message)
+        {
+            error(offset, message);
+            is_ok = false;
+        };
+        if(x.body)
+        {
+            report(x.offset, fmt::format("'{}' is in a trait, so it can't have a body", x.name));
+        }
+        if(x.hints.empty() == false)
+        {
+            report(x.hints[0].offset, "State hints can't be used in a trait");
+        }
+        const auto check_type = [&report](const TypeName& type)
+        {
+            if(type.kind != TypeNameKind::named)
+            {
+                report(type.offset, "The types in a trait need to have a name");
+            }
+        };
+        for(const auto& parameter: x.parameters)
+        {
+            check_type(parameter.type);
+            if(parameter.attributes.empty() == false)
+            {
+                report(parameter.attributes[0].offset, "Attributes can't be used in a trait");
+            }
+        }
+        if(x.return_type)
+        {
+            check_type(*x.return_type);
+        }
+        return is_ok;
     }
 
     /// Returns nullopt if there is a error before the body. The rest of the struct can still be used.
@@ -407,6 +504,13 @@ struct Parser
             {
                 const auto& name = consume(TokenType::IDENTIFIER, "Expected the name of a type parameter");
                 ret.emplace_back(TypeParameter{std::string{name.lexeme}, name.offset});
+                if(match({TokenType::COLON}))
+                {
+                    do
+                    {
+                        ret.back().traits.emplace_back(parse_trait_name());
+                    } while(match({TokenType::PLUS}));
+                }
             } while(match({TokenType::COMMA}));
             consume(TokenType::GREATER, "Expected ',' or '>' after type parameter");
         }
@@ -1971,6 +2075,7 @@ struct Parser
         {
         case TokenType::FROM:
         case TokenType::STRUCT:
+        case TokenType::TRAIT:
         case TokenType::ENUM:
         case TokenType::TYPE:
         case TokenType::ALIAS:

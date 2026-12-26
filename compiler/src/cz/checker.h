@@ -62,12 +62,17 @@ struct SwitchInfo
     std::vector<SwitchCaseInfo> cases;
 };
 
-/// A loop over all values in a #array or #dictionary
+/// A loop over all values in a #array or #dictionary, or in a struct with `size` and `get`
 struct LoopInfo
 {
     const StructInfo* structure;
     bool is_owning; // are the values moved out of the container?
     bool is_reference; // otherwise it is a copy or a new value
+
+    // null for a #array or #dictionary
+    const FunctionInfo* size = nullptr;
+    const FunctionInfo* get = nullptr;
+    Type value = {}; // from get
 };
 
 /// A struct that is used as a union
@@ -207,6 +212,7 @@ struct CheckedProgram
     int errors = 0;
     std::vector<std::unique_ptr<PointerInfo>> pointers; // used by the types in all modules
     std::vector<std::unique_ptr<CheckedModule>> modules; // same order as in the program
+    std::unique_ptr<CheckedModule> placeholders; // generic code that is checked without knowing the types, there is nothing to generate for it
     const FunctionInfo* main = nullptr;
     std::string main_error; // if main is null
 };

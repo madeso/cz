@@ -1,6 +1,6 @@
 ---
 title: 'Generics and your own types'
-summary: '`Pair<A, B>` and `type Meter = int;`'
+summary: '`Pair<A, B>`, `trait Shape {}` and `type Meter = int;`'
 weight: 40
 ---
 
@@ -25,6 +25,48 @@ proc generics()
 ```
 
 The types are always written for structs and unions, and never for functions. Like templates in C++, the code is checked for each type that it is used with. See {{<link "generic types.md">}}.
+
+## Traits
+
+A trait is the functions that a type needs to have:
+
+```c
+trait Shape
+{
+    func area(): int;
+    func scaled(times: int): Self;
+}
+
+func scaled_area<T: Shape>(shape: T, times: int): int
+{
+    _ = shape.width; // error: it isn't in the trait
+    return shape.scaled(times).area();
+}
+
+struct Square
+{
+    width: int;
+
+    func area(): int { return this.width * this.width; }
+    func scaled(times: int): Square { return Square{width: this.width * times}; }
+}
+
+struct Circle: Shape // error: there is no scaled
+{
+    radius: int;
+    func area(): int { return this.radius * this.radius * 3; }
+}
+
+proc traits()
+{
+    _ = scaled_area(Square{width: 2}, times: 3);
+    _ = scaled_area("a", times: 3); // error
+}
+```
+
+All structs with the functions have the trait. Writing it after the name of the struct is optional, and then a missing function is a error in the struct instead of where it is used.
+
+Use `<T: Shape + Named>` for more than one, and `trait ArrayLike<T>` if the functions have types that aren't known. See {{<link "traits.md">}}.
 
 ## Your own types
 

@@ -62,7 +62,7 @@ func count_down(start: int): int
 
 The condition has to be a `bool`, so `if(value)` is a error for a number. There is also a `switch`, but only for unions, see {{<link "structs and unions.md">}}.
 
-`for` is the same as in C, and `each` goes through everything in a array or a dictionary:
+`for` is the same as in C, and `each` goes through everything in a array, a dictionary or a struct with `size` and `get`:
 
 ```c
 from array import Array;

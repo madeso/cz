@@ -135,6 +135,7 @@ struct StructInfo
     const std::vector<HintVariable>* hint_variables = nullptr;
     StructKind kind = StructKind::regular;
     std::optional<CollectionInfo> collection = std::nullopt; // set if it isn't a regular struct
+    bool is_placeholder = false; // used for a type parameter with traits, when a generic function is checked without knowing the type
 
     bool is_anonymous() const;
 

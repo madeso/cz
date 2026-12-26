@@ -2144,11 +2144,11 @@ TEST_CASE("checker for each", "[checker]")
     const std::string empty = " for(move a each p) free(move p);";
     const Wrong wrong =
     {
-        {"for(1 each x) { _ = x; }", {"main.cz:2:19 Expected a #array or #dictionary but found i64"}},
+        {"for(1 each x) { _ = x; }", {"main.cz:2:19 Expected a #array, #dictionary or struct with size and get but found i64"}},
         {"for(Array [1] each a, b) { _ = a + b; }", {"main.cz:2:34 A #array only has values, but got 2 names after each"}},
         {"for(Map {(1: 1)} each a) { _ = a; }", {"main.cz:2:37 Expected a key and a value after each but got 1 name(s), use _ for the ones that aren't needed"}},
         {"for(Array [1] each x) { x = 2; }", {"main.cz:2:39 Can't change 'x', it is only the value in the loop"}},
-        {"let a = new(Array [1]); for(a each x) { _ = x; } free(move a);", {"main.cz:2:43 Expected a #array or #dictionary but found Array<i64>&", "main.cz:2:43 note: write *a to use what it points to"}},
+        {"let a = new(Array [1]); for(a each x) { _ = x; } free(move a);", {"main.cz:2:43 Expected a #array, #dictionary or struct with size and get but found Array<i64>&", "main.cz:2:43 note: write *a to use what it points to"}},
         {"var a = Array [1]; for(a each x) { a.add(x); }", {"main.cz:2:38 'a' is changed in the loop, so it can't be looped over", "main.cz:2:38 note: store a copy in a variable and loop over that"}},
         {"var a = Array [new(1)]; for(a each x) { a.add(new(*x)); }" + empty, {"main.cz:2:43 'a' is changed in the loop, so it can't be looped over", "main.cz:2:43 note: loop over the index instead, or write move a to own the values"}},
         {"let a = Array [new(1)]; for(a each p) free(move p);" + empty, {"main.cz:2:58 Can't move 'p', it is only the value in the loop"}},
@@ -2190,6 +2190,111 @@ TEST_CASE("checker break and continue", "[checker]")
         {"for(Array [new(1)] each p) { free(move p); break; }", {"main.cz:2:58 The values that are left in the loop would be lost at this break", "main.cz:2:19 note: moved here"}}
     };
     for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_owning(code), errors));
+    }
+}
+
+namespace
+{
+    const std::string trait_start =
+        "trait Sized { func size(): int; } trait ArrayLike<T> { func size(): int; func get(i: int): T; } trait Growing<T> { proc mut add(value: T); } "
+        "trait Copied { func copied(times: int): Self; static func make(): Self; } trait Any {} "
+        "struct Range: ArrayLike<int> { n: int; func size(): int { return this.n; } func get(index: int): int { return index; } } "
+        "struct Dolly: Copied { func copied(times: int): Dolly { _ = times; return Dolly{}; } static func make(): Dolly { return Dolly{}; } } "
+        "struct Bag<T>: ArrayLike<T>, Growing<T> { v: T; func size(): int { return 1; } func get(i: int): T { _ = i; return this.v; } proc mut add(value: T) { this.v = value; } } "
+        "struct Box<T: Sized> { v: T; func twice(): int { return this.v.size() * 2; } } "
+        "func len<T: Sized>(t: T): int { return t.size(); } func first<L: ArrayLike<T>, T>(a: L): T { return a.get(0); }\n";
+
+    std::vector<std::string>
+    check_traits(const std::string& code)
+    {
+        return check_errors(trait_start + code);
+    }
+}
+
+
+TEST_CASE("checker traits", "[checker]")
+{
+    CHECK(StringEq(check_traits("func main() { let r = Range{n: 1}; let x: int = first(r) + len(r) + Box<Range>{v: r}.twice(); _ = x; }"), {}));
+    CHECK(StringEq(check_traits("func f<T: Copied>(t: T): T { _ = T.make(); return t.copied(2).copied(1); } func main() { let d: Dolly = f(Dolly{}); _ = d; }"), {}));
+    CHECK(StringEq(check_traits("proc f<L: Growing<T> + ArrayLike<T>, T>(mut a: L): T { a.add(a.get(0)); return first(a); } proc main() { var b = Bag<string>{v: \"\"}; let s: string = f(mut b); _ = s; }"), {}));
+    CHECK(StringEq(check_traits("func f<T: Any>(t: T): T { return t; } func main() { _ = f(1); _ = f(\"\"); }"), {}));
+    // nothing is known about U, so it could work
+    CHECK(StringEq(check_traits("func f<T: Sized, U>(t: T, u: U): int { return t.size() + u.a.b(1) + u; } func main() {}"), {}));
+    // a struct can have a trait without saying it
+    CHECK(StringEq(check_traits("struct A { func size(): int { return 1; } } func main() { _ = len(A{}); struct B: Sized { func size(): int { return 1; } } _ = len(B{}); }"), {}));
+
+    const Wrong wrong =
+    {
+        // the call
+        {"struct AStruct {} func main() { let a = AStruct{}; _ = first(a); }", {"main.cz:2:62 Can't pass 'a' to 'first', since AStruct doesn't satisfy ArrayLike<T>", "main.cz:1:61 note: there is no func 'size()'", "main.cz:1:79 note: there is no func 'get(_:)'"}},
+        {"struct A { proc mut size(): int { return 1; } func get(i: int, x: int): int { return i + x; } } func main() { _ = first(A{}); }", {"main.cz:2:121 Can't pass 'A{}' to 'first', since A doesn't satisfy ArrayLike<T>", "main.cz:2:21 note: 'size()' needs to be a func", "main.cz:2:21 note: 'size()' can't be mut", "main.cz:2:52 note: 'get(_:x:)' needs to be 'get(_:)'"}},
+        {"struct A { func size(): int { return 1; } func get(i: string): int { _ = i; return 1; } } func f<T: ArrayLike<int>>(t: T) { _ = t; } func main() { f(A{}); }", {"main.cz:2:150 Can't pass 'A{}' to 'f', since A doesn't satisfy ArrayLike<i64>", "main.cz:2:52 note: 'get(_:)' needs to have i64 as the type of 'i', but it is string"}},
+        {"struct A { static func size(): int { return 1; } } func main() { _ = len(A{}); }", {"main.cz:2:74 Can't pass 'A{}' to 'len', since A doesn't satisfy Sized", "main.cz:2:24 note: 'size()' can't be static"}},
+        {"struct A { func add(move value: int) { _ = value; } } proc f<T: Growing<int>>(t: T) { _ = t; } func main() { f(A{}); }", {"main.cz:2:112 Can't pass 'A{}' to 'f', since A doesn't satisfy Growing<i64>", "main.cz:2:26 note: 'add(_:)' can't have move before 'value'"}},
+        {"func main() { _ = len(1); }", {"main.cz:2:23 Can't pass '1' to 'len', since i64 doesn't satisfy Sized", "main.cz:2:23 note: only structs have functions"}},
+        {"func main() { let r = Range{n: 1}; _ = Box<Dolly>{v: Dolly{}}.twice() + len(r); }", {"main.cz:2:40 Can't use Dolly as 'T' in 'Box', since it doesn't satisfy Sized", "main.cz:1:20 note: there is no func 'size()'"}},
+        {"func f<T: ArrayLike<string>>(t: T) { _ = t; } func main() { f(Range{n: 1}); }", {"main.cz:2:63 Can't pass 'Range{n: 1}' to 'f', since Range doesn't satisfy ArrayLike<string>", "main.cz:1:309 note: 'get(_:)' needs to return string, but it returns i64"}},
+        // the struct
+        {"struct A: Sized, Copied { func size(): string { return \"\"; } } func main() {}", {"main.cz:2:11 A doesn't satisfy Sized", "main.cz:2:32 note: 'size()' needs to return i64, but it returns string", "main.cz:2:18 A doesn't satisfy Copied", "main.cz:1:162 note: there is no func 'copied(_:)'", "main.cz:1:200 note: there is no static func 'make()'"}},
+        {"struct A<T>: Sized { v: T; } func main() {}", {"main.cz:2:14 A doesn't satisfy Sized", "main.cz:1:20 note: there is no func 'size()'"}},
+        {"struct A<T>: Sized { v: T; func size(): T { return this.v; } } func main() { _ = A<int>{v: 1}; _ = A<bool>{v: true}; }", {"main.cz:2:14 A<bool> doesn't satisfy Sized", "main.cz:2:100 note: in 'A<bool>' that is used here", "main.cz:2:33 note: 'size()' needs to return i64, but it returns bool"}},
+        {"struct A: Nope, Dolly, ArrayLike {} func main() {}", {"main.cz:2:11 There is no trait named 'Nope'", "main.cz:2:17 'Dolly' isn't a trait", "main.cz:2:24 'ArrayLike' needs 1 type argument(s) but got 0"}},
+        // the generic code, also if nothing uses it
+        {"func f<T: Sized>(t: T): int { return t.n; } func main() {}", {"main.cz:2:40 There is no field named 'n' in T", "main.cz:2:40 note: only the functions in the traits of T can be used"}},
+        {"func f<T: Sized>(t: T): int { return t.get(0); } func main() { _ = f(Range{n: 1}); }", {"main.cz:2:40 There is no function named 'get' in T", "main.cz:2:40 note: only the functions in the traits of T can be used"}},
+        {"func f<T: Sized>(t: T): T { _ = t; return T{}; } func main() {}", {"main.cz:2:43 T could be any type with the traits, so it isn't known what fields it has"}},
+        {"func f<T: Copied>(t: T): int { return len(t); } func main() {}", {"main.cz:2:43 Can't pass 't' to 'len', since T doesn't satisfy Sized", "main.cz:1:20 note: there is no func 'size()'"}},
+        {"struct A<T: Sized> { v: T; func f(): int { return this.v.n; } } func main() {}", {"main.cz:2:58 There is no field named 'n' in T", "main.cz:2:58 note: only the functions in the traits of T can be used"}},
+        // the trait
+        {"trait A { func a(): Nope; func a(): int; } func main() {}", {"main.cz:2:32 'a()' is already declared in 'A'", "main.cz:2:16 note: declared here", "main.cz:2:21 There is no type named 'Nope'"}},
+        {"func f(a: Sized) { _ = a; } func main() {}", {"main.cz:2:11 'Sized' is a trait and not a type, write <T: Sized> after the name of the function and use T instead"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_traits(code), errors));
+    }
+
+    CHECK(StringEq(check_files({{"main.cz", "trait A { func a(); } struct B: C { func c() {} func d() {} } trait C { func c(); } func main() { _ = B{}; }"}}).warnings, {"main.cz:1:7 The trait 'A' is never used", "main.cz:1:54 The func 'B.d' is never used"}));
+    CHECK(StringEq(check_files({{"main.cz", "from other import A, f; struct B { func a(): int { return 1; } } func main() { _ = f(B{}); }"},
+        {"other.cz", "export trait A { func a(): int; } export func f<T: A>(t: T): int { return t.a(); }"}}).warnings, {"main.cz:1:19 The import 'A' is never used"}));
+}
+
+TEST_CASE("checker for each with size and get", "[checker]")
+{
+    CHECK(StringEq(check_traits("func f<T: ArrayLike<int>>(t: T): int { var r = 0; for(t each x) { r += x; } return r; } struct E #extend Range { } func main() { _ = f(Range{n: 1}); let e = E{n: 1}; for(e each x) { let y: int = x; _ = y; } for(Range{n: 2} each _) { break; } }"), {}));
+    CHECK(StringEq(check_traits("func f<L: ArrayLike<T>, T>(a: L): T { for(a each x) { return x; } return a.get(0); } func main() { let s: string = f(Bag<string>{v: \"\"}); _ = s; }"), {}));
+    // get makes a new value each time, that the loop owns
+    CHECK(StringEq(check_owning("for(R{} each p) { if(*p == 1) { free(move p); break; } free(move p); } } struct R { func size(): int { return 1; } func get(i: int): int& { return new(i); }"), {}));
+
+    const Wrong wrong =
+    {
+        {"func main() { for(Dolly{} each x) { _ = x; } }", {"main.cz:2:19 Expected a #array, #dictionary or struct with size and get but found Dolly", "main.cz:2:19 note: there is no func 'size()' in Dolly", "main.cz:2:19 note: there is no func 'get(_:)' in Dolly"}},
+        {"func main() { for(Range{n: 1} each a, b) { _ = a + b; } }", {"main.cz:2:36 Range only has values, but got 2 names after each"}},
+        {"struct A { proc size(): int { return 1; } func get(i: string) { _ = i; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:2:94 Expected a #array, #dictionary or struct with size and get but found A", "main.cz:2:17 note: 'size()' needs to be a func", "main.cz:2:48 note: 'get(_:)' needs to have i64 as the type of 'i'", "main.cz:2:48 note: 'get(_:)' needs to return a value"}},
+        {"struct A { func size(): bool { return true; } func get(at i: int): int { return i; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:2:106 Expected a #array, #dictionary or struct with size and get but found A", "main.cz:2:106 note: there is no func 'get(_:)' in A", "main.cz:2:17 note: 'size()' needs to return i64"}},
+        {"func main() { var r = Range{n: 1}; for(r each x) { r.n += x; } }", {"main.cz:2:40 'r' is changed in the loop, so it can't be looped over", "main.cz:2:40 note: store a copy in a variable and loop over that"}},
+        {"func f<T: Sized>(t: T) { for(t each x) { _ = x; } } func main() {}", {"main.cz:2:30 Expected a #array, #dictionary or struct with size and get but found T", "main.cz:2:30 note: there is no func 'get(_:)' in T", "main.cz:2:30 note: only the functions in the traits of T can be used"}},
+        {"func main() { for(Range{n: 1} each x) { x = 1; } }", {"main.cz:2:41 Can't change 'x', it is only the value in the loop"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_traits(code), errors));
+    }
+
+    const std::string has_owner = " } struct R { o: int&; func size(): int { return 1; } func get(i: int): int { return *this.o + i; }";
+    const Wrong wrong_owners =
+    {
+        {"let r = R{o: new(1)}; for(move r each x) { _ = x; }" + has_owner, {"main.cz:2:41 The value is only used here and not kept, so it can't be moved"}},
+        {"for(R{o: new(1)} each x) { _ = x; }" + has_owner, {"main.cz:2:19 This R could own something that would be lost, store it in a variable first"}},
+        {"var r = R{o: new(1)}; for(r each x) { _ = x; free(move r.o); r.o = new(2); } free(move r.o);" + has_owner, {"main.cz:2:41 'r' is changed in the loop, so it can't be looped over", "main.cz:2:41 note: loop over the index instead"}},
+        {"for(R{} each p) {} for(R{} each _) {} } struct R { func size(): int { return 1; } func get(i: int): int& { return new(i); }", {"main.cz:2:28 'p' could still own something at the end of its scope, move or free it first", "main.cz:2:47 i64& could own something that would be lost, give it a name and move or free it"}}
+    };
+    for(const auto& [code, errors]: wrong_owners)
     {
         CAPTURE(code);
         CHECK(StringEq(check_owning(code), errors));

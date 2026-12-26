@@ -79,6 +79,26 @@ Only numbers, strings and bools can be keys.
 
 `for(container each value)` works with everything that is marked with `#array`, and `for(container each key, value)` with everything that is marked with `#dictionary`. A dictionary is sorted by the key.
 
+It also works for your own structs if they have `func size(): int` and `func get(index: int)`, with the names of the arguments that you like:
+
+```c
+struct Range
+{
+    from_value: int;
+    to_value: int;
+
+    func size(): int { return this.to_value - this.from_value; }
+    func get(index: int): int { return this.from_value + index; }
+}
+
+func sum_range(): int
+{
+    var ret = 0;
+    for(Range{from_value: 1, to_value: 4} each value) ret += value;
+    return ret; // 6
+}
+```
+
 The variables can't be changed, and neither can the container inside of the loop. Loop over the index, or a copy, to do that:
 
 ```c

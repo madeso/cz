@@ -59,6 +59,16 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             ret.emplace_back(print_typedef(x));
         }
 
+        for(const auto& x: module.traits)
+        {
+            std::vector<std::string> children = {x.name + type_parameters_to_string(x.type_parameters)};
+            for(const auto& function: x.functions)
+            {
+                children.emplace_back(print_function(function));
+            }
+            ret.emplace_back(print_declaration("trait", x.attributes, x.is_exported, children));
+        }
+
         for(const auto& x: module.consts)
         {
             const auto variable = x.variable->accept(this);
@@ -103,6 +113,15 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     print_struct(const StructDeclaration& x)
     {
         std::vector<std::string> children = {x.name + type_parameters_to_string(x.type_parameters)};
+        if(x.traits.empty() == false)
+        {
+            std::vector<std::string> traits;
+            for(const auto& trait: x.traits)
+            {
+                traits.emplace_back(type_to_string(trait));
+            }
+            children.emplace_back(parenthesize("traits", traits));
+        }
         add_fields(&children, x.fields);
         for(const auto& variable: x.hint_variables)
         {
@@ -147,13 +166,18 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         }
     }
 
-    static std::string
+    std::string
     type_parameters_to_string(const std::vector<TypeParameter>& parameters)
     {
         std::vector<std::string> names;
         for(const auto& parameter: parameters)
         {
-            names.emplace_back(parameter.name);
+            auto name = parameter.name;
+            for(const auto& trait: parameter.traits)
+            {
+                name += (name == parameter.name ? ": " : " + ") + type_to_string(trait);
+            }
+            names.emplace_back(std::move(name));
         }
         return names.empty() ? "" : fmt::format("<{}>", fmt::join(names, ", "));
     }

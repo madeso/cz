@@ -1,11 +1,14 @@
 module         -> declaration* EOF ;
-declaration    -> import | attributes* "export"? ( struct | union | typedef | constDecl | function ) ;
+declaration    -> import | attributes* "export"? ( struct | trait | union | typedef | constDecl | function ) ;
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* IDENTIFIER ;
 
-struct         -> "struct" ( "#array" | "#dictionary" )? IDENTIFIER typeParameters? ( "#extend" type )? "{" ( field ";" | structFunction | hintVariables )* "}" ;
-typeParameters -> "<" IDENTIFIER ( "," IDENTIFIER )* ">" ;
+struct         -> "struct" ( "#array" | "#dictionary" )? IDENTIFIER typeParameters? ( ":" traitName ( "," traitName )* )? ( "#extend" type )? "{" ( field ";" | structFunction | hintVariables )* "}" ;
+typeParameters -> "<" typeParameter ( "," typeParameter )* ">" ;
+typeParameter  -> IDENTIFIER ( ":" traitName ( "+" traitName )* )? ; # a trait can't have traits here
+traitName      -> IDENTIFIER typeArguments? ;
+trait          -> "trait" IDENTIFIER typeParameters? "{" ( "static"? ( "func" | "proc" ) "mut"? IDENTIFIER functionRest )* "}" ; # without body and hints
 structFunction -> attributes* ( "static" ( "func" | "proc" ) | ( "func" | "proc" ) "mut"? ) IDENTIFIER functionRest ;
 union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
 variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;

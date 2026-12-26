@@ -92,11 +92,12 @@ enum class StructKind
     regular, array, dictionary
 };
 
-/// The T in `struct Name<T>`
+/// The T in `struct Name<T>`, or `T: TraitA + TraitB`
 struct TypeParameter
 {
     std::string name;
     Offset offset;
+    std::vector<TypeName> traits = {}; // that the type needs to have, it can be anything if there are none
 };
 
 struct HintName

@@ -1,0 +1,7 @@
+sum of range: 12
+last in range: 5
+3 4 5 
+sum of array: 3
+b
+area: 20
+largest: 5

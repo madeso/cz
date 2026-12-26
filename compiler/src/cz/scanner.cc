@@ -63,6 +63,7 @@ keyword_or_identifier(std::string_view str)
         {"static", TokenType::STATIC},
         {"struct", TokenType::STRUCT},
         {"switch", TokenType::SWITCH},
+        {"trait", TokenType::TRAIT},
         {"true", TokenType::TRUE},
         {"type", TokenType::TYPE},
         {"union", TokenType::UNION},

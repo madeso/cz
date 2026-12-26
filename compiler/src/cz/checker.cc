@@ -60,10 +60,19 @@ struct GenericFunction
 };
 
 
+struct TraitInfo
+{
+    std::string name;
+    Offset offset;
+    ModuleChecker* checker; // for the module it is declared in
+    const TraitDeclaration* declaration;
+};
+
+
 /// Functions with the same name, but with different argument names
 using FunctionSymbols = std::vector<FunctionSymbol>;
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*>;
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*>;
 
 struct SymbolEntry
 {
@@ -236,7 +245,30 @@ struct GenericContext
     TypeArguments arguments;
     Reporter::Context description;
     const GenericInfo* generic; // null for functions
+    bool is_placeholder = false; // only used to check the code, so nothing is using it
+    bool is_only_declared = false; // don't check what is in the functions
 };
+
+/// How `ArrayLike<int>` is used
+struct UsedTrait
+{
+    const TraitInfo* info;
+    TypeArguments arguments; // could be errors, if they aren't known
+    std::string name;
+};
+
+/// Why something doesn't have a trait
+struct TraitProblem
+{
+    Offset offset;
+    std::string message;
+};
+
+/// The name in a trait of the type that has it
+const std::string self_type_name = "Self";
+
+/// The module with everything that is made from placeholders. Nothing is generated for it.
+const std::string placeholder_module_name = "#placeholders";
 
 /// Shared by all modules
 struct GenericState
@@ -252,6 +284,28 @@ struct GenericState
     // things to do later
     std::vector<FunctionInfo*> unchecked_functions;
     std::vector<const StructInfo*> unchecked_structs;
+
+    struct UncheckedArguments
+    {
+        const GenericInfo* generic;
+        std::vector<Type> arguments;
+        Offset offset;
+        std::vector<Reporter::Context> contexts;
+    };
+    std::vector<UncheckedArguments> unchecked_arguments; // all functions need to be declared to know what traits a type has
+    std::unordered_map<const StructInfo*, std::string> structs_without_traits; // the arguments don't have them, so errors in the functions are expected
+
+    ModuleOutput* placeholders;
+
+    /// Functions where a type parameter has traits are checked once with a placeholder, that only has what is in the traits.
+    /// If there are errors in it then the ones for the real types aren't checked.
+    struct PlaceholderFunction
+    {
+        FunctionInfo* function;
+        ModuleChecker* checker;
+        std::optional<std::string> error;
+    };
+    std::map<const FunctionDeclaration*, PlaceholderFunction> placeholder_functions;
 };
 
 /// Types can be made while making types, so there needs to be a limit
@@ -736,7 +790,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::vector<std::unique_ptr<GenericInfo>> generics; // declared in this module
     std::unordered_map<const FunctionDeclaration*, std::size_t> usage_from_generic_function;
     std::vector<std::unique_ptr<GenericFunction>> generic_functions; // declared in this module
+    std::vector<std::unique_ptr<TraitInfo>> traits; // declared in this module
     bool is_done = false; // can't make more types
+    bool is_only_for_suggestions = false;
 
     struct LocalType
     {
@@ -787,6 +843,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         sort_types();
         check_consts();
         declare_functions();
+        if(is_only_for_suggestions == false)
+        {
+            check_declared_traits();
+            check_with_placeholders();
+        }
         check_functions();
     }
 
@@ -1239,10 +1300,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             declare_type(typedef_kind(x), x.name, x.offset, add_typedef(x, false), x.is_exported, check_attributes(x.attributes));
         }
 
+        for(const auto& x: module.traits)
+        {
+            traits.emplace_back(std::make_unique<TraitInfo>(TraitInfo{x.name, x.offset, this, &x}));
+            declare_type("trait", x.name, x.offset, traits.back().get(), x.is_exported, check_attributes(x.attributes));
+        }
+
         // all other names need to be known
         for(const auto& generic: generics)
         {
             check_type_parameters(generic->parameters());
+        }
+        for(const auto& trait: traits)
+        {
+            check_type_parameters(trait->declaration->type_parameters);
         }
     }
 
@@ -1291,6 +1362,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->error(parameter.offset, fmt::format("'{}' is already declared", parameter.name));
                 reporter->note(was_added ? symbol->offset : other->second, "declared here");
             }
+            for(const auto& trait: parameter.traits)
+            {
+                find_trait(trait);
+            }
         }
     }
 
@@ -1302,6 +1377,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::size_t
     find_order(const Type& type) const
     {
+        if(type.is_error())
+        {
+            // a type parameter without traits, when the others are placeholders
+            return generic_state->placeholders->order;
+        }
         std::size_t ret = 0;
         const auto add = [&](const std::string& name) { ret = std::max(ret, generic_state->outputs.at(name)->order); };
         if(type.strong != nullptr) { add(type.strong->module_name); }
@@ -1430,14 +1510,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(offset, "This type isn't used by the program");
             return {};
         }
+        if(has_traits(generic->parameters()))
+        {
+            generic_state->unchecked_arguments.emplace_back(GenericState::UncheckedArguments{generic, arguments, offset, reporter->contexts});
+        }
         return generic->checker->make_type(generic, std::move(arguments), offset);
     }
 
     Type
-    make_type(GenericInfo* generic, std::vector<Type> arguments, const Offset& offset)
+    make_type(GenericInfo* generic, std::vector<Type> arguments, const Offset& offset, bool is_placeholder = false, bool is_only_declared = false)
     {
         auto* target = find_target(arguments);
-        auto context = std::make_shared<GenericContext>(GenericContext{this, target, {}, {"", offset}, generic});
+        auto context = std::make_shared<GenericContext>(GenericContext{this, target, {}, {"", offset}, generic, is_placeholder, is_only_declared});
         for(std::size_t index = 0; index < arguments.size(); index += 1)
         {
             context->arguments.insert({generic->parameters()[index].name, arguments[index]});
@@ -1477,7 +1561,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             // it could be used in its own fields
             generic->types.emplace_back(arguments, ret);
             context->description.type = ret.to_string();
-            reporter->contexts.back().type = ret.to_string();
+            if(is_placeholder == false)
+            {
+                reporter->contexts.back().type = ret.to_string();
+            }
 
             if(ret.onion != nullptr)
             {
@@ -1532,7 +1619,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         auto old_arguments = std::exchange(type_arguments, context != nullptr ? context->arguments : TypeArguments{});
         auto old_local_types = std::exchange(local_types, {});
         auto old_contexts = std::exchange(reporter->contexts, {});
-        if(context != nullptr)
+        if(context != nullptr && context->is_placeholder == false)
         {
             reporter->contexts.emplace_back(context->description);
         }
@@ -1572,7 +1659,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return context->checker->declare_generic_function(structure, declaration);
         }
 
-        if(const auto found = usage_from_generic_function.find(&declaration); found != usage_from_generic_function.end())
+        if(const auto found = usage_from_generic_function.find(&declaration); found != usage_from_generic_function.end() && context->is_placeholder == false)
         {
             usages[found->second].is_used = true;
         }
@@ -1593,7 +1680,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
         generic_state->functions.insert({info, context});
-        generic_state->unchecked_functions.emplace_back(info);
+        if(context->is_only_declared == false)
+        {
+            generic_state->unchecked_functions.emplace_back(info);
+        }
         return info;
     }
 
@@ -1747,6 +1837,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 owner.find_type_arguments(parameters, *name, type, &known);
             }
+            has_error = owner.find_types_from_traits(parameters, x.offset, &known) == false || has_error;
+        }
+        if(check_argument_traits(owner, name_of_generic, parameters, known, values, x.offset) == false)
+        {
+            return std::nullopt;
         }
 
         std::vector<Type> arguments;
@@ -1809,11 +1904,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     const FunctionInfo*
-    make_function(GenericFunction* generic, std::vector<Type> arguments, const Offset& offset)
+    make_function(GenericFunction* generic, std::vector<Type> arguments, const Offset& offset, bool is_placeholder = false)
     {
         const auto& declaration = *generic->info.declaration;
         auto* target = find_target(arguments);
-        auto context = std::make_shared<GenericContext>(GenericContext{this, target, {}, {"", offset}, nullptr});
+        auto context = std::make_shared<GenericContext>(GenericContext{this, target, {}, {"", offset}, nullptr, is_placeholder});
         for(std::size_t index = 0; index < arguments.size(); index += 1)
         {
             context->arguments.insert({declaration.type_parameters[index].name, arguments[index]});
@@ -1830,11 +1925,506 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return info;
     }
 
+
+
+    // --------------------------------------------------------------------------------------------
+    // traits
+
+    void
+    explain_placeholder(const Type& type, const Offset& offset)
+    {
+        if(type.kind == TypeKind::structure && type.structure->is_placeholder)
+        {
+            reporter->note(offset, fmt::format("only the functions in the traits of {} can be used", type.to_string()));
+        }
+    }
+
+    static bool
+    has_traits(const std::vector<TypeParameter>& parameters)
+    {
+        return std::any_of(parameters.begin(), parameters.end(), [](const TypeParameter& x) { return x.traits.empty() == false; });
+    }
+
+    /// Reports a error and returns null if it can't be used
+    const TraitInfo*
+    find_trait(const TypeName& name)
+    {
+        const auto* info = find_symbol<TraitInfo>(name.name);
+        if(info == nullptr)
+        {
+            const auto is_known = symbols.contains(name.name) || find_builtin_type(name.name);
+            reporter->error(name.offset, is_known ? fmt::format("'{}' isn't a trait", name.name) : fmt::format("There is no trait named '{}'", name.name));
+            return nullptr;
+        }
+        const auto expected = info->declaration->type_parameters.size();
+        if(name.arguments.size() != expected)
+        {
+            reporter->error(name.offset, fmt::format("'{}' needs {} type argument(s) but got {}", name.name, expected, name.arguments.size()));
+            return nullptr;
+        }
+        return info;
+    }
+
+    /// The types in known are used in the arguments. The ones that aren't known could be anything.
+    std::optional<UsedTrait>
+    resolve_trait(const TypeName& name, const std::vector<TypeParameter>& parameters, const TypeArguments& known, const Offset& offset)
+    {
+        const auto* info = find_trait(name);
+        if(info == nullptr)
+        {
+            return std::nullopt;
+        }
+        auto ret = UsedTrait{info, {}, name.name};
+        for(std::size_t index = 0; index < name.arguments.size(); index += 1)
+        {
+            const auto& argument = name.arguments[index];
+            const auto type = is_using_unknown(parameters, argument, known) ? Type{} : resolve_parameter_type(name.name, argument, known, offset);
+            ret.arguments.insert({info->declaration->type_parameters[index].name, type});
+            ret.name += (index == 0 ? "<" : ", ") + (type.is_error() ? argument.name : type.to_string());
+        }
+        ret.name += name.arguments.empty() ? "" : ">";
+        return ret;
+    }
+
+    /// The function with the same name and argument names as in the trait
+    FoundFunction
+    find_same_function(const StructInfo& structure, const FunctionDeclaration& declaration) const
+    {
+        for(const auto& found: declaration.is_static ? find_static_functions(structure, declaration.name) : find_methods(structure, declaration.name))
+        {
+            if(has_same_signature(*found.member->declaration, declaration))
+            {
+                return found;
+            }
+        }
+        return {};
+    }
+
+    /// Returns null if there is a error
+    const FunctionInfo*
+    get_function(const FoundFunction& found)
+    {
+        return found.member->function != nullptr ? found.member->function : declare_generic_function(found.structure, *found.member->declaration);
+    }
+
+    /// In `T: ArrayLike<U>` the functions in T says what U is. Returns false if something could be found if there weren't any errors.
+    bool
+    find_types_from_traits(const std::vector<TypeParameter>& parameters, const Offset& offset, TypeArguments* known)
+    {
+        auto is_ok = true;
+        for(const auto& parameter: parameters)
+        {
+            const auto type = known->find(parameter.name);
+            if(type == known->end() || type->second.kind != TypeKind::structure)
+            {
+                continue;
+            }
+            const auto& structure = *type->second.structure;
+            for(const auto& name: parameter.traits)
+            {
+                const auto is_known = std::none_of(name.arguments.begin(), name.arguments.end(), [&](const TypeName& x) { return is_using_unknown(parameters, x, *known); });
+                const auto* trait = is_known ? nullptr : find_trait(name);
+                if(trait == nullptr)
+                {
+                    continue;
+                }
+
+                const auto& declaration = *trait->declaration;
+                TypeArguments from_trait;
+                const auto compare = [&](const TypeName& declared, const Type& actual)
+                {
+                    is_ok = is_ok && actual.is_error() == false;
+                    trait->checker->find_type_arguments(declaration.type_parameters, declared, actual, &from_trait);
+                };
+                for(const auto& function: declaration.functions)
+                {
+                    const auto found = find_same_function(structure, function);
+                    const auto* actual = found.member != nullptr ? get_function(found) : nullptr;
+                    if(actual == nullptr)
+                    {
+                        continue;
+                    }
+                    const std::size_t first_parameter = actual->has_this() ? 1 : 0;
+                    for(std::size_t index = 0; index < function.parameters.size(); index += 1)
+                    {
+                        compare(function.parameters[index].type, actual->parameters[first_parameter + index].type);
+                    }
+                    if(function.return_type)
+                    {
+                        compare(*function.return_type, find_return_type(actual, offset));
+                    }
+                }
+                for(std::size_t index = 0; index < name.arguments.size(); index += 1)
+                {
+                    if(const auto found = from_trait.find(declaration.type_parameters[index].name); found != from_trait.end())
+                    {
+                        find_type_arguments(parameters, name.arguments[index], found->second, known);
+                    }
+                }
+            }
+        }
+        return is_ok;
+    }
+
+    /// Everything that needs to change before the type has the trait. It is empty if the type has it.
+    std::vector<TraitProblem>
+    find_trait_problems(const Type& type, const UsedTrait& trait, const Offset& offset)
+    {
+        const auto& functions = trait.info->declaration->functions;
+        if(type.is_error() || functions.empty())
+        {
+            return {};
+        }
+        if(type.kind != TypeKind::structure)
+        {
+            const auto is_pointer = type.kind == TypeKind::pointer;
+            return {{offset, is_pointer ? "it is a pointer, write * before the value to use what it points to" : "only structs have functions"}};
+        }
+
+        std::vector<TraitProblem> ret;
+        auto types = trait.arguments;
+        types.insert({self_type_name, type});
+        const auto resolve = [&](const TypeName& name) { return trait.info->checker->resolve_parameter_type(trait.name, name, types, offset); };
+        const auto is_same = [](const Type& lhs, const Type& rhs) { return lhs.is_error() || rhs.is_error() || lhs == rhs; };
+        for(const auto& expected: functions)
+        {
+            const auto signature = signature_to_string(expected);
+            const auto found = find_same_function(*type.structure, expected);
+            if(found.member == nullptr)
+            {
+                const auto kind = expected.is_static ? "static " : "";
+                const auto others = type.structure->find_functions(expected.name);
+                const auto other = std::find_if(others.begin(), others.end(), [&](const FoundFunction& x) { return has_same_signature(*x.member->declaration, expected); });
+                if(other != others.end())
+                {
+                    ret.emplace_back(TraitProblem{other->member->offset, fmt::format("'{}' {}", signature, expected.is_static ? "needs to be static" : "can't be static")});
+                }
+                else if(others.empty() == false)
+                {
+                    ret.emplace_back(TraitProblem{others[0].member->offset, fmt::format("'{}' needs to be '{}'", signature_to_string(*others[0].member->declaration), signature)});
+                }
+                else
+                {
+                    ret.emplace_back(TraitProblem{expected.offset, fmt::format("there is no {}{} '{}'", kind, expected.kind == FunctionKind::func ? "func" : "proc", signature)});
+                }
+                continue;
+            }
+
+            const auto* function = get_function(found);
+            if(function == nullptr)
+            {
+                continue;
+            }
+            const auto& actual = *function->declaration;
+            const auto add = [&](const Offset& where, const std::string& message) { ret.emplace_back(TraitProblem{where, fmt::format("'{}' {}", signature, message)}); };
+            if(expected.kind == FunctionKind::func && actual.kind == FunctionKind::proc)
+            {
+                add(actual.offset, "needs to be a func");
+            }
+            if(actual.is_this_mutable && expected.is_this_mutable == false)
+            {
+                add(actual.offset, "can't be mut");
+            }
+
+            const std::size_t first_parameter = function->has_this() ? 1 : 0;
+            for(std::size_t index = 0; index < expected.parameters.size(); index += 1)
+            {
+                const auto& parameter = expected.parameters[index];
+                const auto& actual_parameter = function->parameters[first_parameter + index];
+                const auto& where = actual.parameters[index].offset;
+                const auto parameter_type = resolve(parameter.type);
+                if(is_same(parameter_type, actual_parameter.type) == false)
+                {
+                    add(where, fmt::format("needs to have {} as the type of '{}', but it is {}", parameter_type.to_string(), actual_parameter.name, actual_parameter.type.to_string()));
+                }
+                const auto kind = parameter.is_mutable ? "mut" : parameter.is_moved ? "move" : "";
+                const auto actual_kind = actual_parameter.is_mutable ? "mut" : actual_parameter.is_moved ? "move" : "";
+                if(std::string_view{kind} != actual_kind)
+                {
+                    add(where, std::string_view{kind}.empty()
+                        ? fmt::format("can't have {} before '{}'", actual_kind, actual_parameter.name)
+                        : fmt::format("needs to have {} before '{}'", kind, actual_parameter.name));
+                }
+            }
+
+            const auto return_type = expected.return_type ? resolve(*expected.return_type) : type_from_kind(TypeKind::nothing);
+            const auto actual_return_type = find_return_type(function, offset);
+            if(is_same(return_type, actual_return_type) == false)
+            {
+                const auto describe = [](const Type& x) { return x.kind == TypeKind::nothing ? std::string{"nothing"} : x.to_string(); };
+                add(actual.offset, fmt::format("needs to return {}, but it returns {}", describe(return_type), describe(actual_return_type)));
+            }
+        }
+        return ret;
+    }
+
+    /// Returns false, and reports a error, if there are any problems
+    bool
+    report_trait_problems(const Offset& offset, const std::string& message, const std::vector<TraitProblem>& problems)
+    {
+        if(problems.empty())
+        {
+            return true;
+        }
+        reporter->error(offset, message);
+        for(const auto& problem: problems)
+        {
+            reporter->note(problem.offset, problem.message);
+        }
+        return false;
+    }
+
+    /// Do the types that are found for a call have the traits they need?
+    bool
+    check_argument_traits
+    (
+        ModuleChecker& owner, const std::string& name_of_generic, const std::vector<TypeParameter>& parameters, const TypeArguments& known,
+        const std::vector<ValueWithType>& values, const Offset& offset
+    )
+    {
+        auto is_ok = true;
+        for(const auto& parameter: parameters)
+        {
+            const auto type = known.find(parameter.name);
+            if(type == known.end())
+            {
+                continue;
+            }
+            const auto value = std::find_if(values.begin(), values.end(), [&parameter](const ValueWithType& x)
+            {
+                return x.type != nullptr && x.type->kind == TypeNameKind::named && x.type->scope.empty() && x.type->name == parameter.name && x.type->pointers.empty();
+            });
+            const auto& where = value != values.end() ? value->value->offset : offset;
+            const auto type_name = type->second.to_string();
+            const auto description = value != values.end()
+                ? fmt::format("Can't pass '{}' to '{}', since {}", source_of(*value->value), name_of_generic, type_name)
+                : fmt::format("Can't use {} as '{}' in '{}', since it", type_name, parameter.name, name_of_generic);
+            for(const auto& name: parameter.traits)
+            {
+                if(const auto trait = owner.resolve_trait(name, parameters, known, offset))
+                {
+                    const auto message = fmt::format("{} doesn't satisfy {}", description, trait->name);
+                    is_ok = report_trait_problems(where, message, find_trait_problems(type->second, *trait, where)) && is_ok;
+                }
+            }
+        }
+        return is_ok;
+    }
+
+    /// For types with written arguments, like `Set<Ship>`
+    void
+    check_type_argument_traits(const GenericState::UncheckedArguments& x)
+    {
+        const auto& parameters = x.generic->parameters();
+        TypeArguments known;
+        for(std::size_t index = 0; index < parameters.size(); index += 1)
+        {
+            known.insert({parameters[index].name, x.arguments[index]});
+        }
+        use_context(nullptr, [&]()
+        {
+            reporter->contexts = x.contexts;
+            if(check_argument_traits(*this, x.generic->name, parameters, known, {}, x.offset))
+            {
+                return;
+            }
+            const auto made = std::find_if(x.generic->types.begin(), x.generic->types.end(), [&x](const auto& type) { return type.first == x.arguments; });
+            if(made != x.generic->types.end() && made->second.structure != nullptr)
+            {
+                generic_state->structs_without_traits.insert({made->second.structure, describe_error(x.offset, "A type argument doesn't have the traits it needs")});
+            }
+        });
+    }
+
+    void
+    check_all_type_arguments()
+    {
+        for(const auto& x: std::exchange(generic_state->unchecked_arguments, {}))
+        {
+            x.generic->checker->check_type_argument_traits(x);
+        }
+    }
+
+    /// For `struct Name: Trait {}`
+    void
+    check_traits_of_struct(const StructInfo& structure, const StructDeclaration& declaration)
+    {
+        for(const auto& name: declaration.traits)
+        {
+            const auto trait = resolve_trait(name, declaration.type_parameters, type_arguments, name.offset);
+            if(trait.has_value() == false)
+            {
+                continue;
+            }
+            const auto type = type_from_struct(&structure);
+            const auto is_unknown = std::any_of(structure.arguments.begin(), structure.arguments.end(), [](const Type& x) { return x.is_error(); });
+            const auto type_name = is_unknown ? structure.name : type.to_string();
+            report_trait_problems(name.offset, fmt::format("{} doesn't satisfy {}", type_name, trait->name), find_trait_problems(type, *trait, name.offset));
+
+            // they can't be removed, so they are used
+            for(const auto& expected: trait->info->declaration->functions)
+            {
+                const auto found = find_same_function(structure, expected);
+                for(const auto& [function, usage]: usage_from_member)
+                {
+                    if(found.member != nullptr && found.member->function == function)
+                    {
+                        usages[usage].is_used = true;
+                    }
+                }
+            }
+        }
+    }
+
+    void
+    check_declared_traits()
+    {
+        for(const auto& [structure, declaration]: declared_structs)
+        {
+            check_traits_of_struct(*structure, *declaration);
+        }
+    }
+
+    /// A struct that only has the functions in the traits. The other types are used in the arguments of the traits.
+    void
+    add_trait_functions(StructInfo* structure, const std::vector<UsedTrait>& used)
+    {
+        for(const auto& trait: used)
+        {
+            auto context = GenericContext{trait.info->checker, generic_state->placeholders, trait.arguments, {"", structure->offset}, nullptr, true};
+            context.arguments.insert({self_type_name, type_from_struct(structure)});
+            for(const auto& function: trait.info->declaration->functions)
+            {
+                // more than one trait could have the same function
+                if(find_same_function(*structure, function).member != nullptr)
+                {
+                    continue;
+                }
+                trait.info->checker->use_context(&context, [&]()
+                {
+                    const auto* info = trait.info->checker->add_function(function, structure);
+                    structure->functions.emplace_back(MemberFunction{function.name, &function, info, function.offset});
+                });
+            }
+        }
+    }
+
+    StructInfo*
+    add_placeholder(const std::string& name, const Offset& offset)
+    {
+        auto& structs = generic_state->placeholders->checked->structs;
+        structs.emplace_back(std::make_unique<StructInfo>(StructInfo{placeholder_module_name, name, offset, nullptr, "", {}}));
+        structs.back()->is_placeholder = true;
+        generic_state->unsorted.emplace_back(generic_state->placeholders, structs.back().get());
+        return structs.back().get();
+    }
+
+    /// Types to check something generic with. They are errors if the type parameter has no traits, since then it could be used for anything.
+    std::vector<Type>
+    make_placeholders(const std::vector<TypeParameter>& parameters)
+    {
+        TypeArguments known;
+        std::vector<std::pair<StructInfo*, const TypeParameter*>> structs;
+        for(const auto& parameter: parameters)
+        {
+            auto type = Type{};
+            if(parameter.traits.empty() == false)
+            {
+                structs.emplace_back(add_placeholder(parameter.name, parameter.offset), &parameter);
+                type = type_from_struct(structs.back().first);
+            }
+            known.insert({parameter.name, type});
+        }
+        for(const auto& [structure, parameter]: structs)
+        {
+            std::vector<UsedTrait> used;
+            for(const auto& name: parameter->traits)
+            {
+                if(const auto trait = resolve_trait(name, parameters, known, parameter->offset))
+                {
+                    used.emplace_back(*trait);
+                }
+            }
+            add_trait_functions(structure, used);
+        }
+
+        std::vector<Type> ret;
+        for(const auto& parameter: parameters)
+        {
+            ret.emplace_back(known.at(parameter.name));
+        }
+        return ret;
+    }
+
+    /// Generic code is checked for each type it is used with, but if there are traits then it is also checked that it only uses them.
+    void
+    check_with_placeholders()
+    {
+        for(const auto& trait: traits)
+        {
+            for(const auto& function: trait->declaration->functions)
+            {
+                check_name(function.name, function.offset);
+                const auto first = std::find_if(trait->declaration->functions.begin(), trait->declaration->functions.end(), [&function](const FunctionDeclaration& other)
+                {
+                    return has_same_signature(other, function);
+                });
+                if(&*first != &function)
+                {
+                    report_same_signature(function, function.offset, fmt::format(" in '{}'", trait->name));
+                    reporter->note(first->offset, "declared here");
+                }
+            }
+            auto used = UsedTrait{trait.get(), {}, trait->name};
+            for(const auto& parameter: trait->declaration->type_parameters)
+            {
+                used.arguments.insert({parameter.name, Type{}});
+            }
+            add_trait_functions(add_placeholder(self_type_name, trait->offset), {used});
+        }
+
+        const auto add_function = [this](const FunctionInfo* function)
+        {
+            generic_state->placeholder_functions.insert({function->declaration, GenericState::PlaceholderFunction{const_cast<FunctionInfo*>(function), this, std::nullopt}});
+        };
+        for(const auto& generic: generic_functions)
+        {
+            const auto& declaration = *generic->info.declaration;
+            if(has_traits(declaration.type_parameters))
+            {
+                add_function(make_function(generic.get(), make_placeholders(declaration.type_parameters), declaration.offset, true));
+            }
+        }
+        for(const auto& generic: generics)
+        {
+            const auto has_types = has_traits(generic->parameters());
+            const auto has_declared = generic->structure != nullptr && generic->structure->traits.empty() == false;
+            if(has_types == false && has_declared == false)
+            {
+                continue;
+            }
+            const auto type = make_type(generic.get(), make_placeholders(generic->parameters()), generic->offset, true, has_types == false);
+            if(type.structure == nullptr || has_types == false)
+            {
+                continue;
+            }
+            for(const auto& member: type.structure->functions)
+            {
+                if(member.function == nullptr)
+                {
+                    declare_generic_function(type.structure, *member.declaration);
+                }
+                add_function(member.function);
+            }
+        }
+    }
+
     void
     check_generic_types()
     {
-        while(generic_state->unchecked_functions.empty() == false || generic_state->unchecked_structs.empty() == false)
+        while(generic_state->unchecked_functions.empty() == false || generic_state->unchecked_structs.empty() == false || generic_state->unchecked_arguments.empty() == false)
         {
+            check_all_type_arguments();
             for(const auto* structure: std::exchange(generic_state->unchecked_structs, {}))
             {
                 const auto context = generic_state->structs.at(structure);
@@ -1865,6 +2455,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
         check_struct_function_names(structure);
+        if(is_only_for_suggestions == false)
+        {
+            check_traits_of_struct(structure, *generic_state->structs.at(&structure)->generic->structure);
+        }
     }
 
     /// it could be checked already, if it returns #auto
@@ -2157,6 +2751,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         else if(argument != type_arguments.end())
         {
             main_type = argument->second;
+            if(main_type.is_error())
+            {
+                // it could be anything, see make_placeholders
+                reporter->mark_as_failed(describe_error(type.offset, "This type isn't known"));
+                return {};
+            }
         }
         if(type.scope.empty() && main_type.is_error() == false)
         {
@@ -2198,6 +2798,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(const auto* onion = find_symbol<UnionInfo>(type.name)) { return type_from_union(onion); }
         if(const auto* info = find_symbol<TypedefInfo>(type.name)) { return resolve_typedef(info, type.offset); }
 
+        if(find_symbol<TraitInfo>(type.name) != nullptr)
+        {
+            reporter->error(type.offset, fmt::format("'{}' is a trait and not a type, write <T: {}> after the name of the function and use T instead", type.name, type.name));
+            return {};
+        }
         reporter->error(type.offset, fmt::format("There is no type named '{}'", type.name));
         return {};
     }
@@ -2287,6 +2892,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 generic_state->functions.insert({info, context});
                 generic_state->unchecked_functions.emplace_back(info);
             }
+        }
+        for(const auto& [info, declaration]: declared)
+        {
+            check_traits_of_struct(*info, *declaration);
         }
     }
 
@@ -2841,7 +3450,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         resolve_hints(x, info);
-        check_cpp_attribute(x, info);
+        if(structure == nullptr || structure->is_placeholder == false)
+        {
+            check_cpp_attribute(x, info);
+        }
         reporter->failure = old_failure;
         return info;
     }
@@ -4216,8 +4828,38 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_function(FunctionInfo* info)
     {
+        if(info->structure != nullptr && info->structure->arguments.empty() == false)
+        {
+            check_all_type_arguments();
+        }
+        if(const auto found = generic_state->structs_without_traits.find(info->structure); found != generic_state->structs_without_traits.end())
+        {
+            info->error = found->second;
+            function_status[info] = CheckStatus::checked;
+            return;
+        }
+
+        const auto placeholder = generic_state->placeholder_functions.find(info->declaration);
+        const auto has_placeholder = placeholder != generic_state->placeholder_functions.end();
+        if(has_placeholder && placeholder->second.function != info)
+        {
+            auto& [function, checker, error] = placeholder->second;
+            checker->check_function_once(function);
+            if(error)
+            {
+                info->error = error;
+                function_status[info] = CheckStatus::checked;
+                return;
+            }
+        }
+
+        const auto errors = reporter->errors;
         const auto context = find_context(info);
         use_context(context.get(), [&]() { check_function_in_context(info); });
+        if(has_placeholder && placeholder->second.function == info && reporter->errors > errors)
+        {
+            placeholder->second.error = info->error.value_or(describe_error(info->declaration->offset, "There is a error in this function"));
+        }
     }
 
     void
@@ -6443,6 +7085,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 return {};
             }
             reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type.to_string()));
+            explain_placeholder(type, x.name_offset);
             return {};
         }
 
@@ -6560,6 +7203,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
         const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
+        if(structure != nullptr && structure->is_placeholder)
+        {
+            reporter->error(x.offset, fmt::format("{} could be any type with the traits, so it isn't known what fields it has", type.to_string()));
+        }
 
         if(type.is_error() == false && structure == nullptr)
         {
@@ -7197,6 +7844,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         else
         {
             reporter->error(callee.name_offset, fmt::format("There is no function named '{}' in {}", callee.name, type.to_string()));
+            explain_placeholder(type, callee.name_offset);
         }
         return {};
     }
@@ -7578,22 +8226,25 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     on_foreach_statement(const ForEachStatement& x) override
     {
         const auto type = check(*x.container, std::nullopt);
-        const auto* structure = type.kind == TypeKind::structure && type.structure->collection ? type.structure : nullptr;
-        if(structure == nullptr && type.is_error() == false)
+        auto info = LoopInfo{nullptr, false, false};
+        const auto is_collection = type.kind == TypeKind::structure && type.structure->collection.has_value();
+        if(is_collection || find_loop_functions(*x.container, type, &info))
         {
-            report_wrong_type(*x.container, type, "a #array or #dictionary");
-            if(type.kind == TypeKind::pointer && type.pointer->type.kind == TypeKind::structure && type.pointer->type.structure->collection)
-            {
-                reporter->note(x.container->offset, fmt::format("write *{} to use what it points to", source_of(*x.container)));
-            }
+            info.structure = type.structure;
         }
-        if(structure != nullptr && structure->collection->error)
+        const auto* structure = info.structure;
+        if(is_collection && structure->collection->error)
         {
             mark_as_dependent(*x.container);
         }
 
         const auto place = find_place(skip_casts(*x.container));
-        auto info = LoopInfo{structure, type.is_owner() && place.has_value() == false, false};
+        info.is_owning = is_collection && type.is_owner() && place.has_value() == false;
+        if(structure != nullptr && is_collection == false)
+        {
+            // get makes a new value, so nothing can be moved from the struct
+            check_not_lost(*x.container);
+        }
         if(structure != nullptr && place)
         {
             info.is_reference = check_not_changed_in_loop(x, type, *place);
@@ -7602,7 +8253,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         // the first is the key if there is one
         std::vector<Type> types;
         if(structure != nullptr && structure->kind == StructKind::dictionary) { types.emplace_back(structure->collection->key); }
-        if(structure != nullptr) { types.emplace_back(structure->collection->value); }
+        if(structure != nullptr) { types.emplace_back(is_collection ? structure->collection->value : info.value); }
         if(structure != nullptr && types.size() != x.variables.size())
         {
             reporter->error
@@ -7610,7 +8261,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 x.variables[0].offset,
                 structure->kind == StructKind::dictionary
                     ? fmt::format("Expected a key and a value after each but got {} name(s), use _ for the ones that aren't needed", x.variables.size())
-                    : fmt::format("A #array only has values, but got {} names after each", x.variables.size())
+                    : fmt::format("{} only has values, but got {} names after each", is_collection ? "A #array" : type.to_string(), x.variables.size())
             );
         }
 
@@ -7621,7 +8272,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             const auto& variable = x.variables[index];
             const auto variable_type = index < types.size() ? types[index] : Type{};
-            const auto is_owner = info.is_owning && variable_type.is_owner();
+            const auto is_owner = (info.is_owning || is_collection == false) && variable_type.is_owner();
             if(variable.name == ignored_name)
             {
                 if(is_owner)
@@ -7638,6 +8289,102 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         check_moved_in_loop(before);
         state = join_states(before, after_break);
         code->loops.insert({x.uid.value, info});
+    }
+
+    /// The functions used to loop over a struct that isn't a #array or #dictionary. Returns false, and reports a error, if they can't be used.
+    bool
+    find_loop_functions(const Expression& container, const Type& type, LoopInfo* info)
+    {
+        if(type.is_error())
+        {
+            return false;
+        }
+
+        std::vector<TraitProblem> problems;
+        const auto int_type = type_from_kind(TypeKind::i64);
+        const auto find = [&](const StructInfo& structure, const std::string& name, const std::string& signature, std::size_t parameters) -> const FunctionInfo*
+        {
+            const auto methods = find_methods(structure, name);
+            const auto found = std::find_if(methods.begin(), methods.end(), [&](const FoundFunction& x)
+            {
+                return signature_to_string(*x.member->declaration) == signature;
+            });
+            if(found == methods.end())
+            {
+                problems.emplace_back(TraitProblem{container.offset, fmt::format("there is no func '{}' in {}", signature, type.to_string())});
+                return nullptr;
+            }
+            const auto* function = get_function(*found);
+            if(function == nullptr)
+            {
+                return nullptr;
+            }
+            const auto& offset = function->declaration->offset;
+            if(function->declaration->kind != FunctionKind::func)
+            {
+                problems.emplace_back(TraitProblem{offset, fmt::format("'{}' needs to be a func", signature)});
+            }
+            if(parameters > 0 && function->parameters[1].type.is_error() == false && function->parameters[1].type != int_type)
+            {
+                problems.emplace_back(TraitProblem{offset, fmt::format("'{}' needs to have {} as the type of '{}'", signature, int_type.to_string(), function->parameters[1].name)});
+            }
+            const auto needs_hint = std::any_of(function->hints.begin(), function->hints.end(), [](const ResolvedHint& x) { return x.declaration->kind == HintKind::require; });
+            if(needs_hint)
+            {
+                problems.emplace_back(TraitProblem{offset, fmt::format("'{}' can't have #imply_require", signature)});
+            }
+            return function;
+        };
+
+        if(type.kind == TypeKind::structure)
+        {
+            info->size = find(*type.structure, "size", "size()", 0);
+            info->get = find(*type.structure, "get", "get(_:)", 1);
+        }
+        if(info->size != nullptr)
+        {
+            const auto size_type = find_return_type(info->size, container.offset);
+            if(size_type.is_error() == false && size_type != int_type)
+            {
+                problems.emplace_back(TraitProblem{info->size->declaration->offset, fmt::format("'size()' needs to return {}", int_type.to_string())});
+            }
+        }
+        if(info->get != nullptr)
+        {
+            info->value = find_return_type(info->get, container.offset);
+            if(info->value.kind == TypeKind::nothing)
+            {
+                problems.emplace_back(TraitProblem{info->get->declaration->offset, "'get(_:)' needs to return a value"});
+            }
+        }
+
+        if(info->size == nullptr || info->get == nullptr || problems.empty() == false)
+        {
+            report_wrong_type(container, type, "a #array, #dictionary or struct with size and get");
+            for(const auto& problem: problems)
+            {
+                reporter->note(problem.offset, problem.message);
+            }
+            explain_placeholder(type, container.offset);
+            if(type.kind == TypeKind::pointer && type.pointer->type.kind == TypeKind::structure)
+            {
+                reporter->note(container.offset, fmt::format("write *{} to use what it points to", source_of(container)));
+            }
+            return false;
+        }
+
+        for(const auto* function: {info->size, info->get})
+        {
+            if(function->parameters[0].needs_empty)
+            {
+                check_owns_nothing(container, function->parameters[0].type, function->declaration->name);
+            }
+            if(current_function != nullptr)
+            {
+                current_function->calls.emplace_back(CallSite{function, container.offset, current_statement});
+            }
+        }
+        return true;
     }
 
     /// Returns true if the loop can use the container directly, and false if it needs a copy.
@@ -7668,7 +8415,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         reporter->note
         (
             x.container->offset,
-            type.is_owner() && is_from_view(path) ? "loop over the index instead" :
+            type.is_owner() && (is_from_view(path) || type.structure->collection.has_value() == false) ? "loop over the index instead" :
             type.is_owner() ? fmt::format("loop over the index instead, or write move {} to own the values", source) : "store a copy in a variable and loop over that"
         );
         return true;
@@ -8204,6 +8951,7 @@ check_unnamed_calls
         (
             reporters.back().get(), exports_from_module, checked.get(), false, options.narrow_pipelines, generic_state
         ));
+        other_checkers.back()->is_only_for_suggestions = true;
         other_checkers.back()->run();
         if(reporters.back()->errors == 0)
         {
@@ -8332,6 +9080,19 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
     GenericState generic_state;
     generic_state.pointers = &result.pointers;
 
+    result.placeholders = std::make_unique<CheckedModule>();
+    if(program.modules.empty() == false)
+    {
+        auto module = std::make_shared<Module>();
+        module->name = placeholder_module_name;
+        module->source = program.modules.back()->source;
+        result.placeholders->module = std::move(module);
+    }
+    auto placeholders = ModuleOutput{result.placeholders.get(), std::numeric_limits<std::size_t>::max(), {}};
+    placeholders.can_sort_types = true;
+    generic_state.placeholders = &placeholders;
+    generic_state.outputs.insert({placeholder_module_name, &placeholders});
+
     for(const auto& module: program.modules)
     {
         result.modules.emplace_back(std::make_unique<CheckedModule>());
@@ -8372,9 +9133,9 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
     if(reporter.errors == 0)
     {
         std::unordered_set<const FunctionInfo*> called;
-        for(const auto& module: result.modules)
+        const auto add_called = [&called](const CheckedModule& module)
         {
-            for(const auto& function: module->functions)
+            for(const auto& function: module.functions)
             {
                 for(const auto& call: function->calls)
                 {
@@ -8385,7 +9146,12 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
                     }
                 }
             }
+        };
+        for(const auto& module: result.modules)
+        {
+            add_called(*module);
         }
+        add_called(*result.placeholders);
         for(const auto& checker: checkers)
         {
             checker->mark_members_as_used(called);

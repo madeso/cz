@@ -455,3 +455,16 @@ TEST_CASE("parser for loops", "[parser]")
     CHECK(StringEq(parse("func f() { for(a each 1) {} }").errors, {"main.cz:1:23 Expected a variable name after each but found '1'", "main.cz:1:29 Expected a declaration but found '}'"}));
     CHECK(StringEq(parse("func f() { for a {} }").errors, {"main.cz:1:16 Expected '(' after for but found 'a'", "main.cz:1:21 Expected a declaration but found '}'"}));
 }
+
+TEST_CASE("parser for traits", "[parser]")
+{
+    const auto parsed = parse("export trait A<T> { func get(i: int): T; static proc b(); proc mut c(mut x: Self); } struct B<T: A<int> + C, U>: A<T>, C #extend D {} func f<T: C>() {} enum union E<T: C> { X {} }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast, "(module (struct B<T: A<int> + C, U> (traits A<T> C) (extend D)) (union E<T: C> (X)) (export (trait A<T> (func get (params i:int) (returns T)) (proc static b (params)) (proc mut c (params mut x:Self)))) (func f<T: C> (params) ({})))"));
+
+    CHECK(StringEq(parse("trait A { x: int; }").errors, {"main.cz:1:11 Expected func or proc in the trait but found 'x'"}));
+    CHECK(StringEq(parse("trait A { func f() {} func g(): #auto; func h([unused] a: int); func i(): bool #imply_after(return == true); }").errors, {"main.cz:1:16 'f' is in a trait, so it can't have a body", "main.cz:1:33 The types in a trait need to have a name", "main.cz:1:48 Attributes can't be used in a trait", "main.cz:1:80 State hints can't be used in a trait"}));
+    CHECK(StringEq(parse("trait A<T: B> {}").errors, {"main.cz:1:12 The type parameters of a trait can't have traits"}));
+    CHECK(StringEq(parse("struct A: B.C {}").errors, {"main.cz:1:11 Expected the name of a trait"}));
+    CHECK(StringEq(parse("func f() { trait A {} }").errors, {"main.cz:1:12 Expected '}' after block but found 'trait'", "main.cz:1:23 Expected a declaration but found '}'"}));
+}

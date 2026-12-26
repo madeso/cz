@@ -28,7 +28,7 @@ The example works in the proof of concept compiler, inside of a function or with
 
 - The type arguments are always written, they can't be found from the values.
 - Like templates in C++, a generic type is checked for each type it is used with. A function in it only has to work for the types it is called with, so `func sum(): A { return this.first + this.second; }` is fine as long as nothing calls it for a type without `+`. The downside is that errors aren't found until the type or function is used.
-- There is no way to say what a type argument needs to support.
+- What a type argument needs to support can be written with a trait, as in `struct Set<T: Hash>`. See {{<link "traits.md">}}.
 - `Pair<int, int>` is the same type everywhere, also when it is used in different modules.
 - `type` and `alias` can't be generic, and generic types can't be declared in functions. `alias IntPair = Pair<int, int>;` works.
 
@@ -47,4 +47,5 @@ let b: i32 = first(1, b: 2); // T is i32
 - In a function that is implemented in C++ the types have the same names as in CZ: `[cpp(code: "return std::make_unique<T>(std::move(value));")]`. This is how `new` works, see {{<link "Helpful memory management.md">}}.
 
 ### See also
+* {{<link "traits.md">}}
 * {{<link "state-hints.md">}}

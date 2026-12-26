@@ -38,7 +38,7 @@ namespace cz
 
         // Keywords.
         ALIAS, BREAK, CASE, CONST, CONTINUE, ELSE, ENUM, EXPORT, FALSE, FOR, FROM, FUNC, IF, IMPORT, LET, MUT, NULL_VALUE, PROC,
-        RETURN, STATIC, STRUCT, SWITCH, TRUE, TYPE, UNION, USE, VAR, WHILE, WITH,
+        RETURN, STATIC, STRUCT, SWITCH, TRAIT, TRUE, TYPE, UNION, USE, VAR, WHILE, WITH,
 
         EOF
     };
@@ -121,6 +121,7 @@ namespace cz
         case TokenType::STATIC:         return "static";
         case TokenType::STRUCT:         return "struct";
         case TokenType::SWITCH:         return "switch";
+        case TokenType::TRAIT:          return "trait";
         case TokenType::TRUE:           return "true";
         case TokenType::TYPE:           return "type";
         case TokenType::UNION:          return "union";

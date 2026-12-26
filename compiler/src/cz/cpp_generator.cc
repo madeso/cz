@@ -891,13 +891,47 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.end();
     }
 
+    /// The struct can't change in the loop, so the size is always the same
+    void
+    generate_loop_with_get(const ForEachStatement& x, const LoopInfo& info, const std::string& container, std::size_t id)
+    {
+        const auto size = fmt::format("cz_size_{}", id);
+        const auto index = fmt::format("cz_index_{}", id);
+        const auto generate_call_to = [&](const FunctionInfo& function, const std::string& argument)
+        {
+            // the function could be in a extended struct
+            const auto object = container + generate_path(info.structure->find_extended_path(function.structure));
+            return fmt::format("{}::{}({}{})", namespace_name(function.module_name), function_name(function), object, argument);
+        };
+
+        out.begin();
+        out.line(fmt::format("const {}{} {} = {};", type_name(type_from_struct(info.structure)), info.is_reference ? "&" : "", container, generate(*x.container)));
+        out.line(fmt::format("const std::int64_t {} = {};", size, generate_call_to(*info.size, "")));
+        out.line(fmt::format("for(std::int64_t {} = 0; {} < {}; {} += 1)", index, index, size, index));
+        out.begin();
+        if(const auto& variable = x.variables[0].name; variable != ignored_name)
+        {
+            out.line(fmt::format("[[maybe_unused]] {}{} {} = {};", info.value.is_owner() ? "" : "const ", type_name(info.value), cpp_name(variable), generate_call_to(*info.get, ", " + index)));
+        }
+        loops.emplace_back();
+        generate_body(*x.body);
+        out.end();
+        end_loop();
+        out.end();
+    }
+
     void
     on_foreach_statement(const ForEachStatement& x) override
     {
         const auto& info = code->loops.at(x.uid.value);
-        const auto& collection = *info.structure->collection;
         const auto id = next_value_id++;
         const auto container = fmt::format("cz_loop_{}", id);
+        if(info.get != nullptr)
+        {
+            generate_loop_with_get(x, info, container, id);
+            return;
+        }
+        const auto& collection = *info.structure->collection;
         const auto item = fmt::format("cz_item_{}", id);
         const auto constant = info.is_owning ? "" : "const ";
 
