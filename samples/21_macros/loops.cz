@@ -1,0 +1,71 @@
+from io import print;
+from convert import string_from_int;
+
+// used by a macro, so it doesn't need to be exported
+proc print_step(index: int)
+{
+    print("step " + string_from_int(index) + "\n");
+}
+
+// the loop runs while compiling, so the body is copied
+export #define @unroll(times: int, #body body: Body): Body
+{
+    for(var i = 0; i < times; i += 1)
+    {
+        #emit { print_step(#(i)); }
+        #emit(body);
+    }
+}
+
+// the loop is generated, so times doesn't have to be known while compiling
+export #define @repeat(times: Expression<int>, #body body: Body): Body
+{
+    #emit
+    {
+        let end = #(times);
+        var index = 0;
+        while(index < end)
+        {
+            index += 1;
+            #(body);
+        }
+    }
+}
+
+export #define @while(#many condition: Expression<bool>, #body body: Body): Body
+{
+    #emit
+    {
+        while(true)
+        {
+            if(!#(condition)) { break; }
+            #(body);
+        }
+    }
+}
+
+// @remove removes the current item, and moves the last item there
+export #define @foreach_mut(name: Ident, #many mut list: Expression, #body body: Body): Body
+{
+    #emit
+    {
+        var index = 0;
+        while(index < #(list).size())
+        {
+            let #(name) = #(list)[index];
+            #(body, commands:
+            {
+                remove:
+                {
+                    let last = #(list).size() - 1;
+                    #(list)[index] = #(list)[last];
+                    #(list).remove(last);
+                    continue;
+                },
+                replace(value: Expression): { #(list)[index] = #(value); },
+                continue: { index += 1; continue; }
+            });
+            index += 1;
+        }
+    }
+}

@@ -15,6 +15,8 @@
 #include "cz/ast.h"
 #include "cz/cpp_names.h"
 #include "cz/errorhandler.h"
+#include "cz/format.h"
+#include "cz/macros.h"
 #include "cz/printhandler.h"
 #include "cz/unnamed.h"
 
@@ -82,7 +84,7 @@ struct TraitInfo
 /// Functions with the same name, but with different argument names
 using FunctionSymbols = std::vector<FunctionSymbol>;
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*>;
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*, const MacroDeclaration*>;
 
 struct SymbolEntry
 {
@@ -175,6 +177,54 @@ struct Usage
 };
 
 
+/// Adds where a macro is used, and hides what is added to the names in it
+struct ExplainMacros : ErrorHandler
+{
+    ErrorHandler* error_handler;
+
+    explicit ExplainMacros(ErrorHandler* eh) : error_handler(eh) {}
+
+    static std::vector<std::string>
+    clean(std::vector<std::string> messages)
+    {
+        for(auto& message: messages) { message = hide_macro_names(message); }
+        return messages;
+    }
+
+    void
+    explain(const Offset& where)
+    {
+        constexpr std::size_t max_notes = 5;
+        auto macro = where.macro;
+        for(std::size_t count = 0; macro != nullptr && count < max_notes; count += 1)
+        {
+            error_handler->on_note(macro->call, fmt::format("in '{}' that is used here", macro->name));
+            macro = macro->call.macro;
+        }
+    }
+
+    void
+    on_errors(const Offset& where, const std::vector<std::string>& messages) override
+    {
+        error_handler->on_errors(where, clean(messages));
+        explain(where);
+    }
+
+    void
+    on_warnings(const Offset& where, const std::vector<std::string>& messages) override
+    {
+        error_handler->on_warnings(where, clean(messages));
+        explain(where);
+    }
+
+    void
+    on_notes(const Offset& where, const std::vector<std::string>& messages) override
+    {
+        error_handler->on_notes(where, clean(messages));
+    }
+};
+
+
 struct Reporter
 {
     ErrorHandler* error_handler;
@@ -200,7 +250,7 @@ struct Reporter
     {
         if(failure != nullptr && failure->has_value() == false)
         {
-            *failure = description;
+            *failure = hide_macro_names(description);
         }
     }
 
@@ -284,6 +334,7 @@ const std::string placeholder_module_name = "#placeholders";
 struct GenericState
 {
     std::map<std::string, ModuleOutput*> outputs;
+    std::map<std::string, ModuleChecker*> checkers; // the last with the name
     std::size_t depth = 0; // how many types are being made
     std::vector<std::pair<ModuleOutput*, TypeInfo>> unsorted; // made since depth was 0
     std::unordered_map<const StructInfo*, std::shared_ptr<GenericContext>> structs;
@@ -840,6 +891,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         , own_output{m, g->outputs.size(), {}}
     {
         generic_state->outputs.insert({module.name, &own_output});
+        generic_state->checkers.insert_or_assign(module.name, this);
     }
 
     // other checkers and the output point to it
@@ -855,6 +907,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         sort_types();
         check_consts();
         declare_functions();
+        declare_macros();
         if(is_only_for_suggestions == false)
         {
             check_declared_traits();
@@ -905,7 +958,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::size_t
     add_usage(std::string description, const Offset& offset, bool is_variable = false)
     {
-        usages.emplace_back(Usage{std::move(description), offset, false, is_variable});
+        usages.emplace_back(Usage{hide_macro_names(description), offset, false, is_variable});
         return usages.size() - 1;
     }
 
@@ -919,11 +972,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     void
-    mark_members_as_used(const std::unordered_set<const FunctionInfo*>& called)
+    mark_members_as_used(const std::unordered_set<const FunctionInfo*>& called, const std::set<std::string>& ignored)
     {
         for(const auto& [function, usage]: usage_from_member)
         {
-            if(called.contains(function))
+            if(called.contains(function) || ignored.contains(function->declaration->name))
             {
                 usages[usage].is_used = true;
             }
@@ -962,6 +1015,61 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 {
                     reporter->error_handler->on_warning(usage.offset, message);
                 }
+            }
+        }
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // macros
+
+    /// Something in this module, that could be functions
+    void
+    mark_name_as_used(const std::string& name)
+    {
+        mark_symbol_as_used(name);
+        if(const auto* functions = find_function_symbols(name))
+        {
+            for(const auto& x: *functions)
+            {
+                if(const auto usage = usage_from_function.find(x.function); usage != usage_from_function.end())
+                {
+                    usages[usage->second].is_used = true;
+                }
+            }
+        }
+    }
+
+    /// The calls are already expanded, but the macros can still be imported and be unused.
+    void
+    declare_macros()
+    {
+        for(const auto& macro: module.macros)
+        {
+            const MacroDeclaration* x = macro.get();
+            declare_symbol("macro", x->name, x->offset, x, x->is_exported, check_attributes(x->attributes));
+        }
+        for(const auto& name: module.used_macros)
+        {
+            mark_symbol_as_used(name);
+        }
+        for(const auto& name: module.used_in_macros)
+        {
+            mark_name_as_used(name);
+        }
+        for(const auto& [description, offset]: module.unused_in_macros)
+        {
+            add_usage(description, offset, true);
+        }
+
+        // what the expanded code uses from the module with the macro, that could be private or imported there
+        for(const auto& [name, original]: module.macro_names)
+        {
+            const auto& other = generic_state->checkers.at(original.module_name)->symbols;
+            if(const auto* entry = find_entry(other, original.name))
+            {
+                const auto copied = *entry;
+                symbols.insert({name, copied});
             }
         }
     }
@@ -3260,6 +3368,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::unnamedcall_expression:
             reporter->error(expression.offset, "A const can't call functions");
             break;
+        case ExpressionType::format_expression:
+            reporter->error(expression.offset, "Formatted strings can't be used in a const");
+            break;
         }
     }
 
@@ -4618,6 +4729,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 forget_changes(*entry.value);
             }
             break;
+        case ExpressionType::format_expression:
+            for(const auto& value: static_cast<const FormatExpression&>(expression).values)
+            {
+                forget_changes(*value.value);
+                for(const auto& x: value.format_values) { forget_changes(*x); }
+            }
+            break;
         case ExpressionType::getproperty_expression:
             forget_changes(*static_cast<const GetPropertyExpression&>(expression).object);
             break;
@@ -5238,7 +5356,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(local.offset, fmt::format("There is already a const named '{}'", name));
             reporter->note(symbol->offset, "declared here");
         }
-        if(is_unused == false)
+        if(is_unused == false && module.read_in_macros.contains(name) == false)
         {
             const auto kind = local.kind == LocalKind::parameter ? "parameter" : "variable";
             local.usage = add_usage(fmt::format("The {} '{}'", kind, name), local.offset, true);
@@ -5383,6 +5501,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return find_let_in_place(*property.object);
     }
 
+    /// Is it, or something it is a part of, a argument for a macro that isn't marked with mut?
+    const ReadOnlyInMacro*
+    find_read_only_in_macro(const Expression& expression) const
+    {
+        if(const auto found = module.read_only_in_macros.find(expression.uid.value); found != module.read_only_in_macros.end())
+        {
+            // the macro can change a variable that it has declared
+            const auto is_declared_by_macro = found->second.is_name && module.declared_by_macros.contains({expression.offset.source.get(), expression.offset.start});
+            return is_declared_by_macro ? nullptr : &found->second;
+        }
+        switch(expression.get_type())
+        {
+        case ExpressionType::grouping_expression: return find_read_only_in_macro(*static_cast<const GroupingExpression&>(expression).expression);
+        case ExpressionType::dereference_expression: return find_read_only_in_macro(*static_cast<const DereferenceExpression&>(expression).value);
+        case ExpressionType::getproperty_expression: return find_read_only_in_macro(*static_cast<const GetPropertyExpression&>(expression).object);
+        case ExpressionType::index_expression: return find_read_only_in_macro(*static_cast<const IndexExpression&>(expression).object);
+        case ExpressionType::call_expression: return find_read_only_in_macro(*static_cast<const CallExpression&>(expression).callee);
+        default: return nullptr;
+        }
+    }
+
     /// Report a error if the expression can't be modified. Returns nullopt if it isn't a place.
     std::optional<Place>
     check_mutable(const Expression& expression, std::string_view action)
@@ -5414,6 +5553,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             reporter->error(expression.offset, fmt::format("Can't {} '{}', it is a let field", action, field->name));
             reporter->note(field->offset, "declared here");
+        }
+        else if(const auto* parameter = find_read_only_in_macro(expression))
+        {
+            reporter->error(expression.offset, fmt::format("Can't {} '{}', '{}' isn't marked with mut in the macro", action, source_of(expression), parameter->name));
+            reporter->note(parameter->offset, fmt::format("add mut before '{}'", parameter->name));
         }
         return place;
     }
@@ -6389,6 +6533,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
 
+        if(const auto* parameter = find_read_only_in_macro(*x.value))
+        {
+            reporter->error(x.offset, fmt::format("Can't move '{}', '{}' isn't marked with mut in the macro", source_of(*x.value), parameter->name));
+            reporter->note(parameter->offset, fmt::format("add mut before '{}', or remove move here and write it in the call", parameter->name));
+            return {};
+        }
+
         give_away(*x.value, *place, x.offset);
         known_values[x.uid.value] = known_values[x.value->uid.value];
         return type;
@@ -6570,9 +6721,31 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     Type
+    on_insert_expression(const InsertExpression&) override
+    {
+        assert(false && "macros are already expanded");
+        return {};
+    }
+
+    Type
     on_grouping_expression(const GroupingExpression& x) override
     {
-        const auto type = check(*x.expression, expected_type);
+        auto type = Type{};
+        if(x.expected)
+        {
+            // a argument for a macro, there is no conversion since the value is only used in the generated code
+            type = resolve_type(*x.expected);
+            const auto actual = check(*x.expression, type.is_error() ? std::nullopt : std::optional{type});
+            if(type.is_error() == false && actual.is_error() == false && actual != type)
+            {
+                report_wrong_type(*x.expression, actual, type.to_string());
+            }
+            type = actual == type ? type : Type{};
+        }
+        else
+        {
+            type = check(*x.expression, expected_type);
+        }
         if(const auto found = outcomes.find(x.expression->uid.value); found != outcomes.end())
         {
             const auto outcome = found->second;
@@ -7095,6 +7268,118 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         auto* const generic = find_generic_without_arguments(x.type);
         return check_collection_literal(x, StructKind::dictionary, generic, generic == nullptr ? resolve_type(x.type) : Type{}, values, expected);
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // f-strings and t-strings
+
+    Type
+    on_format_expression(const FormatExpression& x) override
+    {
+        const auto expected = expected_type;
+        std::vector<OrderedValue> values;
+        for(const auto& value: x.values)
+        {
+            const auto type = check_formatted(*value.value);
+            values.emplace_back(OrderedValue{value.value.get(), false});
+            const auto format_error = x.is_template || type.is_error() ? "" : find_format_error(value.spec, type);
+            if(format_error.empty() == false)
+            {
+                reporter->error(value.format_offset, format_error);
+            }
+            for(const auto& size: value.format_values)
+            {
+                const auto size_type = check_formatted(*size);
+                values.emplace_back(OrderedValue{size.get(), false});
+                if(x.is_template == false && size_type.is_error() == false && size_type.is_int() == false)
+                {
+                    reporter->error(size->offset, fmt::format("A width or precision needs to be a i32 or i64, but this is {}", size_type.to_string()));
+                }
+            }
+        }
+        find_changed_values(values);
+
+        if(x.is_template)
+        {
+            return find_template_type(x);
+        }
+        return expected && expected->kind == TypeKind::string ? *expected : type_from_kind(TypeKind::string);
+    }
+
+    /// Returns a error if the value can't be formatted
+    Type
+    check_formatted(const Expression& value)
+    {
+        const auto type = check(value, std::nullopt);
+        if(type.is_error() || can_format(type))
+        {
+            return type;
+        }
+        if(type.kind == TypeKind::nothing)
+        {
+            reporter->error(value.offset, "This doesn't return a value");
+            return {};
+        }
+        reporter->error(value.offset, fmt::format("{} can't be formatted, only numbers, bool and string", type.to_string()));
+        if(type.kind == TypeKind::pointer && can_format(type.pointer->type))
+        {
+            reporter->note(value.offset, fmt::format("write *{} to use what it points to", source_of(value)));
+        }
+        return {};
+    }
+
+    /// The generated code uses all of the types in the module, so check that they are what it expects.
+    Type
+    find_template_type(const FormatExpression& x)
+    {
+        const auto module_exports = exports_from_module.find(std::string{template_module_name});
+        const auto* entry = module_exports != exports_from_module.end() ? find_entry(module_exports->second.symbols, "Template") : nullptr;
+        const auto* const* found = entry != nullptr ? std::get_if<const StructInfo*>(&entry->symbol) : nullptr;
+        if(found == nullptr || is_template(**found) == false)
+        {
+            reporter->error(x.offset, "t-strings can't be used, the module 'template' isn't the one from the standard library");
+            return {};
+        }
+        return type_from_struct(*found);
+    }
+
+    static bool
+    is_template(const StructInfo& structure)
+    {
+        const auto has_fields = [](const StructInfo& x, std::initializer_list<std::string_view> names)
+        {
+            return x.kind == StructKind::regular && std::equal(x.fields.begin(), x.fields.end(), names.begin(), names.end(), [](const FieldInfo& field, std::string_view name)
+            {
+                return field.name == name;
+            });
+        };
+        const auto find_item = [](const Type& type)
+        {
+            const auto is_array = type.structure != nullptr && type.structure->kind == StructKind::array && type.structure->collection;
+            return is_array ? type.structure->collection->value : Type{};
+        };
+        if(has_fields(structure, {"strings", "values"}) == false || find_item(structure.fields[0].type).kind != TypeKind::string)
+        {
+            return false;
+        }
+
+        const auto interpolation = find_item(structure.fields[1].type);
+        if(interpolation.structure == nullptr || has_fields(*interpolation.structure, {"value", "expression", "format"}) == false)
+        {
+            return false;
+        }
+        const auto& fields = interpolation.structure->fields;
+        if(fields[0].type.onion == nullptr || fields[1].type.kind != TypeKind::string || fields[2].type.kind != TypeKind::string)
+        {
+            return false;
+        }
+        const auto kinds = {TypeKind::i64, TypeKind::f32, TypeKind::f64, TypeKind::boolean, TypeKind::string};
+        return std::all_of(kinds.begin(), kinds.end(), [&](TypeKind kind)
+        {
+            const auto variant = fields[0].type.onion->find_variant(std::string{template_variant_name(kind)});
+            const auto* value = variant ? fields[0].type.onion->variants[*variant] : nullptr;
+            return value != nullptr && has_fields(*value, {"value"}) && value->fields[0].type.kind == kind;
+        });
     }
 
     /// Returns null if it isn't a generic type, or if it has arguments
@@ -7943,6 +8228,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& [name, entry]: symbols)
         {
+            if(name.find(macro_name_separator) != std::string::npos)
+            {
+                continue;
+            }
             if(const auto* functions = std::get_if<FunctionSymbols>(&entry.symbol))
             {
                 for(const auto& x: *functions)
@@ -8236,6 +8525,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    void on_macrocall_statement(const MacroCallStatement&) override { assert(false && "macros are already expanded"); }
+    void on_emit_statement(const EmitStatement&) override { assert(false && "macros are already expanded"); }
+    void on_insert_statement(const InsertStatement&) override { assert(false && "macros are already expanded"); }
+
     void
     on_error_statement(const ErrorStatement& x) override
     {
@@ -8245,9 +8538,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         reporter->mark_as_failed(x.message);
     }
 
+    /// A name in something that a macro ignored. It could also be declared in there, or not exist.
+    void
+    mark_ignored_as_used(const std::string& name)
+    {
+        const auto mark = [this](const std::optional<std::size_t>& usage) { if(usage) { usages[*usage].is_used = true; } };
+        if(const auto* local = find_local(name))
+        {
+            mark(local->usage);
+            mark(local->listed_usage);
+        }
+        else if(const auto type = local_types.find(name); type != local_types.end()) { mark(type->second.usage); }
+        else { mark_name_as_used(name); }
+    }
+
     void
     on_block_statement(const BlockStatement& x) override
     {
+        if(const auto ignored = module.ignored_in_macros.find(x.uid.value); ignored != module.ignored_in_macros.end())
+        {
+            for(const auto& name: ignored->second) { mark_ignored_as_used(name); }
+        }
         scopes.emplace_back();
         check_statements(x.statements);
         check_nothing_is_lost(scopes.size() - 1, nullptr);
@@ -9144,7 +9455,7 @@ check_unnamed_calls
         {
             return exports_from_module.contains(import.module_name);
         });
-        if(has_imports == false)
+        if(has_imports == false || module->has_macro_errors)
         {
             continue;
         }
@@ -9276,10 +9587,13 @@ function_to_string(const FunctionInfo& function)
 
 
 CheckedProgram
-check_program(const Program& program, ErrorHandler* error_handler, const SuggestionOptions& options)
+check_program(const Program& program, ErrorHandler* program_errors, const SuggestionOptions& options)
 {
     CheckedProgram result;
+    ExplainMacros explain_macros{program_errors};
+    auto* const error_handler = &explain_macros;
     auto reporter = Reporter{error_handler};
+    reporter.errors += expand_macros(program, error_handler);
     std::map<std::string, ModuleExports> exports_from_module;
     std::vector<std::unique_ptr<ModuleChecker>> checkers;
     GenericState generic_state;
@@ -9357,9 +9671,14 @@ check_program(const Program& program, ErrorHandler* error_handler, const Suggest
             add_called(*module);
         }
         add_called(*result.placeholders);
+        std::set<std::string> ignored;
+        for(const auto& module: program.modules)
+        {
+            ignored.insert(module->ignored_members.begin(), module->ignored_members.end());
+        }
         for(const auto& checker: checkers)
         {
-            checker->mark_members_as_used(called);
+            checker->mark_members_as_used(called, ignored);
             checker->report_unused();
         }
     }

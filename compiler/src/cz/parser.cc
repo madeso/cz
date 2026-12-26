@@ -9,6 +9,7 @@
 #include <fmt/format.h>
 
 #include "cz/errorhandler.h"
+#include "cz/format.h"
 #include "cz/printhandler.h"
 
 
@@ -33,9 +34,19 @@ token_to_string(const Token& token)
     {
     case TokenType::EOF: return "end of file";
     case TokenType::STRING: return "string";
+    case TokenType::FORMAT_START: case TokenType::FORMAT_TEXT: case TokenType::FORMAT_END: return "a formatted string";
     default: return fmt::format("'{}'", token.lexeme);
     }
 }
+
+
+/// What kind of code are we parsing?
+enum class MacroLevel
+{
+    none, // regular code
+    compile, // the code in a macro, that runs while compiling
+    emit // the code that a macro generates
+};
 
 
 struct Parser
@@ -91,7 +102,14 @@ struct Parser
             }
         }
 
+        if(template_offset && name != template_module_name)
+        {
+            // t-strings need the types in it, but nothing in it can be used without importing it
+            module->imports.emplace_back(ImportDeclaration{false, std::string{template_module_name}, *template_offset, {}, false, true});
+        }
         module->has_unnamed_calls = has_unnamed_calls;
+        module->next_statement_uid = next_statement_uid;
+        module->next_expression_uid = next_expression_uid;
         return module;
     }
 
@@ -126,6 +144,10 @@ struct Parser
         else if(match({TokenType::TRAIT}))
         {
             add_if_ok(&module->traits, parse_trait(std::move(attributes), is_exported));
+        }
+        else if(match({TokenType::HASH_DEFINE}))
+        {
+            module->macros.emplace_back(parse_macro(std::move(attributes), is_exported));
         }
         else if(match({TokenType::CONST}))
         {
@@ -198,7 +220,7 @@ struct Parser
         do
         {
             auto attributes = parse_attributes();
-            const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected name to {}", ret.is_export ? "export" : "import"));
+            const auto& name = match({TokenType::MACRO}) ? previous() : consume(TokenType::IDENTIFIER, fmt::format("Expected name to {}", ret.is_export ? "export" : "import"));
             ret.names.emplace_back(ImportedName{std::move(attributes), std::string{name.lexeme}, name.offset});
         } while(match({TokenType::COMMA}));
         consume_semicolon(ret.is_export ? "export" : "import");
@@ -1054,6 +1076,7 @@ struct Parser
             auto old_structs = std::exchange(local_structs, {});
             auto old_unions = std::exchange(local_unions, {});
             auto old_typedefs = std::exchange(local_typedefs, {});
+            const auto old_macro_calls = macro_calls;
             try
             {
                 consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
@@ -1080,6 +1103,7 @@ struct Parser
                     throw;
                 }
             }
+            ret.has_macro_calls = macro_calls != old_macro_calls;
             ret.structs = std::exchange(local_structs, std::move(old_structs));
             ret.unions = std::exchange(local_unions, std::move(old_unions));
             ret.typedefs = std::exchange(local_typedefs, std::move(old_typedefs));
@@ -1096,6 +1120,356 @@ struct Parser
 
 
     // --------------------------------------------------------------------------------------------
+    // macros
+
+    struct ParsedName
+    {
+        std::string name;
+        Offset offset;
+    };
+
+    /// A name, that also could be `#(name)` in the code that a macro generates
+    ParsedName
+    consume_name(const std::string& message)
+    {
+        if(macro_level != MacroLevel::emit || check(TokenType::HASH_PAREN) == false)
+        {
+            const auto& name = consume(TokenType::IDENTIFIER, message);
+            return {std::string{name.lexeme}, name.offset};
+        }
+        const auto start = advance().offset;
+        const auto name = std::string{consume(TokenType::IDENTIFIER, "Expected the name of a parameter after '#('").lexeme};
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after the name");
+        return {std::string(1, inserted_name_prefix) + name, offset_start_end(start, previous_offset())};
+    }
+
+    /// Also accepts keywords, is_word needs to be checked first
+    ParsedName
+    consume_word()
+    {
+        const auto& word = advance();
+        return {std::string{word.lexeme}, word.offset};
+    }
+
+    template<typename F>
+    auto
+    parse_at_level(MacroLevel level, F&& parse)
+    {
+        struct Restore
+        {
+            MacroLevel* current;
+            MacroLevel old;
+            ~Restore() { *current = old; }
+        };
+        const auto restore = Restore{&macro_level, std::exchange(macro_level, level)};
+        return parse();
+    }
+
+    std::shared_ptr<MacroDeclaration>
+    parse_macro(std::vector<Attribute> attributes, bool is_exported)
+    {
+        const auto& name = consume(TokenType::MACRO, "Expected the name of a macro, like @name,");
+        auto ret = std::make_shared<MacroDeclaration>(MacroDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}, {}, std::nullopt});
+        const auto old_errors = error_count;
+        try
+        {
+            consume(TokenType::LEFT_PAREN, "Expected '(' after macro name");
+            ret->parameters = parse_macro_parameters(false);
+            consume(TokenType::COLON, "Expected ': Body' after the parameters");
+            const auto& type = consume(TokenType::IDENTIFIER, "Expected Body as the type of the macro");
+            if(type.lexeme != "Body")
+            {
+                throw error(type.offset, fmt::format("A macro can only generate a Body and not {}", token_to_string(type)));
+            }
+            consume(TokenType::LEFT_BRACE, "Expected '{' before macro body");
+            ret->body = parse_at_level(MacroLevel::compile, [this]() { return parse_block_to_statements(); });
+        }
+        catch(const ParseError&)
+        {
+            ret->error = last_error;
+            synchronize_to_declaration();
+        }
+        if(error_count != old_errors)
+        {
+            ret->error = last_error;
+        }
+        if(auto scan_error = take_scan_error(); scan_error && ret->error.has_value() == false)
+        {
+            ret->error = std::move(scan_error);
+        }
+        return ret;
+    }
+
+    void
+    check_many_after_mut(bool is_mutable)
+    {
+        if(is_mutable && check(TokenType::HASH_MANY))
+        {
+            throw error(peek().offset, "#many needs to be before mut");
+        }
+    }
+
+    /// after the (
+    std::vector<MacroParameter>
+    parse_macro_parameters(bool is_command)
+    {
+        std::vector<MacroParameter> ret;
+        if(check(TokenType::RIGHT_PAREN) == false)
+        {
+            do
+            {
+                const auto start = peek().offset;
+                const auto is_body = match({TokenType::HASH_BODY});
+                const auto is_many = is_body == false && match({TokenType::HASH_MANY});
+                const auto is_mutable = match({TokenType::MUT});
+                check_many_after_mut(is_mutable);
+                const auto& name = consume(TokenType::IDENTIFIER, "Expected parameter name");
+                consume(TokenType::COLON, "Expected ':' after parameter name");
+                auto parameter = MacroParameter{std::string{name.lexeme}, name.offset, MacroType::body, is_many, is_mutable, std::nullopt, {}};
+                parse_macro_type(&parameter);
+
+                const auto needs_body = parameter.type == MacroType::body || parameter.type == MacroType::bodies;
+                if(is_command && needs_body)
+                {
+                    error(start, "A command can't have a body");
+                }
+                else if(needs_body != is_body)
+                {
+                    error(start, is_body ? "The type after #body needs to be Body or {name: Body}" : "A parameter with a body needs #body before the name");
+                }
+                else if(is_body && check(TokenType::COMMA))
+                {
+                    error(start, "The body needs to be the last parameter");
+                }
+                if(is_many && parameter.type != MacroType::expression)
+                {
+                    error(start, "#many can only be used for a Expression, the others aren't evaluated when the program runs");
+                }
+                if(is_mutable && parameter.type != MacroType::expression && parameter.type != MacroType::identifier)
+                {
+                    error(start, "mut can only be used for a Expression or a Ident, a macro can't change the others");
+                }
+                ret.emplace_back(std::move(parameter));
+            } while(match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after parameters");
+        return ret;
+    }
+
+    void
+    parse_macro_type(MacroParameter* parameter)
+    {
+        if(match({TokenType::LEFT_BRACE}))
+        {
+            parameter->type = MacroType::bodies;
+            do
+            {
+                if(is_word(0) == false)
+                {
+                    throw error(peek().offset, fmt::format("Expected the name of a body but found {}", token_to_string(peek())));
+                }
+                const auto name = consume_word();
+                const auto is_known = std::any_of(parameter->bodies.begin(), parameter->bodies.end(), [&name](const MacroBodyName& x) { return x.name == name.name; });
+                if(is_known)
+                {
+                    error(name.offset, fmt::format("There already is a body named '{}'", name.name));
+                }
+                parameter->bodies.emplace_back(MacroBodyName{name.name, name.offset});
+                consume(TokenType::COLON, "Expected ':' after the name of the body");
+                const auto& type = consume(TokenType::IDENTIFIER, "Expected Body");
+                if(type.lexeme != "Body")
+                {
+                    throw error(type.offset, fmt::format("Expected Body but found {}", token_to_string(type)));
+                }
+            } while(match({TokenType::COMMA}) && check(TokenType::RIGHT_BRACE) == false);
+            consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after Body");
+            return;
+        }
+
+        const auto& type = consume(TokenType::IDENTIFIER, "Expected the type of the parameter");
+        if(type.lexeme == "int" || type.lexeme == "i64") { parameter->type = MacroType::int_value; }
+        else if(type.lexeme == "bool") { parameter->type = MacroType::bool_value; }
+        else if(type.lexeme == "string") { parameter->type = MacroType::string_value; }
+        else if(type.lexeme == "Ident") { parameter->type = MacroType::identifier; }
+        else if(type.lexeme == "Body") { parameter->type = MacroType::body; }
+        else if(type.lexeme == "Expression")
+        {
+            parameter->type = MacroType::expression;
+            if(check(TokenType::LESS))
+            {
+                const auto start = peek().offset;
+                auto arguments = parse_type_arguments();
+                if(arguments.size() != 1)
+                {
+                    throw error(offset_start_end(start, previous_offset()), "A Expression only has one type");
+                }
+                parameter->value_type = std::move(arguments[0]);
+            }
+        }
+        else
+        {
+            throw error(type.offset, fmt::format("A macro can't have a {} parameter, use Expression<{}> for a value that is known when the program runs", token_to_string(type), type.lexeme));
+        }
+    }
+
+    /// `@name(arguments)` and then either a body or a ;
+    std::shared_ptr<Statement>
+    parse_macro_call()
+    {
+        const auto name = previous();
+        if(macro_level == MacroLevel::compile)
+        {
+            throw error(name.offset, fmt::format("'{}' needs to be in #emit, to be a part of the generated code", name.lexeme));
+        }
+        macro_calls += 1;
+
+        std::vector<MacroArgument> arguments;
+        if(match({TokenType::LEFT_PAREN}))
+        {
+            if(check(TokenType::RIGHT_PAREN) == false)
+            {
+                do
+                {
+                    auto argument = MacroArgument{std::nullopt, std::nullopt, std::nullopt, nullptr};
+                    if(is_word(0) && is_type(1, TokenType::COLON))
+                    {
+                        const auto word = consume_word();
+                        argument.name = ArgumentName{word.name, word.offset};
+                        advance();
+                    }
+                    if(match({TokenType::HASH_MANY})) { argument.many = previous_offset(); }
+                    if(match({TokenType::MUT})) { argument.mut = previous_offset(); }
+                    check_many_after_mut(argument.mut.has_value());
+                    argument.value = parse_expression();
+                    arguments.emplace_back(std::move(argument));
+                } while(match({TokenType::COMMA}));
+            }
+            consume(TokenType::RIGHT_PAREN, "Expected ')' after arguments");
+        }
+        const auto offset = offset_start_end(name.offset, previous_offset());
+
+        std::vector<MacroBody> bodies;
+        if(match({TokenType::LEFT_BRACE}) == false)
+        {
+            consume_semicolon("macro");
+        }
+        else if(is_word(0) && is_type(1, TokenType::COLON))
+        {
+            do
+            {
+                if(is_word(0) == false)
+                {
+                    throw error(peek().offset, fmt::format("Expected the name of a body but found {}", token_to_string(peek())));
+                }
+                const auto body_name = consume_word();
+                consume(TokenType::COLON, "Expected ':' after the name of the body");
+                consume(TokenType::LEFT_BRACE, "Expected '{' after the name of the body");
+                bodies.emplace_back(MacroBody{body_name.name, body_name.offset, parse_block_to_statements()});
+            } while(match({TokenType::COMMA}) && check(TokenType::RIGHT_BRACE) == false);
+            consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after the body");
+        }
+        else
+        {
+            const auto start = previous_offset();
+            bodies.emplace_back(MacroBody{"", start, parse_block_to_statements()});
+        }
+        return std::make_shared<MacroCallStatement>(offset, new_stmt(), std::string{name.lexeme}, name.offset, std::move(arguments), std::move(bodies));
+    }
+
+    /// `#emit {}` or `#emit(value);`
+    std::shared_ptr<Statement>
+    parse_emit_statement()
+    {
+        const auto start = previous_offset();
+        if(macro_level != MacroLevel::compile)
+        {
+            throw error(start, macro_level == MacroLevel::none ? "#emit can only be used in macros" : "This is already in a #emit");
+        }
+        std::vector<std::shared_ptr<Statement>> statements;
+        if(match({TokenType::LEFT_PAREN}))
+        {
+            auto value = parse_expression();
+            auto commands = parse_macro_commands();
+            consume(TokenType::RIGHT_PAREN, "Expected ')' after what to emit");
+            consume_semicolon("#emit");
+            statements.emplace_back(std::make_shared<InsertStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(value), std::move(commands)));
+        }
+        else
+        {
+            consume(TokenType::LEFT_BRACE, "Expected '{' or '(' after #emit");
+            statements = parse_at_level(MacroLevel::emit, [this]() { return parse_block_to_statements(); });
+        }
+        return std::make_shared<EmitStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(statements));
+    }
+
+    /// `#(value);` or `#(body, commands: {});`, or returns null if this is the start of something else
+    std::shared_ptr<Statement>
+    parse_insert_statement()
+    {
+        const auto first = current;
+        const auto start = advance().offset;
+        std::vector<MacroCommand> commands;
+        auto value = parse_at_level(MacroLevel::compile, [&]()
+        {
+            auto ret = parse_expression();
+            commands = parse_macro_commands();
+            return ret;
+        });
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after what to insert");
+        if(commands.empty() && check(TokenType::SEMICOLON) == false)
+        {
+            current = first;
+            return nullptr;
+        }
+        consume_semicolon("#()");
+        return std::make_shared<InsertStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(value), std::move(commands));
+    }
+
+    /// `, commands: {name: {}, name(parameters): {}}`, or nothing
+    std::vector<MacroCommand>
+    parse_macro_commands()
+    {
+        std::vector<MacroCommand> ret;
+        if(match({TokenType::COMMA}) == false)
+        {
+            return ret;
+        }
+        if(peek().lexeme != "commands")
+        {
+            throw error(peek().offset, fmt::format("Expected 'commands' but found {}", token_to_string(peek())));
+        }
+        advance();
+        consume(TokenType::COLON, "Expected ':' after commands");
+        consume(TokenType::LEFT_BRACE, "Expected '{' before the commands");
+        do
+        {
+            const auto is_keyword = check(TokenType::BREAK) || check(TokenType::CONTINUE);
+            const auto name = is_keyword ? consume_word() : ParsedName{std::string{consume(TokenType::IDENTIFIER, "Expected the name of a command").lexeme}, previous_offset()};
+            const auto is_known = std::any_of(ret.begin(), ret.end(), [&name](const MacroCommand& x) { return x.name == name.name; });
+            if(is_known)
+            {
+                error(name.offset, fmt::format("There already is a command named '{}'", name.name));
+            }
+            auto command = MacroCommand{name.name, name.offset, {}, {}};
+            if(match({TokenType::LEFT_PAREN}))
+            {
+                if(is_keyword)
+                {
+                    error(name.offset, fmt::format("'{}' can't have parameters", name.name));
+                }
+                command.parameters = parse_macro_parameters(true);
+            }
+            consume(TokenType::COLON, "Expected ':' after the command");
+            consume(TokenType::LEFT_BRACE, "Expected '{' after the command");
+            command.body = parse_at_level(MacroLevel::emit, [this]() { return parse_block_to_statements(); });
+            ret.emplace_back(std::move(command));
+        } while(match({TokenType::COMMA}) && check(TokenType::RIGHT_BRACE) == false);
+        consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after the command");
+        return ret;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
     // statements
 
     /// The initializer could be `...` for a export, that is the variable with the same name.
@@ -1103,7 +1477,7 @@ struct Parser
     parse_var_declaration(std::vector<Attribute> attributes, VariableKind kind, bool is_export = false)
     {
         const auto start = previous_offset();
-        const auto& name = consume(TokenType::IDENTIFIER, "Expected variable name");
+        const auto name = consume_name("Expected variable name");
 
         std::optional<TypeName> type;
         if(match({TokenType::COLON}))
@@ -1113,14 +1487,14 @@ struct Parser
 
         consume(TokenType::EQUAL, "Expected '=', variables need a initial value");
         auto initializer = is_export && match({TokenType::ELLIPSIS})
-            ? std::make_shared<VariableExpression>(previous_offset(), new_expr(), std::string{name.lexeme})
+            ? std::make_shared<VariableExpression>(previous_offset(), new_expr(), name.name)
             : parse_expression();
 
         consume_semicolon("variable declaration");
         return std::make_shared<VarStatement>
         (
             offset_start_end(start, previous_offset()), new_stmt(),
-            std::move(attributes), kind, std::string{name.lexeme}, name.offset, std::move(type), std::move(initializer)
+            std::move(attributes), kind, name.name, name.offset, std::move(type), std::move(initializer)
         );
     }
 
@@ -1135,6 +1509,12 @@ struct Parser
         if(match({TokenType::LET})) { return parse_var_declaration(std::move(attributes), VariableKind::let_variable); }
         if(match({TokenType::CONST})) { return parse_var_declaration(std::move(attributes), VariableKind::const_variable); }
 
+        if(macro_level != MacroLevel::none && (check(TokenType::STRUCT) || check(TokenType::ENUM) || check(TokenType::TYPE) || check(TokenType::ALIAS)))
+        {
+            const auto offset = peek().offset;
+            advance(); // or it would look like the macro ended here
+            throw error(offset, "Types can't be declared in macros");
+        }
         if(match({TokenType::STRUCT}))
         {
             auto structure = parse_struct(std::move(attributes), false);
@@ -1197,6 +1577,12 @@ struct Parser
         }
         if(match({TokenType::SWITCH})) { return parse_switch_statement(); }
         if(match({TokenType::LEFT_BRACE})) { return parse_block_statement(); }
+        if(match({TokenType::MACRO})) { return parse_macro_call(); }
+        if(match({TokenType::HASH_EMIT})) { return parse_emit_statement(); }
+        if(check(TokenType::HASH_PAREN) && macro_level == MacroLevel::emit)
+        {
+            if(auto insert = parse_insert_statement()) { return insert; }
+        }
         if(check(TokenType::USE))
         {
             // the exported variables would be useless
@@ -1233,8 +1619,8 @@ struct Parser
             {
                 auto attributes = parse_attributes();
                 const auto is_mutable = match({TokenType::MUT});
-                const auto& name = consume(TokenType::IDENTIFIER, "Expected the name of a variable to use");
-                variables.emplace_back(UsedVariable{std::move(attributes), is_mutable, std::string{name.lexeme}, name.offset});
+                const auto name = consume_name("Expected the name of a variable to use");
+                variables.emplace_back(UsedVariable{std::move(attributes), is_mutable, name.name, name.offset});
             } while(match({TokenType::COMMA}));
         }
         consume(TokenType::RIGHT_PAREN, "Expected ')' after the variables to use");
@@ -1356,8 +1742,8 @@ struct Parser
         std::vector<LoopVariable> variables;
         do
         {
-            const auto& name = consume(TokenType::IDENTIFIER, "Expected a variable name after each");
-            variables.emplace_back(LoopVariable{std::string{name.lexeme}, name.offset});
+            const auto name = consume_name("Expected a variable name after each");
+            variables.emplace_back(LoopVariable{name.name, name.offset});
         } while(match({TokenType::COMMA}));
         consume(TokenType::RIGHT_PAREN, "Expected ')' after for");
         auto body = parse_statement();
@@ -1403,14 +1789,14 @@ struct Parser
         std::vector<SwitchCase> cases;
         while(match({TokenType::CASE}))
         {
-            const auto& variant = consume(TokenType::IDENTIFIER, "Expected variant name after 'case'");
-            auto c = SwitchCase{std::string{variant.lexeme}, variant.offset, std::nullopt, {}};
+            const auto variant = consume_name("Expected variant name after 'case'");
+            auto c = SwitchCase{variant.name, variant.offset, std::nullopt, {}};
 
             if(match({TokenType::LEFT_PAREN}))
             {
                 auto attributes = parse_attributes();
-                const auto& binding = consume(TokenType::IDENTIFIER, "Expected a name for the value");
-                c.binding = SwitchBinding{std::move(attributes), std::string{binding.lexeme}, binding.offset};
+                const auto binding = consume_name("Expected a name for the value");
+                c.binding = SwitchBinding{std::move(attributes), binding.name, binding.offset};
                 consume(TokenType::RIGHT_PAREN, "Expected ')' after the name of the value");
             }
 
@@ -1691,7 +2077,7 @@ struct Parser
     bool
     match_move()
     {
-        const auto is_move = check(TokenType::IDENTIFIER) && peek().lexeme == "move" && (is_word(1) || is_type(1, TokenType::DOLLAR) || is_type(1, TokenType::STAR));
+        const auto is_move = check(TokenType::IDENTIFIER) && peek().lexeme == "move" && (is_word(1) || is_type(1, TokenType::DOLLAR) || is_type(1, TokenType::HASH_PAREN) || is_type(1, TokenType::STAR));
         if(is_move)
         {
             advance();
@@ -1718,9 +2104,11 @@ struct Parser
             }
             else if(match({TokenType::DOT}))
             {
-                const auto& name = consume(TokenType::IDENTIFIER, "Expected field name after '.'");
+                // a body could be named else
+                const auto is_keyword = macro_level == MacroLevel::compile && is_word(0);
+                const auto name = is_keyword ? consume_word() : consume_name("Expected field name after '.'");
                 const auto offset = offset_start_end(expr->offset, name.offset);
-                expr = std::make_shared<GetPropertyExpression>(offset, new_expr(), std::move(expr), std::string{name.lexeme}, name.offset);
+                expr = std::make_shared<GetPropertyExpression>(offset, new_expr(), std::move(expr), name.name, name.offset);
             }
             else
             {
@@ -1777,7 +2165,8 @@ struct Parser
     is_word(std::size_t steps) const
     {
         const auto index = static_cast<std::size_t>(current) + steps;
-        if(index >= tokens.size() || tokens[index].lexeme.empty() || tokens[index].type == TokenType::STRING)
+        if(index >= tokens.size() || tokens[index].lexeme.empty() || tokens[index].type == TokenType::STRING
+            || tokens[index].type == TokenType::FORMAT_START || tokens[index].type == TokenType::FORMAT_TEXT)
         {
             return false;
         }
@@ -1796,8 +2185,14 @@ struct Parser
                 std::optional<ArgumentName> name;
                 if(is_word(0) && is_type(1, TokenType::COLON))
                 {
-                    name = ArgumentName{std::string{peek().lexeme}, peek().offset};
+                    const auto word = consume_word();
+                    name = ArgumentName{word.name, word.offset};
                     advance();
+                }
+                else if(macro_level == MacroLevel::emit && check(TokenType::HASH_PAREN) && is_type(2, TokenType::RIGHT_PAREN) && is_type(3, TokenType::COLON))
+                {
+                    const auto inserted = consume_name("Expected argument name");
+                    name = ArgumentName{inserted.name, inserted.offset};
                     advance();
                 }
                 std::optional<Offset> mut;
@@ -1825,6 +2220,11 @@ struct Parser
         if(auto literal = parse_literal_or_none(); std::holds_alternative<std::monostate>(literal) == false)
         {
             return std::make_shared<LiteralExpression>(previous_offset(), new_expr(), std::move(literal));
+        }
+
+        if(match({TokenType::FORMAT_START}))
+        {
+            return parse_format_string();
         }
 
         if(match({TokenType::NULL_VALUE}))
@@ -1896,10 +2296,110 @@ struct Parser
             const auto start = previous_offset();
             auto expr = parse_expression();
             consume(TokenType::RIGHT_PAREN, "Expected ')' after expression");
-            return std::make_shared<GroupingExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(expr));
+            return std::make_shared<GroupingExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(expr), std::nullopt);
+        }
+
+        if(check(TokenType::HASH_PAREN))
+        {
+            const auto start = peek().offset;
+            if(macro_level != MacroLevel::emit)
+            {
+                throw error(start, macro_level == MacroLevel::none ? "#() can only be used in macros" : "#() can only be used in #emit, the value can be used directly here");
+            }
+            advance();
+            auto value = parse_at_level(MacroLevel::compile, [this]() { return parse_expression(); });
+            consume(TokenType::RIGHT_PAREN, "Expected ')' after what to insert");
+            return std::make_shared<InsertExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(value));
+        }
+
+        if(check(TokenType::MACRO))
+        {
+            throw error(peek().offset, "Macros can only be used as statements, they have no value");
         }
 
         throw error(peek().offset, fmt::format("Expected expression but found {}", token_to_string(peek())));
+    }
+
+    /// `text {value:format} text"`
+    std::shared_ptr<Expression>
+    parse_format_string()
+    {
+        const auto start = previous_offset();
+        const auto is_template = std::get<bool>(previous().literal);
+        if(is_template && template_offset.has_value() == false)
+        {
+            template_offset = start;
+        }
+
+        std::vector<std::string> texts;
+        std::vector<FormatValue> values;
+        while(true)
+        {
+            texts.emplace_back(consume_format_text());
+            if(match({TokenType::FORMAT_VALUE}) == false)
+            {
+                break;
+            }
+            values.emplace_back(parse_format_value(is_template));
+        }
+        consume(TokenType::FORMAT_END, "Expected the end of the string");
+        return std::make_shared<FormatExpression>(offset_start_end(start, previous_offset()), new_expr(), is_template, std::move(texts), std::move(values));
+    }
+
+    std::string
+    consume_format_text()
+    {
+        return std::get<std::string>(consume(TokenType::FORMAT_TEXT, "Expected text").literal);
+    }
+
+    /// The expression between { and : or }
+    std::shared_ptr<Expression>
+    parse_value_in_format()
+    {
+        if(check(TokenType::FORMAT_VALUE_END) && peek().lexeme.empty())
+        {
+            // the scanner has already reported that the } is missing
+            return std::make_shared<NullExpression>(peek().offset, new_expr());
+        }
+        if(check(TokenType::FORMAT_VALUE_END) || check(TokenType::FORMAT_COLON))
+        {
+            throw error(offset_start_end(previous_offset(), peek().offset), "Expected a value between { and }, write {{ to get a { in the string");
+        }
+        return parse_expression();
+    }
+
+    /// `value:format}`
+    FormatValue
+    parse_format_value(bool is_template)
+    {
+        auto value = parse_value_in_format();
+        const auto& offset = value->offset;
+        auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
+        auto ret = FormatValue{std::move(value), std::move(source), "", peek().offset, {}, {}};
+        if(match({TokenType::FORMAT_COLON}))
+        {
+            const auto start = peek().offset;
+            while(true)
+            {
+                ret.format += consume_format_text();
+                if(match({TokenType::FORMAT_VALUE}) == false)
+                {
+                    break;
+                }
+                ret.format += "{}";
+                ret.format_values.emplace_back(parse_value_in_format());
+                consume(TokenType::FORMAT_VALUE_END, "Expected '}' after the value in the format");
+            }
+            ret.format_offset = offset_start_end(start, previous_offset());
+            if(is_template == false)
+            {
+                const auto parsed = parse_format(ret.format);
+                if(parsed.error.empty() == false) { throw error(ret.format_offset, parsed.error); }
+                ret.spec = parsed.spec;
+            }
+        }
+        consume(TokenType::FORMAT_VALUE_END, "Expected ':' or '}' after the value");
+        return ret;
     }
 
     /// `(key: value), (key: value)}`
@@ -1960,9 +2460,9 @@ struct Parser
                 }
                 continue;
             }
-            const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
+            const auto name = consume_name("Expected field name");
             consume(TokenType::COLON, "Expected ':' after field name");
-            fields.emplace_back(FieldInitializer{std::string{name.lexeme}, name.offset, parse_expression()});
+            fields.emplace_back(FieldInitializer{name.name, name.offset, parse_expression()});
             if(match({TokenType::COMMA}) == false)
             {
                 break;
@@ -2091,6 +2591,7 @@ struct Parser
         case TokenType::ALIAS:
         case TokenType::FUNC:
         case TokenType::PROC:
+        case TokenType::HASH_DEFINE:
         case TokenType::EXPORT:
         case TokenType::EOF:
             return true;
@@ -2153,6 +2654,9 @@ struct Parser
     }
 
     bool has_unnamed_calls = false;
+    std::optional<Offset> template_offset; // the first t-string
+    std::size_t macro_calls = 0;
+    MacroLevel macro_level = MacroLevel::none;
 
     // in the current function
     std::vector<StructDeclaration> local_structs;

@@ -17,7 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR, QUESTION,
-        HASH_ARRAY, HASH_AS, HASH_AUTO, HASH_BASE, HASH_DICTIONARY, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR,
+        HASH_ARRAY, HASH_AS, HASH_AUTO, HASH_BASE, HASH_BODY, HASH_DEFINE, HASH_DICTIONARY, HASH_EMIT, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR, HASH_MANY, HASH_PAREN,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -34,7 +34,10 @@ namespace cz
         AND, OR, PIPE, ARROW,
 
         // Literals.
-        IDENTIFIER, STRING, NUMBER_INT, NUMBER_FLOAT,
+        IDENTIFIER, MACRO, STRING, NUMBER_INT, NUMBER_FLOAT,
+
+        // The parts of `f"text {value:format} text"`. There is always a text (that could be empty) before each value and the end.
+        FORMAT_START, FORMAT_TEXT, FORMAT_VALUE, FORMAT_COLON, FORMAT_VALUE_END, FORMAT_END,
 
         // Keywords.
         ALIAS, BREAK, CASE, CONST, CONTINUE, ELSE, ENUM, EXPORT, FALSE, FOR, FROM, FUNC, IF, IMPORT, LET, MUT, NULL_VALUE, PROC,
@@ -65,6 +68,11 @@ namespace cz
         case TokenType::HASH_AS:        return "#as";
         case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::HASH_BASE:      return "#base";
+        case TokenType::HASH_BODY:      return "#body";
+        case TokenType::HASH_DEFINE:    return "#define";
+        case TokenType::HASH_EMIT:      return "#emit";
+        case TokenType::HASH_MANY:      return "#many";
+        case TokenType::HASH_PAREN:     return "#(";
         case TokenType::HASH_ARRAY:     return "#array";
         case TokenType::HASH_DICTIONARY:return "#dictionary";
         case TokenType::HASH_EXTEND:    return "#extend";
@@ -96,7 +104,14 @@ namespace cz
         case TokenType::PIPE:           return "|>";
         case TokenType::ARROW:          return "=>";
         case TokenType::IDENTIFIER:     return "identifier";
+        case TokenType::MACRO:          return "macro";
         case TokenType::STRING:         return "string";
+        case TokenType::FORMAT_START:   return "start of format";
+        case TokenType::FORMAT_TEXT:    return "format text";
+        case TokenType::FORMAT_VALUE:   return "format {";
+        case TokenType::FORMAT_COLON:   return "format :";
+        case TokenType::FORMAT_VALUE_END: return "format }";
+        case TokenType::FORMAT_END:     return "end of format";
         case TokenType::NUMBER_INT:     return "int number";
         case TokenType::NUMBER_FLOAT:   return "float number";
         case TokenType::ALIAS:          return "alias";

@@ -1,8 +1,13 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "cz_ast.h"
@@ -10,6 +15,9 @@
 
 namespace cz
 {
+
+/// Has the types for t-strings
+constexpr std::string_view template_module_name = "template";
 
 struct ImportedName
 {
@@ -26,6 +34,7 @@ struct ImportDeclaration
     Offset module_offset;
     std::vector<ImportedName> names;
     bool is_failed = false; // the module couldn't be loaded, and that is already reported
+    bool is_for_templates = false; // it isn't in the source, the module has a t-string
 };
 
 struct FunctionDeclaration;
@@ -117,6 +126,7 @@ struct FunctionDeclaration
     std::vector<FunctionHint> hints = {};
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
     bool is_static = false; // only for functions in a struct, there is no this
+    bool has_macro_calls = false;
 };
 
 /// `trait Name<T> { func size(): int; }`, all structs with the functions have the trait
@@ -128,6 +138,33 @@ struct TraitDeclaration
     Offset offset;
     std::vector<FunctionDeclaration> functions; // without a body
     std::vector<TypeParameter> type_parameters;
+};
+
+/// `#define @name(parameters): Body {}`. The body runs while compiling, and what is after #emit is the generated code.
+struct MacroDeclaration
+{
+    std::vector<Attribute> attributes;
+    bool is_exported;
+    std::string name; // starts with @
+    Offset offset;
+    std::vector<MacroParameter> parameters;
+    std::vector<std::shared_ptr<Statement>> body;
+    std::optional<std::string> error; // the macro can't be used, but it is known that it exists
+};
+
+/// Something that a macro uses, but that belongs to the module with the macro
+struct MacroName
+{
+    std::string module_name;
+    std::string name;
+};
+
+/// A argument that a macro has inserted, where the parameter isn't mut
+struct ReadOnlyInMacro
+{
+    std::string name; // of the parameter
+    Offset offset;
+    bool is_name; // is it a Ident? The macro could also declare a variable with that name
 };
 
 /// The content of a single file.
@@ -143,6 +180,23 @@ struct Module
     std::vector<TraitDeclaration> traits;
     std::vector<ConstDeclaration> consts;
     std::vector<FunctionDeclaration> functions;
+    std::vector<std::shared_ptr<MacroDeclaration>> macros;
+
+    // the first ids that aren't used
+    u64 next_statement_uid = 0;
+    u64 next_expression_uid = 0;
+
+    // these are known after the macros are expanded
+    std::map<std::string, MacroName> macro_names; // in the expanded code
+    std::set<std::string> used_macros; // that are called in this module
+    std::set<std::string> used_in_macros; // names that are used by the macros in this module
+    std::vector<std::pair<std::string, Offset>> unused_in_macros; // descriptions of variables
+    std::set<std::string> read_in_macros; // variables that are declared and read in a macro, but what reads it could be in code that wasn't generated
+    std::unordered_map<u64, std::set<std::string>> ignored_in_macros; // names in arguments and bodies that a macro didn't use, from the id of a block
+    std::set<std::string> ignored_members; // names after a dot in those
+    std::unordered_map<u64, ReadOnlyInMacro> read_only_in_macros; // from the id of a expression
+    std::set<std::pair<const Source*, std::size_t>> declared_by_macros; // where the caller has written the name of a variable that the macro declares
+    bool has_macro_errors = false;
 
     bool has_unnamed_calls = false;
 

@@ -1,0 +1,89 @@
+from io import print;
+from convert import string_from_int;
+from array import Array;
+from loops import @unroll, @repeat, @while, @foreach_mut;
+
+struct Ship { name: string; fuel: int; }
+
+proc print_int(name: string, value: int)
+{
+    print(name + ": " + string_from_int(value) + "\n");
+}
+
+#define @ifnt(condition: Expression<bool>, #body body: { then: Body, else: Body }): Body
+{
+    #emit
+    {
+        if(!#(condition)) { #(body.then); }
+        else { #(body.else); }
+    }
+}
+
+// declares a variable that the caller has named, and only generates the message if it's needed
+#define @fuel_of(name: Ident, ship: Expression<Ship>, is_verbose: bool): Body
+{
+    #emit { let #(name) = #(ship).fuel; }
+    if(is_verbose)
+    {
+        #emit { print_int("fuel", value: #(name)); }
+    }
+}
+
+// a macro can return from the function that uses it
+#define @return_if_empty(ships: Expression<Array<Ship>>): Body
+{
+    #emit { if(#(ships).size() == 0) { print("no ships\n"); return; } }
+}
+
+proc fly(mut ships: Array<Ship>)
+{
+    @return_if_empty(ships);
+    @foreach_mut(ship, #many mut ships)
+    {
+        if(ship.fuel == 0) { @remove; }
+        if(ship.name == "Alfa") { continue; }
+        @replace(Ship{name: ship.name, fuel: ship.fuel - 1});
+    }
+    for(ships each ship) { print_int(ship.name, value: ship.fuel); }
+}
+
+// the body is only generated if it's needed, but what it uses never counts as unused
+const is_debug: bool = false;
+#define @only_in_debug(is_enabled: bool, #body body: Body): Body
+{
+    if(is_enabled) { #emit(body); }
+}
+
+proc main()
+{
+    @unroll(2) { print("unrolled\n"); }
+
+    // the variable named index in the macro is another variable
+    var index = 0;
+    @repeat(3)
+    {
+        if(index == 2) { break; }
+        index += 1;
+    }
+    print_int("index", value: index);
+
+    @while(#many index < 10) { index *= 2; }
+    print_int("index", value: index);
+
+    @ifnt(index == 10)
+    {
+        then: { print("not 10\n"); },
+        else: { print("10\n"); }
+    }
+
+    @fuel_of(fuel, Ship{name: "Echo", fuel: 5}, is_verbose: true);
+    @fuel_of(more, Ship{name: "Echo", fuel: fuel + 1}, is_verbose: false);
+    print_int("more", value: more);
+
+    var ships = Array [Ship{name: "Alfa", fuel: 3}, Ship{name: "Bravo", fuel: 0}, Ship{name: "Charlie", fuel: 0}, Ship{name: "Delta", fuel: 8}];
+    fly(mut ships);
+    let count = ships.size();
+    @only_in_debug(is_debug) { print_int("count", value: count); }
+    ships.clear();
+    fly(mut ships);
+}

@@ -1,5 +1,6 @@
 #include "cz/scanner.h"
 
+#include <algorithm>
 #include <cassert>
 #include <charconv>
 #include <unordered_map>
@@ -75,6 +76,10 @@ keyword_or_identifier(std::string_view str)
         {"#auto", TokenType::HASH_AUTO},
         {"#base", TokenType::HASH_BASE},
         {"#array", TokenType::HASH_ARRAY},
+        {"#body", TokenType::HASH_BODY},
+        {"#define", TokenType::HASH_DEFINE},
+        {"#emit", TokenType::HASH_EMIT},
+        {"#many", TokenType::HASH_MANY},
         {"#dictionary", TokenType::HASH_DICTIONARY},
         {"#extend", TokenType::HASH_EXTEND},
         {"#imply_after", TokenType::HASH_IMPLY_AFTER},
@@ -153,6 +158,11 @@ struct Scanner
 
         // always a keyword, so new ones can be added without breaking existing code
         case '#':
+            if(match('('))
+            {
+                add_token(TokenType::HASH_PAREN);
+                break;
+            }
             if(is_alpha_char(peek()) == false)
             {
                 report_error("Expected a keyword after '#'");
@@ -164,6 +174,20 @@ struct Scanner
                 // keep the identifier, to not get more errors about something missing
                 report_error(fmt::format("Unknown keyword '{}', names starting with # are reserved for keywords", get_lexeme()));
             }
+            break;
+
+        // the @ is a part of the name
+        case '@':
+            if(is_alpha_char(peek()) == false)
+            {
+                report_error("Expected the name of a macro after '@'");
+                break;
+            }
+            while(is_alphanum_char(peek()))
+            {
+                advance();
+            }
+            add_token(TokenType::MACRO);
             break;
 
         // 1 or 2 character tokens
@@ -206,6 +230,10 @@ struct Scanner
             if(is_num_char(first_char))
             {
                 scan_number();
+            }
+            else if((first_char == 'f' || first_char == 't') && (peek() == '"' || peek() == '\''))
+            {
+                scan_format(first_char == 't');
             }
             else if(is_alpha_char(first_char))
             {
@@ -292,34 +320,174 @@ struct Scanner
                 return;
             }
 
-            const auto char_start = current;
-            const auto c = advance();
-            if(c == end_char)
+            if(match(end_char))
             {
                 break;
             }
-            else if(c == '\\' && is_at_end() == false && peek() != '\n')
-            {
-                const auto escaped = advance();
-                switch(escaped)
-                {
-                case 'n': value += '\n'; break;
-                case 'r': value += '\r'; break;
-                case 't': value += '\t'; break;
-                case '0': value += '\0'; break;
-                case '\\': case '"': case '\'': value += escaped; break;
-                default:
-                    report_error(Offset{file, char_start, current}, "Unknown escape sequence");
-                    break;
-                }
-            }
-            else
-            {
-                value += c;
-            }
+            scan_character(&value);
         }
 
         add_token(TokenType::STRING, std::move(value));
+    }
+
+    /// A single character in a string, or a escape sequence
+    void
+    scan_character(std::string* value)
+    {
+        const auto char_start = current;
+        const auto c = advance();
+        if(c != '\\' || is_at_end() || peek() == '\n')
+        {
+            *value += c;
+            return;
+        }
+
+        const auto escaped = advance();
+        switch(escaped)
+        {
+        case 'n': *value += '\n'; break;
+        case 'r': *value += '\r'; break;
+        case 't': *value += '\t'; break;
+        case '0': *value += '\0'; break;
+        case '\\': case '"': case '\'': *value += escaped; break;
+        default:
+            report_error(Offset{file, char_start, current}, "Unknown escape sequence");
+            break;
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // f-strings and t-strings
+
+    /// The tokens are always complete, even if there is a error. Then the ones that are missing are empty.
+    void
+    scan_format(bool is_template)
+    {
+        const auto string_start = start;
+        const auto end_char = advance();
+        add_token(TokenType::FORMAT_START, is_template);
+
+        while(true)
+        {
+            scan_format_text(end_char, false);
+            start = current;
+            if(match(end_char))
+            {
+                break;
+            }
+            if(peek() != '{')
+            {
+                report_error(Offset{file, string_start, current}, "Unterminated string");
+                break;
+            }
+            if(scan_format_value(end_char) == false)
+            {
+                start = current;
+                add_token(TokenType::FORMAT_TEXT, std::string{});
+                match(end_char);
+                break;
+            }
+        }
+        add_token(TokenType::FORMAT_END);
+    }
+
+    /// Is this the last quote on the line? Then it is the end of the string and not a string in the value.
+    bool
+    is_last_on_line(char quote) const
+    {
+        const auto line = source.substr(current, source.find('\n', current) - current);
+        return peek() == quote && line.find(quote, 1) == std::string_view::npos;
+    }
+
+    /// Ends at a value, the end of the string or the end of the format after a :
+    void
+    scan_format_text(char end_char, bool is_after_colon)
+    {
+        start = current;
+        std::string text;
+        while(is_at_end() == false && peek() != '\n' && peek() != end_char)
+        {
+            const auto c = peek();
+            if(is_after_colon && (c == '{' || c == '}')) { break; }
+            if(c == '{' || c == '}')
+            {
+                const auto is_escaped = peek_next() == c;
+                if(is_escaped == false && c == '{') { break; }
+                if(is_escaped == false) { report_error(Offset{file, current, current + 1}, "Write }} to get a } in the string"); }
+                else { advance(); }
+            }
+            scan_character(&text);
+        }
+        add_token(TokenType::FORMAT_TEXT, std::move(text));
+    }
+
+    /// `{value}` or `{value:format}`. Returns false if the end is missing, that is already reported.
+    bool
+    scan_format_value(char end_char)
+    {
+        const auto value_start = current;
+        const auto old_errors = result.errors;
+        const auto fail = [&]()
+        {
+            if(result.errors == old_errors)
+            {
+                report_error(Offset{file, value_start, value_start + 1}, "There is no } for this {, write {{ to get a { in the string");
+            }
+            start = current;
+            add_token(TokenType::FORMAT_VALUE_END);
+            return false;
+        };
+
+        start = current;
+        advance();
+        add_token(TokenType::FORMAT_VALUE);
+
+        std::vector<TokenType> open;
+        while(true)
+        {
+            while(peek() == ' ' || peek() == '\t' || peek() == '\r') { advance(); }
+            start = current;
+            if(is_at_end() || peek() == '\n' || is_last_on_line(end_char)) { return fail(); }
+            if(peek() == ':' && open.empty()) { break; }
+            if(peek() == '}' && std::find(open.begin(), open.end(), TokenType::LEFT_BRACE) == open.end()) { break; }
+
+            const auto token_count = result.tokens.size();
+            scan_single_token();
+            if(result.tokens.size() == token_count) { continue; }
+            switch(const auto type = result.tokens.back().type; type)
+            {
+            case TokenType::LEFT_PAREN: case TokenType::LEFT_BRACE: case TokenType::LEFT_BRACKET: case TokenType::HASH_PAREN:
+                open.emplace_back(type);
+                break;
+            case TokenType::RIGHT_PAREN: case TokenType::RIGHT_BRACE: case TokenType::RIGHT_BRACKET:
+                if(open.empty() == false) { open.pop_back(); }
+                break;
+            default:
+                break;
+            }
+        }
+
+        if(match(':'))
+        {
+            add_token(TokenType::FORMAT_COLON);
+            while(true)
+            {
+                scan_format_text(end_char, true);
+                if(peek() == '}') { break; }
+                if(peek() != '{') { return fail(); }
+                if(scan_format_value(end_char) == false)
+                {
+                    start = current;
+                    add_token(TokenType::FORMAT_TEXT, std::string{});
+                    return fail();
+                }
+            }
+        }
+
+        start = current;
+        advance();
+        add_token(TokenType::FORMAT_VALUE_END);
+        return true;
     }
 
     void

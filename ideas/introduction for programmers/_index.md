@@ -21,7 +21,7 @@ proc main()
 }
 ```
 
-The compiler transpiles to C++. It writes one `.hpp` and one `.cpp` for each module, that you compile with a regular C++ compiler:
+The compiler transpiles to C++. It writes one `.hpp` and one `.cpp` for each module, that you compile with a regular C++ compiler. Programs that format strings or convert numbers to strings also need [libfmt](https://fmt.dev/):
 
 ```
 cz_compiler -o some/folder main.cz
@@ -38,7 +38,8 @@ If you only read one page, then these are the things that probably are different
 - Unused variables are errors, and so are variables with the same name as another one.
 - `T&` is a pointer that owns what it points to, and `T*` is one that doesn't. There is no garbage collector and nothing is freed automatically, but forgetting to free is a compile error.
 - The compiler remembers what you have checked. After `if(a != null)` you can use `a`, before it you can't.
-- There are no exceptions, classes with inheritance, overloading on types or macros. There are also no `++`.
+- Macros work on the syntax tree and not on text, and their names start with `@`.
+- There are no exceptions, classes with inheritance or overloading on types. There are also no `++`.
 
 ## What is missing
 

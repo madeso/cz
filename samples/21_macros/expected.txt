@@ -1,0 +1,12 @@
+step 0
+unrolled
+step 1
+unrolled
+index: 2
+index: 16
+not 10
+fuel: 5
+more: 6
+Alfa: 3
+Delta: 7
+no ships

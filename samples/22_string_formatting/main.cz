@@ -1,0 +1,80 @@
+from io import print;
+from convert import string_from_int;
+from template import Template, TemplateValue;
+
+struct Ship { name: string; fuel: int; price: float; }
+
+type Meters = int;
+
+func describe(ship: Ship): string
+{
+    return f"{ship.name:>8} | {ship.fuel:05} | {ship.price:.2f}\n";
+}
+
+proc next(mut value: int): int
+{
+    value += 1;
+    return value;
+}
+
+func text_from_value(value: TemplateValue): string
+{
+    switch(value)
+    {
+        case Int(x): return f"{x.value}";
+        case F32(x): return f"{x.value}";
+        case F64(x): return f"{x.value}";
+        case Bool(x): return f"{x.value}";
+        case String(x): return f"{x.value:?}"; // quotes and escapes the string
+    }
+}
+
+// the values can't be mistaken for a part of the query, that isn't possible to know with a regular string
+proc run_query(query: Template)
+{
+    var index = 0;
+    var text = query.strings[0];
+    for(query.values each x)
+    {
+        index += 1;
+        text += f"${index}" + query.strings[index];
+        print(f"  ${index} is {x.expression} = {text_from_value(x.value)}, format '{x.format}'\n");
+    }
+    print(f"  {text}\n");
+}
+
+// a macro can use them too
+#define @show(value: Expression): Body
+{
+    #emit { let result = #(value); print(f"value: {result}\n"); }
+}
+
+proc main()
+{
+    print(describe(Ship{name: "Alfa", fuel: 42, price: 12.5}));
+    print(describe(Ship{name: "Bravo", fuel: 7, price: 0.126}));
+
+    // the same quotes can be used inside of {}
+    print(f"{"nested " + f"{1 + 1}"} {{not a value}} {string_from_int(3):*^7}\n");
+    print(f'{255:#x} {5:b} {true} {true:d} {-3:+} {1.0:e} {"cut":.2} {65:c}\n');
+
+    let length: Meters = 12;
+    let width = 6;
+    print(f"[{length:{width}}] [{2.0 / 3.0:{width + 2}.{width / 2}f}]\n");
+
+    // from left to right
+    var value = 0;
+    print(f"{value} {next(mut value)} {value} {next(mut value)}\n");
+
+    @show(value * 2);
+
+    let name = "Robert'); DROP TABLE students;--";
+    let age: i32 = 12;
+    print("query\n");
+    run_query(t"SELECT * FROM students WHERE name = '{name}' AND age > {age + 1:>{width}} AND {1.5} AND {name == ""}");
+    run_query(t"no values");
+
+    // stops the program
+    let negative = -1;
+    print(f"{length:{negative}}\n");
+}

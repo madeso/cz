@@ -1,0 +1,14 @@
+    Alfa | 00042 | 12.50
+   Bravo | 00007 | 0.13
+nested 2 {not a value} ***3***
+0xff 101 true 1 -3 1.000000e+00 cu A
+[    12] [   0.667]
+0 1 1 2
+value: 4
+query
+  $1 is name = "Robert'); DROP TABLE students;--", format ''
+  $2 is age + 1 = 13, format '>6'
+  $3 is 1.5 = 1.5, format ''
+  $4 is name == "" = false, format ''
+  SELECT * FROM students WHERE name = '$1' AND age > $2 AND $3 AND $4
+  no values

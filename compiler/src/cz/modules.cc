@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <map>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -100,7 +101,7 @@ struct Loader
     load_import(const std::filesystem::path& importing_path, const ImportDeclaration& import)
     {
         const auto filename = import.module_name + ".cz";
-        const auto paths =
+        const std::vector<std::filesystem::path> paths =
         {
             (importing_path.parent_path() / filename).lexically_normal(),
             (std_dir / filename).lexically_normal()
@@ -108,6 +109,11 @@ struct Loader
 
         for(const auto& path: paths)
         {
+            if(import.is_for_templates && path != paths.back())
+            {
+                // it always is the one from the standard library
+                continue;
+            }
             const auto key = path.generic_string();
             if(const auto found = status_from_path.find(key); found != status_from_path.end())
             {
@@ -137,7 +143,7 @@ struct Loader
             }
         }
 
-        report_error(import.module_offset, fmt::format("Unable to find module '{}'", import.module_name));
+        report_error(import.module_offset, fmt::format("Unable to find module '{}'{}", import.module_name, import.is_for_templates ? ", t-strings need it" : ""));
         return false;
     }
 

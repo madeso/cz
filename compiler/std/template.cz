@@ -1,0 +1,27 @@
+// What a t-string is: t"hello {name:>10}\n"
+// The function that gets it decides what to do with the values, so it can escape them or send them separately.
+// The compiler depends on the names in here.
+
+from array import Array;
+
+export enum union TemplateValue
+{
+    Int { value: i64 },
+    F32 { value: f32 },
+    F64 { value: f64 },
+    Bool { value: bool },
+    String { value: string }
+}
+
+export struct Interpolation
+{
+    value: TemplateValue;
+    expression: string; // how the value was written, `name`
+    format: string; // what is after the :, `>10`
+}
+
+export struct Template
+{
+    strings: Array<string>; // what is around the values, so there is always one more of these
+    values: Array<Interpolation>;
+}

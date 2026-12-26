@@ -28,7 +28,9 @@ set(cz_src
     src/cz/cpp_names.cc src/cz/cpp_names.h
     src/cz/errorhandler.cc src/cz/errorhandler.h
     src/cz/file.cc src/cz/file.h
+    src/cz/format.cc src/cz/format.h
     src/cz/ints.h
+    src/cz/macros.cc src/cz/macros.h
     src/cz/modules.cc src/cz/modules.h
     src/cz/parser.cc src/cz/parser.h
     src/cz/printhandler.cc src/cz/printhandler.h
@@ -74,6 +76,8 @@ add_executable(cz_test
     src/cz/checker.test.cc
     src/cz/cpp_generator.test.cc
     src/cz/file.test.cc
+    src/cz/format.test.cc
+    src/cz/macros.test.cc
     src/cz/modules.test.cc
     src/cz/parser.test.cc
     src/cz/printhandler.test.cc

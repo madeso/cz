@@ -2363,3 +2363,55 @@ TEST_CASE("checker imported generic typedefs", "[checker]")
         {"a.cz", "struct Hidden<T> { v: T; } export alias Seen<T> = Hidden<T>; export type Id<T> = int;"}
     }).errors, {}));
 }
+
+
+namespace
+{
+    std::vector<std::string>
+    check_format(const std::string& body)
+    {
+        return check_files({
+            {"main.cz", "from io import print; from memory import new, free; from template import Template;\nstruct S { x: int; } enum union E { A {} } func twice(a: string): string { return a + a; } func s(): string { return \"\"; } proc take(t: Template) { _ = t; } proc change(mut a: int): int { a += 1; return a; }\nproc main() {\n" + body + "\n}"},
+            {"std/io.cz", "[cpp(code: \"\")] export proc print(message: string);"},
+            {"std/memory.cz", "[cpp(code: \"\")] export func new<T>(move value: T): T&; [cpp(code: \"\", pure: true)] export proc free<T>([owns_nothing] move value: T&);"},
+            {"std/array.cz", "[cpp(type: \"std::vector<T>\")] export struct #array Array<T> { [cpp(code: \"\")] func size(): int; [cpp(code: \"\")] func get(index: int): T; func has(index: int): bool { return index < this.size(); } }"},
+            {"std/template.cz", "from array import Array; export enum union TemplateValue { Int { value: i64 }, F32 { value: f32 }, F64 { value: f64 }, Bool { value: bool }, String { value: string } } export struct Interpolation { value: TemplateValue; expression: string; format: string; } export struct Template { strings: Array<string>; values: Array<Interpolation>; }"}
+        }).errors;
+    }
+}
+
+
+TEST_CASE("checker format", "[checker]")
+{
+    CHECK(StringEq(check_format("let a = f\"{1}{2.5}{true}{\"a\"}\"; let b: string = a; let i: i32 = 3; let d: f64 = 1.5; _ = f\"{i:x}{d:.{i}f}{b:>{i}}\"; _ = f\"\";"), {}));
+    CHECK(StringEq(check_format("type Name = string; let n: Name = f\"{1}\"; let m: Name = \"a\"; _ = f\"{n}{m:>5}\"; print(n #as string);"), {}));
+    CHECK(StringEq(check_format("let a = 1; print(f\"{a}\" |> twice($)); _ = 1 |> f\"{$}\";"), {}));
+    CHECK(StringEq(check_format("let s = S{x: 1}; _ = f\"{s}\"; _ = f\"{E.A{}}\"; _ = f\"{print(\"a\")}\"; _ = f\"{null}\"; _ = f\"{unknown}\"; _ = t\"{s}\";"), {"main.cz:4:25 S can't be formatted, only numbers, bool and string", "main.cz:4:37 E.A can't be formatted, only numbers, bool and string", "main.cz:4:53 This doesn't return a value", "main.cz:4:74 It isn't known what type this null has", "main.cz:4:89 There is no variable named 'unknown'", "main.cz:4:107 S can't be formatted, only numbers, bool and string"}));
+    CHECK(StringEq(check_format("let a = \"a\"; let i = 1; let f = 1.0; let b = true; _ = f\"{a:d}{a:+}{a:05}{a:#}{a:L}{a:f}{a:c}\"; _ = f\"{i:f}{i:s}{i:?}{i:.2}{i:p}\"; _ = f\"{f:d}{f:s}{f:c}\"; _ = f\"{b:+}{b:c}{b:.1}{b:f}{b:?}\"; _ = f\"{a:{f}}{a:{a}}{a:{s()}}\";"), {"main.cz:4:61 'd' can't be used to format a string, only i32, i64 and bool", "main.cz:4:66 The sign '+' can't be used to format a string, only numbers", "main.cz:4:71 '0' before the width can't be used to format a string, only numbers and bool", "main.cz:4:77 '#' can't be used to format a string, only numbers and bool", "main.cz:4:82 'L' can't be used to format a string, only numbers and bool", "main.cz:4:87 'f' can't be used to format a string, only f32 and f64", "main.cz:4:92 'c' can't be used to format a string, only i32 and i64", "main.cz:4:106 'f' can't be used to format a i64, only f32 and f64", "main.cz:4:111 's' can't be used to format a i64, only string and bool", "main.cz:4:116 '?' can't be used to format a i64, only string", "main.cz:4:121 A precision can't be used to format a i64, only f32, f64 and string", "main.cz:4:127 'p' is only for pointers, and they can't be formatted", "main.cz:4:141 'd' can't be used to format a f32, only i32, i64 and bool", "main.cz:4:146 's' can't be used to format a f32, only string and bool", "main.cz:4:151 'c' can't be used to format a f32, only i32 and i64", "main.cz:4:165 The sign '+' can't be used to format a bool, only numbers", "main.cz:4:170 'c' can't be used to format a bool, only i32 and i64", "main.cz:4:175 A precision can't be used to format a bool, only f32, f64 and string", "main.cz:4:181 'f' can't be used to format a bool, only f32 and f64", "main.cz:4:186 '?' can't be used to format a bool, only string", "main.cz:4:201 A width or precision needs to be a i32 or i64, but this is f32", "main.cz:4:208 A width or precision needs to be a i32 or i64, but this is string", "main.cz:4:215 A width or precision needs to be a i32 or i64, but this is string"}));
+    CHECK(StringEq(check_format("const c = f\"{1}\"; print(c);"), {"main.cz:4:11 Formatted strings can't be used in a const"}));
+    CHECK(StringEq(check_format("let t = t\"{1:any}\"; print(t); let u: string = t\"a\"; take(f\"a\"); take(t\"a\"); take(\"a\"); let v = t\"a\" + t\"b\"; _ = v;"), {"main.cz:4:27 Expected string but found Template", "main.cz:4:47 Expected string but found Template", "main.cz:4:58 Expected Template but found string", "main.cz:4:82 Expected Template but found string", "main.cz:4:101 '+' can't be used with Template"}));
+    CHECK(StringEq(check_format("let p = new(5); _ = f\"{*p}\"; _ = f\"{p}\"; free(move p);"), {"main.cz:4:37 i64& can't be formatted, only numbers, bool and string", "main.cz:4:37 note: write *p to use what it points to"}));
+    CHECK(StringEq(check_format("let t = t\"{1:any thing %{2}}\"; _ = t.strings; for(t.values each v) { switch(v.value) { case Int(i): _ = i.value + 1; case F32(i): _ = i.value; case F64(i): _ = i.value; case Bool(i): _ = i.value; case String(i): _ = i.value; } }"), {}));
+    CHECK(StringEq(check_format("var a = 1; while(a < 3) { _ = f\"{a} {change(mut a)}\"; }"), {}));
+
+    // syntax errors
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{}\";"), {"main.cz:4:18 Expected a value between { and }, write {{ to get a { in the string"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{:>5}\";"), {"main.cz:4:18 Expected a value between { and }, write {{ to get a { in the string"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a b}\";"), {"main.cz:4:21 Expected ':' or '}' after the value but found 'b'"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a:q}\";"), {"main.cz:4:21 Unexpected 'q' in the format, it needs to be [[fill]align][sign][#][0][width][.precision][L][type]"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a:5%}\";"), {"main.cz:4:21 Unexpected '%' in the format, it needs to be [[fill]align][sign][#][0][width][.precision][L][type]"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a:.f}\";"), {"main.cz:4:21 Expected a number or {value} after the . in the format"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a:99999999999}\";"), {"main.cz:4:21 The width is too large"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a:{}}\";"), {"main.cz:4:21 Expected a value between { and }, write {{ to get a { in the string"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a:{b:3}}\";"), {"main.cz:4:23 Expected '}' after the value in the format but found ':'"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{(a}\";"), {"main.cz:4:21 Expected ')' after expression but found '}'"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"{a\";"), {"main.cz:4:18 There is no } for this {, write {{ to get a { in the string"}));
+    CHECK(StringEq(check_format("let a = 1; _ = f\"a } b\";"), {"main.cz:4:20 Write }} to get a } in the string"}));
+    CHECK(StringEq(check_format("let a = 1; _ = t\"{a:anything % {a}}\";"), {}));
+    CHECK(StringEq(check_format("let a = 1; _ = fuel(f: 1);"), {"main.cz:4:16 There is no function named 'fuel'"}));
+
+    // the module needs to be the one from the standard library
+    CHECK(StringEq(check_errors("func main() { _ = f\"{1}\"; _ = t\"\"; }"), {"main.cz:1:31 Unable to find module 'template', t-strings need it"}));
+    CHECK(StringEq(check_files({{"main.cz", "func main() { _ = t\"\"; }"}, {"std/template.cz", "export struct Template { strings: string; }"}}).errors, {"main.cz:1:19 t-strings can't be used, the module 'template' isn't the one from the standard library"}));
+    CHECK(StringEq(check_files({{"main.cz", "func main() { _ = t\"\"; }"}, {"std/template.cz", "struct Template { strings: string; }"}, {"template.cz", ""}}).errors, {"main.cz:1:19 t-strings can't be used, the module 'template' isn't the one from the standard library"}));
+}

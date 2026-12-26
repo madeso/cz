@@ -21,5 +21,6 @@ These exist so far:
 - `#auto`, see {{<link "Functions may return anonymous structs.md">}}
 - `#as` and `#base`, see {{<link "Strong typedefs.md">}}
 - `#array` and `#dictionary`, see {{<link "built in types.md">}}
+- `#define`, `#emit`, `#body` and `#many`, see {{<link "Macros changes.md">}}
 - `#extend`, see {{<link "extend keyword.md">}}
 - `#imply_var`, `#imply_require`, `#imply_after` and `#imply_result`, see {{<link "state-hints.md">}}

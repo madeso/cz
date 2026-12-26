@@ -150,4 +150,4 @@ proc unions()
 
 See {{<link "Support both open and closed enum structures.md">}}.
 
-Next: {{<link "generics and typedefs.md">}}
+Next: {{<link "string formatting.md">}}

@@ -49,14 +49,26 @@ struct Source
 };
 
 
+struct MacroUse;
+
+
 struct Offset
 {
     std::shared_ptr<Source> source;
     std::size_t start;
     std::size_t end;
+    std::shared_ptr<const MacroUse> macro; // null if this isn't from a macro
 
     Offset(std::shared_ptr<Source> src, std::size_t s, std::size_t e);
     Offset(std::shared_ptr<Source> src, std::size_t where);
+};
+
+
+/// Where the code in a macro ended up
+struct MacroUse
+{
+    std::string name; // starts with @
+    Offset call; // this could also be from a macro
 };
 
 

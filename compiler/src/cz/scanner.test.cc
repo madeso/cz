@@ -85,6 +85,31 @@ TEST_CASE("scanner errors", "[scanner]")
     CHECK(StringEq(scan("\"a\\qb\"").errors, {"main.cz:1:3 Unknown escape sequence"}));
     CHECK(StringEq(scan("a # 1 #2").errors, {"main.cz:1:3 Expected a keyword after '#'", "main.cz:1:7 Expected a keyword after '#'"}));
     CHECK(StringEq(scan("a /* b").errors, {"main.cz:1:3 Unterminated comment"}));
-    CHECK(StringEq(scan("\xc3\xa5 @").errors, {"main.cz:1:1 Unexpected character", "main.cz:1:4 Unexpected character"}));
+    CHECK(StringEq(scan("\xc3\xa5 @").errors, {"main.cz:1:1 Unexpected character", "main.cz:1:4 Expected the name of a macro after '@'"}));
     CHECK(StringEq(scan("99999999999999999999").errors, {"main.cz:1:1 Number is too large"}));
+}
+
+TEST_CASE("scanner macros", "[scanner]")
+{
+    const auto tokens = scan("@a_1 #(a) #body #define #emit #many a@b");
+    CHECK(StringEq(tokens.errors, {}));
+    CHECK(StringEq(scan("@1 #[").errors, {"main.cz:1:1 Expected the name of a macro after '@'", "main.cz:1:4 Expected a keyword after '#'"}));
+}
+
+
+TEST_CASE("scanner format", "[scanner]")
+{
+    const auto tokens = scan("f\"a{b}\" t'{{x}} {c({1}):>{d}.2}\\n' f''");
+    CHECK(tokens.errors.empty());
+    CHECK(StringEq(tokens.tokens, {"start of format \"f\\\"\" false", "format text \"a\" \"a\"", "format { \"{\"", "identifier \"b\"", "format } \"}\"", "format text \"\" \"\"", "end of format \"\\\"\"", "start of format \"t'\" true", "format text \"{{x}} \" \"{x} \"", "format { \"{\"", "identifier \"c\"", "( \"(\"", "{ \"{\"", "int number \"1\" 1", "} \"}\"", ") \")\"", "format : \":\"", "format text \">\" \">\"", "format { \"{\"", "identifier \"d\"", "format } \"}\"", "format text \".2\" \".2\"", "format } \"}\"", "format text \"\\\\n\" \"\\n\"", "end of format \"'\"", "start of format \"f'\" false", "format text \"\" \"\"", "end of format \"'\"", "end of file \"\""}));
+
+    // they are always complete
+    const std::vector<std::string> wrong = {"f\"a", "f\"a\nb", "f\"{a", "f\"{a\" b", "f\"{a:b", "f\"{a:{b", "f\"{a:{b\"", "f\"a}\"", "f\"{\"", "f\"{f\"{a", "f\"{a // b}\"", "f\"\\q\""};
+    std::vector<std::string> errors;
+    for(const auto& code: wrong)
+    {
+        const auto scanned = scan(code);
+        errors.insert(errors.end(), scanned.errors.begin(), scanned.errors.end());
+    }
+    CHECK(StringEq(errors, {"main.cz:1:1 Unterminated string", "main.cz:1:1 Unterminated string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:6 There is no } for this {, write {{ to get a { in the string", "main.cz:1:6 There is no } for this {, write {{ to get a { in the string", "main.cz:1:4 Write }} to get a } in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:6 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 Unknown escape sequence"}));
 }

@@ -10,6 +10,7 @@
 
 #include "cz/ast.h"
 #include "cz/cpp_names.h"
+#include "cz/format.h"
 #include "cz/printhandler.h"
 
 
@@ -107,6 +108,10 @@ add_includes(std::string* text, std::size_t position)
     if(is_using("std::make_move_iterator(") && is_using("#include <iterator>\n") == false)
     {
         includes += "#include <iterator>\n";
+    }
+    if(is_using("::fmt::format(") && is_using("#include <fmt/format.h>\n") == false)
+    {
+        includes += "#include <fmt/format.h>\n";
     }
     if(text->find("std::move(") != std::string::npos && text->find("#include <utility>\n") == std::string::npos)
     {
@@ -667,6 +672,16 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line("std::exit(EXIT_FAILURE);");
             ret.end();
         }
+        if(is_needed("cz_format_size"))
+        {
+            ret.line(fmt::format("{} int cz_format_size(std::int64_t size, const char* message)", linkage));
+            ret.begin();
+            ret.line("if(size >= 0 && size <= std::numeric_limits<std::int32_t>::max()) { return static_cast<int>(size); }");
+            ret.line("std::fflush(stdout);");
+            ret.line("std::fprintf(stderr, \"Stopped at a width or precision that can't be used:\\n%s\\n\", message);");
+            ret.line("std::exit(EXIT_FAILURE);");
+            ret.end();
+        }
         if(is_needed("cz_use"))
         {
             ret.line(fmt::format("[[noreturn]] {} void cz_dangling_pointer(const char* message)", linkage));
@@ -733,6 +748,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         statement.accept(this);
         return true;
     }
+
+    void on_macrocall_statement(const MacroCallStatement&) override { assert(false && "macros are already expanded"); }
+    void on_emit_statement(const EmitStatement&) override { assert(false && "macros are already expanded"); }
+    void on_insert_statement(const InsertStatement&) override { assert(false && "macros are already expanded"); }
 
     void
     on_error_statement(const ErrorStatement&) override
@@ -1149,6 +1168,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 const auto& entries = static_cast<const DictionaryExpression&>(expression).entries;
                 return std::any_of(entries.begin(), entries.end(), [this](const DictionaryEntry& entry) { return has_effect(*entry.key) || has_effect(*entry.value); });
             }
+        case ExpressionType::format_expression:
+            {
+                const auto& values = static_cast<const FormatExpression&>(expression).values;
+                return std::any_of(values.begin(), values.end(), [this](const FormatValue& x)
+                {
+                    return has_effect(*x.value) || std::any_of(x.format_values.begin(), x.format_values.end(), [this](const auto& value) { return has_effect(*value); });
+                });
+            }
         case ExpressionType::getproperty_expression:
             return has_effect(*static_cast<const GetPropertyExpression&>(expression).object);
         case ExpressionType::binary_expression:
@@ -1431,6 +1458,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     }
 
     std::string
+    on_insert_expression(const InsertExpression&) override
+    {
+        assert(false && "macros are already expanded");
+        return "";
+    }
+
+    std::string
     on_grouping_expression(const GroupingExpression& x) override
     {
         // operators already add parentheses
@@ -1441,7 +1475,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_variable_expression(const VariableExpression& x) override
     {
         const auto& info = code->variables.at(x.uid.value);
-        if(info.constant != nullptr) { return global_name(info.constant->module_name, x.name); }
+        if(info.constant != nullptr) { return global_name(info.constant->module_name, info.constant->declaration->name); }
         if(info.narrow_id) { return narrow_name(*info.narrow_id); }
         return cpp_name(x.name);
     }
@@ -1518,6 +1552,87 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             values.emplace_back(fmt::format("{{{}, {}}}", std::move(key), generate(*entry.value)));
         }
         return generate_collection(structure, values);
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // f-strings and t-strings
+
+    static std::string
+    escape_braces(const std::string& text)
+    {
+        std::string ret;
+        for(const char c: text)
+        {
+            ret += c;
+            if(c == '{' || c == '}') { ret += c; }
+        }
+        return ret;
+    }
+
+    std::string
+    on_format_expression(const FormatExpression& x) override
+    {
+        if(x.is_template)
+        {
+            return generate_template(x);
+        }
+        if(x.values.empty())
+        {
+            return string_literal(x.texts[0]);
+        }
+
+        std::vector<const Expression*> values;
+        auto format = escape_braces(x.texts[0]);
+        for(std::size_t index = 0; index < x.values.size(); index += 1)
+        {
+            const auto& value = x.values[index];
+            values.emplace_back(value.value.get());
+            for(const auto& size: value.format_values) { values.emplace_back(size.get()); }
+            format += fmt::format("{{{}{}}}{}", value.format.empty() ? "" : ":", value.format, escape_braces(x.texts[index + 1]));
+        }
+        return generate_in_order(values, [&]()
+        {
+            std::vector<std::string> arguments = {c_string_literal(format)};
+            for(const auto& value: x.values)
+            {
+                arguments.emplace_back(generate(*value.value));
+                for(const auto& size: value.format_values)
+                {
+                    const auto& offset = size->offset;
+                    const auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
+                    const auto message = describe_error(offset, fmt::format("'{}' needs to be at least 0 and fit in i32", source));
+                    arguments.emplace_back(fmt::format("{}::cz_format_size({}, {})", namespace_name(name), generate(*size), c_string_literal(message)));
+                }
+            }
+            return fmt::format("::fmt::format({})", fmt::join(arguments, ", "));
+        });
+    }
+
+    /// Everything is inside of {}, so C++ evaluates it from left to right
+    std::string
+    generate_template(const FormatExpression& x)
+    {
+        const auto type = code->expression_types.at(x.uid.value);
+        const auto& fields = type.structure->fields;
+        const auto interpolation = fields[1].type.structure->collection->value;
+        const auto value_type = interpolation.structure->fields[0].type;
+        const auto generate_value = [&](const FormatValue& value)
+        {
+            const auto variant = value_type.onion->find_variant(std::string{template_variant_name(code->expression_types.at(value.value->uid.value).kind)});
+            const auto variant_type = type_name(type_from_struct(value_type.onion->variants[*variant]));
+            auto stored = fmt::format("{}(std::in_place_index<{}>, {}{{{}}})", type_name(value_type), *variant, variant_type, generate(*value.value));
+
+            std::vector<std::string> arguments = {c_string_literal(value.format)};
+            for(const auto& part: value.format_values) { arguments.emplace_back(generate(*part)); }
+            const auto format = value.format_values.empty() ? string_literal(value.format) : fmt::format("::fmt::format({})", fmt::join(arguments, ", "));
+            return fmt::format("{}{{{}, {}, {}}}", type_name(interpolation), stored, string_literal(value.source), format);
+        };
+
+        std::vector<std::string> texts;
+        for(const auto& text: x.texts) { texts.emplace_back(string_literal(text)); }
+        std::vector<std::string> values;
+        for(const auto& value: x.values) { values.emplace_back(generate_value(value)); }
+        return fmt::format("{}{{{}, {}}}", type_name(type), generate_collection(*fields[0].type.structure, texts), generate_collection(*fields[1].type.structure, values));
     }
 
     std::string

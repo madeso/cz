@@ -51,4 +51,6 @@ function(cz_add_executable name main_file)
     set_source_files_properties(${generated} PROPERTIES GENERATED TRUE)
     target_include_directories(${name} PRIVATE ${out_dir})
     target_compile_features(${name} PRIVATE cxx_std_20)
+    # f-strings and the convert module use libfmt
+    target_link_libraries(${name} PRIVATE external::fmt)
 endfunction()

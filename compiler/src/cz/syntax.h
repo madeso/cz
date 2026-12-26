@@ -26,6 +26,17 @@ constexpr std::string_view ignored_name = "_";
 /// What a function in a struct uses to refer to the struct it is called on.
 constexpr std::string_view this_name = "this";
 
+/// In code from a macro the names are followed by this and where the name belongs. It can't be written in the source.
+/// `name\x01` and a number is a variable, and `name\x01~` and a module is something declared outside of functions in the module of the macro.
+constexpr char macro_name_separator = '\x01';
+
+/// In a macro, a name that is written as `#(name)` starts with this.
+constexpr char inserted_name_prefix = '\x02';
+
+/// Remove what is added to names from macros, for messages and field names
+std::string
+hide_macro_names(const std::string& text);
+
 enum class VariableKind
 {
     var_variable, let_variable, const_variable
@@ -173,6 +184,28 @@ struct DictionaryEntry
     std::shared_ptr<Expression> value;
 };
 
+/// What is after the : in `f"{value:format}"`, this is the same as in libfmt
+struct FormatSpec
+{
+    char sign = '\0'; // or +, - or space
+    bool is_alternate = false; // #
+    bool has_zero = false; // before the width
+    bool has_precision = false;
+    bool is_localized = false; // L
+    char type = '\0'; // like x or f
+};
+
+/// `{value:format}` in a f-string or t-string
+struct FormatValue
+{
+    std::shared_ptr<Expression> value;
+    std::string source; // how the value is written
+    std::string format; // the values in it are written as {}
+    Offset format_offset;
+    FormatSpec spec; // only for f-strings
+    std::vector<std::shared_ptr<Expression>> format_values; // `{value:{width}}`
+};
+
 /// The key or value in `for(container each key, value)`, or _ if it isn't used
 struct LoopVariable
 {
@@ -201,6 +234,59 @@ struct SwitchCase
     std::string variant;
     Offset variant_offset;
     std::optional<SwitchBinding> binding;
+    std::vector<std::shared_ptr<Statement>> body;
+};
+
+/// What a macro can use while compiling
+enum class MacroType
+{
+    int_value, bool_value, string_value,
+    identifier, // `Ident`, a name
+    expression, // `Expression` or `Expression<T>`
+    body, // `Body`
+    bodies // `{a: Body, b: Body}`
+};
+
+/// The a in `{a: Body, b: Body}`
+struct MacroBodyName
+{
+    std::string name;
+    Offset offset;
+};
+
+struct MacroParameter
+{
+    std::string name;
+    Offset offset;
+    MacroType type;
+    bool is_many; // `#many`, the expression can be evaluated more than once
+    bool is_mutable; // `mut`, the macro can change it
+    std::optional<TypeName> value_type; // the T in Expression<T>
+    std::vector<MacroBodyName> bodies; // only for bodies
+};
+
+struct MacroArgument
+{
+    std::optional<ArgumentName> name;
+    std::optional<Offset> many; // location of #many, if there is one
+    std::optional<Offset> mut; // location of mut, if there is one
+    std::shared_ptr<Expression> value;
+};
+
+/// A block after a macro call. The name is empty if there only is one.
+struct MacroBody
+{
+    std::string name;
+    Offset offset;
+    std::vector<std::shared_ptr<Statement>> statements;
+};
+
+/// `name(parameters): {}` in `#(body, commands: {})`, a macro that only can be used in the body
+struct MacroCommand
+{
+    std::string name; // without the @, could also be break and continue
+    Offset offset;
+    std::vector<MacroParameter> parameters;
     std::vector<std::shared_ptr<Statement>> body;
 };
 

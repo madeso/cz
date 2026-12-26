@@ -474,3 +474,21 @@ TEST_CASE("parser generic typedefs", "[parser]")
     CHECK(StringEq(parse("type A<T> = int; alias B<K: C, V>= D<V, K>; alias E<T>=T;").ast, "(module (type A<T> int) (alias B<K: C, V> D<V, K>) (alias E<T> T))"));
     CHECK(StringEq(parse("alias A<> = int; func f() { alias B<T> = T; }").errors, {"main.cz:1:9 Expected the name of a type parameter but found '>'", "main.cz:1:37 Generic types can't be declared in functions"}));
 }
+
+TEST_CASE("parser macros", "[parser]")
+{
+    const auto parsed = parse("export #define @a(n: int, t: string, b: bool, i: Ident, #many mut x: Expression, y: Expression<int>, #body z: {a: Body, else: Body}): Body { for(var j = 0; j < n; j += 1) { #emit(z.else); } #emit { let #(i) = #(x).#(i); @b(#many mut #(y), c: mut 1) { f(#(i): 1); } #(z.a, commands: {break: { }, push(v: Expression): { #(v); }}); #(x) = 2; } }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast, "(module (export (macro @a (params n:int t:string b:bool i:Ident #many mut x:Expression y:Expression<int> z:(bodies a else)) ({} (for (var j 0) (< (get j) (get n)) (+= (get j) 1) ({} (#emit (insert (. (get z) else))))) (#emit (let #(i) (. (# (get x)) #(i))) (@b #many mut (# (get y)) c:mut 1 ({} (expr (call (get f) #(i):1)))) (insert (. (get z) a) (command break (params) ({})) (command push (params v:Expression) ({} (insert (get v))))) (= (# (get x)) 2))))))"));
+
+    const auto calls = parse("func f() { @a; @a(); @a(1, n: #many 2); @a { b(); } @a(1) { x: { }, y: { b(); } } if(true) @a; }");
+    CHECK(StringEq(calls.errors, {}));
+}
+
+
+TEST_CASE("parser format", "[parser]")
+{
+    const auto parsed = parse("func f() { let a = f\"\"; let b = f\"{{a}} {a + 1:>5}{g(f: 1)}\"; let c = t'{S{x: 1}.x:any {a} {b}!}' + f'{\"}\"}'; }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast, "(module (import template) (func f (params) ({} (let a (f \"\")) (let b (f \"{a} \" ({} (+ (get a) 1) \">5\") \"\" ({} (call (get g) f:1)) \"\")) (let c (+ (t \"\" ({} (. (new S (x 1)) x) \"any {} {}!\" (get a) (get b)) \"\") (f \"\" ({} \"}\") \"\"))))))"));
+}

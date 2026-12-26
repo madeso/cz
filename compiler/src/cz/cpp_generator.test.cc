@@ -92,7 +92,7 @@ TEST_CASE("generate code with errors", "[generator]")
     // and by the scanner, even if the rest can be parsed
     CHECK(StringEq(generate_main("f(1); f(2 @); f(3);", all),
         "        cz_main::f(1);\n"
-        "        cz_main::cz_compile_error(\"main.cz:2:11: Unexpected character\");"));
+        "        cz_main::cz_compile_error(\"main.cz:2:11: Expected the name of a macro after '@'\");"));
     CHECK(StringEq(generate_main("if(f(1) == 1) { f(99999999999999999999); } f(3);", all),
         "        if((cz_main::f(1) == 1))\n"
         "        {\n"
@@ -815,4 +815,29 @@ TEST_CASE("generate generic typedefs", "[generator]")
     CAPTURE(source);
     CHECK(source.find("cz_generic_f__main_Id_of_i64(a)") != std::string::npos);
     CHECK(source.find("cz_generic_f__main_Id_of_string(b)") != std::string::npos);
+}
+
+TEST_CASE("generate macros", "[generator]")
+{
+    const auto files = generate(
+    {
+        {"main.cz", "from a import @twice; proc f(x: int) { _ = x; } proc main() { let size = 5; @twice(size, name) { f(size); } f(name); }"},
+        {"a.cz", "const one: int = 1; func f(x: int): int { return x; } export #define @twice(x: Expression<int>, n: Ident, #body b: Body): Body { #emit { let size = f(#(x)); #(b); #(b); let #(n) = size + one + #(-2); } }"}
+    });
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("const std::int64_t size = std::int64_t{5};") != std::string::npos);
+    CHECK(source.find("cz_macro_0_size = cz_a::f(size);") != std::string::npos);
+    CHECK(source.find("name = ((cz_macro_0_size + cz_a::one) + ") != std::string::npos);
+}
+
+
+TEST_CASE("cpp generator format errors", "[cpp_generator]")
+{
+    // libfmt checks the format while compiling, so a wrong one can't be generated
+    const auto checked = check_files({{"main.cz", "func main() { let a = 1; _ = f\"{a:q}\"; _ = f\"{a:f}\"; _ = f\"{a:x}\"; }"}}, {}, cz::AllowedErrors::all);
+    const auto files = cz::generate_cpp(checked.checked);
+    CHECK(checked.errors.size() == 2);
+    CHECK(files.back().content.find("{:q}") == std::string::npos);
+    CHECK(files.back().content.find("{:f}") == std::string::npos);
 }

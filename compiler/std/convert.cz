@@ -1,16 +1,16 @@
 // Conversions between the built in types.
 // Converting a number to a type where it doesn't fit works like static_cast in C++.
 
-[cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
+[cpp(include: "<fmt/format.h>", code: "return fmt::format(\"{}\", value);")]
 export func string_from_i32(value: i32): string;
 
-[cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
+[cpp(include: "<fmt/format.h>", code: "return fmt::format(\"{}\", value);")]
 export func string_from_i64(value: i64): string;
 
-[cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
+[cpp(include: "<fmt/format.h>", code: "return fmt::format(\"{}\", value);")]
 export func string_from_f32(value: f32): string;
 
-[cpp(include: "<format>", code: "return std::format(\"{}\", value);")]
+[cpp(include: "<fmt/format.h>", code: "return fmt::format(\"{}\", value);")]
 export func string_from_f64(value: f64): string;
 
 export func string_from_int(value: int): string { return string_from_i64(value); }

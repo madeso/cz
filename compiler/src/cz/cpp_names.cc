@@ -40,8 +40,8 @@ is_reserved_in_cpp(const std::string& name)
         "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef", "typeid", "typename",
         "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
 
-        // not keywords, but the generated code depends on the namespace
-        "std",
+        // not keywords, but the generated code depends on the namespaces
+        "std", "fmt",
 
         // macros
         "assert", "errno", "stdin", "stdout", "stderr", "EOF", "NULL", "INFINITY", "NAN"
@@ -53,6 +53,11 @@ is_reserved_in_cpp(const std::string& name)
 std::string
 cpp_name(const std::string& name)
 {
+    if(const auto end = name.find(macro_name_separator); end != std::string::npos)
+    {
+        // from a macro, so it can't be the same as another name
+        return fmt::format("cz_macro_{}_{}", encode_name(name.substr(end + 1)), encode_name(name.substr(0, end)));
+    }
     // these are errors, but the program could still be generated
     if(name.starts_with("cz_") || name.starts_with("#"))
     {

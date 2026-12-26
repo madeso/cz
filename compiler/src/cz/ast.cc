@@ -80,7 +80,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             ret.emplace_back(print_function(x));
         }
 
-        return parenthesize("module", ret);
+        for(const auto& x: module.macros)
+        {
+            ret.emplace_back(print_declaration("macro", x->attributes, x->is_exported, {x->name, parenthesize("params", print_macro_parameters(x->parameters)), parenthesize("{}", print_statements(x->body))}));
+        }
+
+        return show_inserted_names(parenthesize("module", ret));
     }
 
     /// each attribute is followed by a space
@@ -306,6 +311,92 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         }
 
         return print_declaration(x.kind == FunctionKind::func ? "func" : "proc", x.attributes, x.is_exported, children);
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // macros
+
+    /// The names are written as #(name)
+    static std::string
+    show_inserted_names(const std::string& text)
+    {
+        std::string ret;
+        for(std::size_t index = 0; index < text.size(); index += 1)
+        {
+            if(text[index] != inserted_name_prefix)
+            {
+                ret += text[index];
+                continue;
+            }
+            ret += "#(";
+            const auto is_name = [&](char x) { return x == '_' || ('0' <= x && x <= '9') || ('a' <= x && x <= 'z') || ('A' <= x && x <= 'Z'); };
+            while(index + 1 < text.size() && is_name(text[index + 1]))
+            {
+                index += 1;
+                ret += text[index];
+            }
+            ret += ")";
+        }
+        return ret;
+    }
+
+    std::vector<std::string>
+    print_macro_parameters(const std::vector<MacroParameter>& parameters)
+    {
+        std::vector<std::string> ret;
+        for(const auto& x: parameters)
+        {
+            std::vector<std::string> bodies;
+            for(const auto& body: x.bodies) { bodies.emplace_back(body.name); }
+            const auto type =
+                x.type == MacroType::int_value ? "int" :
+                x.type == MacroType::bool_value ? "bool" :
+                x.type == MacroType::string_value ? "string" :
+                x.type == MacroType::identifier ? "Ident" :
+                x.type == MacroType::expression ? (x.value_type ? "Expression<" + type_to_string(*x.value_type) + ">" : "Expression") :
+                x.type == MacroType::body ? "Body" :
+                parenthesize("bodies", bodies);
+            ret.emplace_back(fmt::format("{}{}{}:{}", x.is_many ? "#many " : "", x.is_mutable ? "mut " : "", x.name, type));
+        }
+        return ret;
+    }
+
+    std::string
+    on_macrocall_statement(const MacroCallStatement& x) override
+    {
+        std::vector<std::string> children;
+        for(const auto& argument: x.arguments)
+        {
+            children.emplace_back((argument.name ? argument.name->name + ":" : "") + (argument.many ? "#many " : "") + (argument.mut ? "mut " : "") + argument.value->accept(this));
+        }
+        for(const auto& body: x.bodies)
+        {
+            children.emplace_back((body.name.empty() ? "" : body.name + ":") + parenthesize("{}", print_statements(body.statements)));
+        }
+        return parenthesize(x.name, children);
+    }
+
+    std::string
+    on_emit_statement(const EmitStatement& x) override
+    {
+        return parenthesize("#emit", print_statements(x.statements));
+    }
+
+    std::string
+    on_insert_statement(const InsertStatement& x) override
+    {
+        std::vector<std::string> children = {x.value->accept(this)};
+        for(const auto& command: x.commands)
+        {
+            children.emplace_back(parenthesize("command", {command.name, parenthesize("params", print_macro_parameters(command.parameters)), parenthesize("{}", print_statements(command.body))}));
+        }
+        return parenthesize("insert", children);
+    }
+
+    std::string
+    on_insert_expression(const InsertExpression& x) override
+    {
+        return parenthesize("#", {x.value->accept(this)});
     }
 
     // --------------------------------------------------------------------------------------------
@@ -569,6 +660,22 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_format_expression(const FormatExpression& x) override
+    {
+        std::vector<std::string> children = {quote_string(x.texts[0])};
+        for(std::size_t index = 0; index < x.values.size(); index += 1)
+        {
+            const auto& value = x.values[index];
+            std::vector<std::string> parts = {value.value->accept(this)};
+            if(value.format.empty() == false) { parts.emplace_back(quote_string(value.format)); }
+            for(const auto& format_value: value.format_values) { parts.emplace_back(format_value->accept(this)); }
+            children.emplace_back(parenthesize("{}", parts));
+            children.emplace_back(quote_string(x.texts[index + 1]));
+        }
+        return parenthesize(x.is_template ? "t" : "f", children);
+    }
+
+    std::string
     on_getproperty_expression(const GetPropertyExpression& x) override
     {
         return parenthesize(".", {x.object->accept(this), x.name});
@@ -747,6 +854,27 @@ skip_grouping(const Expression& expression)
         ret = static_cast<const GroupingExpression*>(ret)->expression.get();
     }
     return *ret;
+}
+
+
+std::string
+hide_macro_names(const std::string& text)
+{
+    std::string ret;
+    for(std::size_t index = 0; index < text.size(); index += 1)
+    {
+        if(text[index] != macro_name_separator)
+        {
+            ret += text[index];
+            continue;
+        }
+        const auto is_part = [&](char x) { return x == '~' || x == '_' || ('0' <= x && x <= '9') || ('a' <= x && x <= 'z') || ('A' <= x && x <= 'Z'); };
+        while(index + 1 < text.size() && is_part(text[index + 1]))
+        {
+            index += 1;
+        }
+    }
+    return ret;
 }
 
 

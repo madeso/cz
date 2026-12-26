@@ -30,6 +30,7 @@ is_value_type(const std::string& type)
 {
     return type == "Token"
         || type == "TokenType"
+        || type == "bool"
         || type == "Offset"
         || type == "TypeName"
         || type == "Literal"
@@ -333,7 +334,15 @@ write_code
             {
                 "Grouping",
                 {
-                    {"Expression", "expression"}
+                    {"Expression", "expression"},
+                    {"std::optional<TypeName>", "expected"} // only from macros, the expression needs to have this type
+                }
+            },
+            {
+                // `#(value)` in a macro, the value is calculated while compiling
+                "Insert",
+                {
+                    {"Expression", "value"}
                 }
             },
             {
@@ -364,6 +373,15 @@ write_code
                 {
                     {"TypeName", "type"},
                     {"std::vector<DictionaryEntry>", "entries"}
+                }
+            },
+            {
+                // `f"text {value:format} text"`, there is one more text than there are values
+                "Format",
+                {
+                    {"bool", "is_template"}, // it starts with t instead of f
+                    {"std::vector<std::string>", "texts"},
+                    {"std::vector<FormatValue>", "values"}
                 }
             },
             {
@@ -518,6 +536,31 @@ write_code
                 {
                     {"Expression", "subject"},
                     {"std::vector<SwitchCase>", "cases"}
+                }
+            },
+            {
+                // `@name(arguments) {}`, replaced by the generated code before anything is checked
+                "MacroCall",
+                {
+                    {"std::string", "name"},
+                    {"Offset", "name_offset"},
+                    {"std::vector<MacroArgument>", "arguments"},
+                    {"std::vector<MacroBody>", "bodies"}
+                }
+            },
+            {
+                // `#emit {}`, only in macros
+                "Emit",
+                {
+                    {"std::vector<std::shared_ptr<Statement>>", "statements"}
+                }
+            },
+            {
+                // `#(value);` in a macro, that could be a body
+                "Insert",
+                {
+                    {"Expression", "value"},
+                    {"std::vector<MacroCommand>", "commands"}
                 }
             }
         },

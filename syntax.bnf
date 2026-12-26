@@ -1,8 +1,8 @@
 module         -> declaration* EOF ;
-declaration    -> import | attributes* "export"? ( struct | trait | union | typedef | constDecl | function ) ;
+declaration    -> import | attributes* "export"? ( struct | trait | union | typedef | constDecl | function | macro ) ;
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
-importedName   -> attributes* IDENTIFIER ;
+importedName   -> attributes* ( IDENTIFIER | MACRO ) ;
 
 struct         -> "struct" ( "#array" | "#dictionary" )? IDENTIFIER typeParameters? ( ":" traitName ( "," traitName )* )? ( "#extend" type )? "{" ( field ";" | structFunction | hintVariables )* "}" ;
 typeParameters -> "<" typeParameter ( "," typeParameter )* ">" ;
@@ -35,6 +35,17 @@ attributes     -> "[" attribute ( "," attribute )* "]" ;
 attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )? ;
 attributeArg   -> ( IDENTIFIER | "type" ) ":" literal ;
 
+macro          -> "#define" MACRO "(" macroParameters? ")" ":" "Body" block ; # MACRO is a IDENTIFIER after a @, the block runs while compiling
+macroParameters -> macroParameter ( "," macroParameter )* ;
+macroParameter -> "#many"? "mut"? IDENTIFIER ":" ( "int" | "bool" | "string" | "Ident" | "Expression" ( "<" type ">" )? )
+                | "#body" IDENTIFIER ":" ( "Body" | "{" WORD ":" "Body" ( "," WORD ":" "Body" )* ","? "}" ) ; # only as the last
+emit           -> "#emit" ( block | "(" expression commands? ")" ";" ) ; # only in macros
+insert         -> "#(" expression commands? ")" ; # only in the block after #emit, also instead of a IDENTIFIER. commands only as a statement
+commands       -> "," "commands" ":" "{" command ( "," command )* ","? "}" ;
+command        -> ( "break" | "continue" | IDENTIFIER ( "(" macroParameters? ")" )? ) ":" block ; # the block is generated
+macroCall      -> MACRO ( "(" ( macroArgument ( "," macroArgument )* )? ")" )? ( ";" | block | "{" WORD ":" block ( "," WORD ":" block )* ","? "}" ) ;
+macroArgument  -> ( WORD ":" )? "#many"? "mut"? expression ;
+
 block          -> "{" blockItem* "}" ;
 blockItem      -> attributes* ( varDecl | constDecl | struct | union | typedef ) | useSection | statement ;
 useSection     -> "use" "(" ( usedVariable ( "," usedVariable )* )? ")" block ( "with" "(" useExport* ")" ";" )? ;
@@ -44,7 +55,7 @@ varDecl        -> ( "var" | "let" ) variable ;
 constDecl      -> "const" variable ;
 variable       -> IDENTIFIER ( ":" newType )? "=" expression ";" ;
 
-statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | returnStmt | "break" ";" | "continue" ";" | assignStmt | exprStmt | block ;
+statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | returnStmt | "break" ";" | "continue" ";" | assignStmt | exprStmt | block | macroCall | emit | insert ";" ;
 ifStmt         -> "if" "(" expression ")" statement ( "else" statement )? ;
 whileStmt      -> "while" "(" expression ")" statement ;
 forStmt        -> "for" "(" ( varDecl | assignStmt | exprStmt | ";" ) expression? ";" forStep? ")" statement ;
@@ -70,7 +81,7 @@ call           -> primary ( "(" arguments? ")" | "." IDENTIFIER | index )* ;
 index          -> "[" ( expression ( "," expression )* ","? )? "]" ; # more or less than one value is only allowed after a #array type
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
-primary        -> literal | "null" | staticFunction | arrayLiteral | dictionary | structLiteral | variantName | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
+primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | structLiteral | variantName | unnamedCall | insert | IDENTIFIER | "$" | "(" expression ")" ;
 staticFunction -> IDENTIFIER typeArguments "." IDENTIFIER ; # without typeArguments it is the same as a field
 arrayLiteral   -> IDENTIFIER typeArguments index ; # without typeArguments it is the same as a index
 dictionary     -> type "{" ( dictionaryItem ( "," dictionaryItem )* ","? )? "}" ; # without items it is the same as a structLiteral
@@ -81,3 +92,5 @@ structLiteral  -> ( type | "." IDENTIFIER )? "{" ( ( spread | fieldValue ) ( ","
 spread         -> "..." expression ;
 fieldValue     -> IDENTIFIER ":" expression ;
 literal        -> "true" | "false" | NUMBER | STRING ;
+formatString   -> ( "f" | "t" ) QUOTE ( TEXT | "{{" | "}}" | formatValue )* QUOTE ; # no space after the f or t, and the same QUOTE (" or ') at both ends
+formatValue    -> "{" expression ( ":" ( TEXT | "{" expression "}" )* )? "}" ; # what is after the : is the same as in libfmt for a f
