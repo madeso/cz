@@ -256,6 +256,16 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
                 return parenthesize("union", variants);
             }
         case TypeNameKind::automatic: return "#auto";
+        case TypeNameKind::nothing: return "void";
+        case TypeNameKind::function:
+            {
+                std::vector<std::string> parameters;
+                for(const auto& x: type.function->parameters)
+                {
+                    parameters.emplace_back(fmt::format("{}{}:{}", x.is_mutable ? "mut " : x.is_moved ? "move " : "", x.name, type_to_string(x.type)));
+                }
+                return fmt::format("({} => {})", parenthesize("params", parameters), type_to_string(type.function->result));
+            }
         case TypeNameKind::anonymous:
             {
                 std::vector<std::string> fields;
@@ -661,6 +671,28 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_lambda_expression(const LambdaExpression& x) override
+    {
+        std::vector<std::string> captures;
+        for(const auto& capture: x.captures)
+        {
+            const auto kind = capture.kind == CaptureKind::reference ? "&" : capture.kind == CaptureKind::mutable_reference ? "mut " : "";
+            const auto value = capture.value->accept(this);
+            captures.emplace_back(fmt::format("{}{}{}{}", capture.is_default ? "?" : "", kind, capture.name, value == capture.name ? "" : "=" + value));
+        }
+        std::vector<std::string> parameters;
+        for(const auto& parameter: x.function->parameters)
+        {
+            const auto type = parameter.type.kind == TypeNameKind::automatic ? "" : ":" + type_to_string(parameter.type);
+            parameters.emplace_back(fmt::format("{}{}{}{}", print_attributes(parameter.attributes), parameter.is_mutable ? "mut " : parameter.is_moved ? "move " : "", parameter.name, type));
+        }
+        std::vector<std::string> children = {fmt::format("[{}]", fmt::join(captures, " ")), parenthesize("params", parameters)};
+        if(x.function->return_type) { children.emplace_back(parenthesize("returns", {type_to_string(*x.function->return_type)})); }
+        children.emplace_back(parenthesize(x.function->is_single_value ? "=>" : "{}", print_statements(*x.function->body)));
+        return parenthesize("lambda", children);
+    }
+
+    std::string
     on_nullish_expression(const NullishExpression& x) override
     {
         return parenthesize("??", {x.left->accept(this), x.right->accept(this)});
@@ -955,6 +987,20 @@ find_switch_with_return(const Expression& expression)
     const auto& cases = ret.body->cases;
     const auto has_return = std::any_of(cases.begin(), cases.end(), [&](const SwitchCase& c) { return std::any_of(c.body.begin(), c.body.end(), is_returning); });
     return has_return ? &ret : nullptr;
+}
+
+
+std::string
+lambda_name(const std::vector<Capture>& captures, const FunctionDeclaration& function)
+{
+    std::vector<std::string> names;
+    for(const auto& x: captures)
+    {
+        if(x.is_default == false) { names.emplace_back(hide_macro_names(x.name)); }
+    }
+    std::vector<std::string> parameters;
+    for(const auto& x: function.parameters) { parameters.emplace_back(hide_macro_names(x.name)); }
+    return fmt::format("[{}]({})", fmt::join(names, ", "), fmt::join(parameters, ", "));
 }
 
 

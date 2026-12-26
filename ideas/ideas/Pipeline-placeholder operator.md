@@ -32,7 +32,7 @@ const x = bar(foo());
 
 ### Proof of concept
 
-This is supported by the proof of concept compiler, including the sugar for when the right side only is the name of a function.
+This is supported by the proof of concept compiler, including the sugar for when the right side only is the name of a function, or a function without a name.
 
 - `|>` has the lowest precedence, so `a + b |> foo($) * 2` is `(a + b) |> (foo($) * 2)`.
 - The left side is evaluated once, before the right side. `$` is a copy of the value, can't be modified and can be used many times.

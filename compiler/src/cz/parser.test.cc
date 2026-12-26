@@ -589,3 +589,21 @@ TEST_CASE("parser switch expression", "[parser]")
     CHECK(StringEq(parse_body("let a = 1 switch { 2 }; let b = 1 switch : { case 1 => 2 }; let c = 1 switch 3; let d => 1 switch { case 1 => 2 }; let e = 1 switch { case 1 => 2, , };"), "main.cz:1:30 Expected 'case', '#case', 'default' or '}' in switch but found '2'\nmain.cz:1:54 Expected type but found '{'\nmain.cz:1:88 Expected '{' before switch cases but found '3'\nmain.cz:1:97 Expected '=', variables need a initial value but found '=>'\nmain.cz:1:158 Expected 'case', '#case', 'default' or '}' in switch but found ','\n"));
     CHECK(StringEq(parse_body("let a = 1 switch { case 1 => 2"), "main.cz:1:42 Missing ';' after variable declaration\nmain.cz:1:42 Expected '}' after block but found end of file\n"));
 }
+
+TEST_CASE("parser function values", "[parser]")
+{
+    CHECK(StringEq(parse_body("let a = [b](a) => a + b; let c = [](x: int, mut y: string): int { return x; }; let d = []() => 1;"), "(let a (lambda [b=(get b)] (params a) (=> (return (+ (get a) (get b)))))) (let c (lambda [] (params x:int mut y:string) (returns int) ({} (return (get x))))) (let d (lambda [] (params) (=> (return 1))))"));
+    CHECK(StringEq(parse_body("let a = [&b, mut c, d = 1 + 2](move x) { }; let f = [=]() => a + b; let g = [&, a](x) => a + b + x;"), "(let a (lambda [&b=(get b) mut c=(get c) d=(+ 1 2)] (params move x) ({}))) (let f (lambda [?a=(get a) ?b=(get b)] (params) (=> (return (+ (get a) (get b)))))) (let g (lambda [a=(get a) ?&b=(get b)] (params x) (=> (return (+ (+ (get a) (get b)) (get x))))))"));
+    CHECK(StringEq(parse_body("let a: (a: int, mut b: string, move c: A&) => void = b; let c: () => (a: int) => int = d; let e: Array<(a: B<int>) => C<int>> = f;"), "(let a:((params a:int mut b:string move c:A&) => void) (get b)) (let c:((params) => ((params a:int) => int)) (get d)) (let e:Array<((params a:B<int>) => C<int>)> (get f))"));
+    CHECK(StringEq(parse_body("a |> [b](x) => x + b |> c; a(1)(2); a.b(1).c(2); ([](x) => x)(1); a[0](1); f([](x) => x, b: [](y) { });"), "(expr (|> (|> (get a) (call (lambda [b=(get b)] (params x) (=> (return (+ (get x) (get b))))) $)) (call (get c) $))) (expr (call (call (get a) 1) 2)) (expr (call (. (call (. (get a) b) 1) c) 2)) (expr (call (group (lambda [] (params x) (=> (return (get x))))) 1)) (expr (call ([] (get a) 0) 1)) (expr (call (get f) (lambda [] (params x) (=> (return (get x)))) b:(lambda [] (params y) ({}))))"));
+    CHECK(StringEq(parse_body("let a = [](x) => { return x; }; let b = 1;"), "main.cz:1:25 Remove the => before {, it is only for functions that are a single value\n"));
+    CHECK(StringEq(parse_body("let a = [b (x) => 1; let b = 1;"), "main.cz:1:22 Expected ',' or ']' after what the function captures but found '('\n"));
+    CHECK(StringEq(parse_body("let a = [](x: int { let c = 1; }; let b = 1;"), "main.cz:1:29 Expected ')' after parameters but found '{'\n"));
+    CHECK(StringEq(parse_body("let a = [](x: int) x + 1; let b = 1;"), "main.cz:1:30 Expected '=>' and a value, or a '{' before the function body but found 'x'\n"));
+    CHECK(StringEq(parse_body("let a = [&, =]() => 1; let b = [c, =]() => 1; let d = [&c = 1]() => 1;"), "main.cz:1:23 '=' or '&' for everything that is used needs to be first\nmain.cz:1:46 '=' or '&' for everything that is used needs to be first\nmain.cz:1:69 Only a copy can have a value, remove the '&' before the name\n"));
+    CHECK(StringEq(parse_body("let a: (int) => int = b;"), "main.cz:1:22 Expected ':' after parameter name, a function type is written like (a: int) => int but found ')'\n"));
+    CHECK(StringEq(parse_body("let a: (b: int) = b;"), "main.cz:1:27 Expected '=>' and what the function returns, or void but found '='\n"));
+    CHECK(StringEq(parse_body("let a = f([](x) => x |> g); let b = [](x): void => c(x);"), "(let a (call (get f) (lambda [] (params x) (=> (return (|> (get x) (call (get g) $))))))) (let b (lambda [] (params x) (returns void) (=> (return (call (get c) (get x))))))"));
+    CHECK(StringEq(parse_all("func a(): void { }"), "(module (func a (params) ({})))"));
+    CHECK(StringEq(parse_body("let a: void = b;"), "(let a:void (get b))"));
+}

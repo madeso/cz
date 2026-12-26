@@ -1,0 +1,136 @@
+from io import print;
+from convert import string_from_int;
+from array import Array;
+
+// The names of the parameters are only there to explain what they are
+alias Test = (x: int) => bool;
+
+struct Button
+{
+    text: string;
+    on_click: (times: int) => string;
+}
+
+func add(a: int, b: int): int
+{
+    return a + b;
+}
+
+// [b] copies b to the function, so it can be used after make_adder is done
+func make_adder(b: int): (a: int) => int
+{
+    return [b](a) => a + b;
+}
+
+func compose(first: (x: int) => int, second: (x: int) => int): (x: int) => int
+{
+    return [first, second](x) => second(first(x));
+}
+
+func map<T, R>(list: Array<T>, change: (x: T) => R): Array<R>
+{
+    var ret = Array<R> [];
+    for(list each x)
+    {
+        ret.add(change(x));
+    }
+    return ret;
+}
+
+func filter<T>(list: Array<T>, keep: (x: T) => bool): Array<T>
+{
+    var ret = Array<T> [];
+    for(list each x)
+    {
+        if(keep(x)) { ret.add(x); }
+    }
+    return ret;
+}
+
+proc for_each(list: Array<int>, action: (x: int) => void)
+{
+    for(list each x)
+    {
+        action(x);
+    }
+}
+
+// Nothing outside of this function is changed, so it can be a func
+func sum(list: Array<int>): int
+{
+    var ret = 0;
+    for_each(list, action: [mut ret](x) { ret += x; });
+    return ret;
+}
+
+func is_even(x: int): bool
+{
+    return x % 2 == 0;
+}
+
+proc change_twice(f: (mut x: int) => void): int
+{
+    var x = 1;
+    f(mut x);
+    f(mut x);
+    return x;
+}
+
+proc main()
+{
+    let show = [](x: int) => print(string_from_int(x) + "\n");
+
+    let add_ten = make_adder(10);
+    show(add_ten(5));
+    show(compose(add_ten, second: [](x) => x * 2)(1));
+
+    // a function with a name is also a value
+    let plus = add;
+    show(plus(3, 4));
+
+    let numbers = Array [1, 2, 3, 4, 5];
+    show(sum(numbers));
+    for_each(filter(numbers, keep: is_even), action: show);
+
+    let limit = 3;
+    let is_large: Test = [limit](x) => x > limit;
+    let texts = map(filter(numbers, keep: is_large), change: [](x) => string_from_int(x) + "!");
+    for(texts each text)
+    {
+        print(text + "\n");
+    }
+
+    let button = Button
+    {
+        text: "Save",
+        on_click: [](times)
+        {
+            if(times == 1) { return "once"; }
+            return string_from_int(times) + " times";
+        }
+    };
+    print(button.text + " " + button.on_click(1) + "\n");
+    print(button.text + " " + button.on_click(3) + "\n");
+
+    // [&name] refers to a variable without copying it, and [mut name] can also change it
+    var log = "";
+    let prefix = "x";
+    for_each(numbers, action: [&prefix, mut log](x) { log += prefix + string_from_int(x); });
+    print(log + "\n");
+
+    show(change_twice([](mut x) { x *= 5; }));
+
+    // in a pipeline, and with a name for a new value
+    7 |> [square = limit * limit](x) => x + square |> show;
+
+    // everything that is used is copied
+    let all = [=](x: int) => x + limit + numbers.size();
+    show(all(1));
+
+    let operations = Array<(x: int) => int> [add_ten, make_adder(1), [](x) => 0 - x];
+    for(operations each operation)
+    {
+        show(operation(1));
+    }
+    show(operations[2](8));
+}

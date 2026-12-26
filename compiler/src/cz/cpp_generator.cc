@@ -64,6 +64,13 @@ enum_name(const EnumInfo& x)
 
 
 std::string
+parameter_type(const std::string& name, const Type& type, bool is_mutable, bool is_moved)
+{
+    return is_mutable ? name + "&" : is_moved || type.is_passed_by_value() ? name : "const " + name + "&";
+}
+
+
+std::string
 type_name(const Type& type, DanglingPointers dangling)
 {
     switch(type.kind)
@@ -100,6 +107,15 @@ type_name(const Type& type, DanglingPointers dangling)
                 ? fmt::format("std::{}<{}>", is_checked ? "shared_ptr" : "unique_ptr", pointee)
                 : fmt::format("std::{}<const {}>", is_checked ? "weak_ptr" : "add_pointer_t", pointee);
         }
+    case TypeKind::function:
+        {
+            std::vector<std::string> parameters;
+            for(const auto& x: type.function->parameters)
+            {
+                parameters.emplace_back(parameter_type(type_name(x.type, dangling), x.type, x.is_mutable, x.is_moved));
+            }
+            return fmt::format("std::function<{}({})>", type_name(type.function->result, dangling), fmt::join(parameters, ", "));
+        }
     default:                  assert(false); return "???";
     }
 }
@@ -122,6 +138,10 @@ add_includes(std::string* text, std::size_t position)
     if(is_using("std::optional<") && is_using("#include <optional>\n") == false)
     {
         includes += "#include <optional>\n";
+    }
+    if(is_using("std::function<") && is_using("#include <functional>\n") == false)
+    {
+        includes += "#include <functional>\n";
     }
     if(is_using("std::make_move_iterator(") && is_using("#include <iterator>\n") == false)
     {
@@ -279,6 +299,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 {
     const CheckedModule& module;
     const CheckedCode* code; // for the current function, or the consts
+    const FunctionInfo* current_function = nullptr;
     const std::string& name;
     Output out;
     bool can_capture = false; // is the current expression inside of a function?
@@ -366,7 +387,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto* const* structure = std::get_if<const StructInfo*>(&type);
             return structure != nullptr && ((*structure)->collection || std::any_of((*structure)->fields.begin(), (*structure)->fields.end(), [](const FieldInfo& field)
             {
-                return field.type.kind == TypeKind::pointer;
+                return field.type.kind == TypeKind::pointer || field.type.kind == TypeKind::function;
             }));
         });
         if(has_pointers)
@@ -607,14 +628,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         std::vector<std::string> parameters;
         for(const auto& parameter: x.parameters)
         {
-            const auto type = type_name(parameter.type);
             parameters.emplace_back(fmt::format
             (
                 "{}{}{}",
                 is_definition ? "[[maybe_unused]] " : "",
-                parameter.is_mutable ? type + "&" :
-                parameter.is_moved || parameter.type.is_passed_by_value() ? type :
-                "const " + type + "&",
+                parameter_type(type_name(parameter.type), parameter.type, parameter.is_mutable, parameter.is_moved),
                 // the names could be the error
                 x.error || parameter.name == ignored_name ? "" : " " + cpp_name(parameter.name)
             ));
@@ -678,6 +696,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.line(generate_function_head(*x, true));
             out.begin();
             code = &x->code;
+            current_function = x.get();
             if(x->error)
             {
                 generate_error(*x->error);
@@ -955,12 +974,18 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_expression_statement(const ExpressionStatement& x) override
     {
-        if(x.expression->get_type() == ExpressionType::safeaccess_expression)
+        generate_unused(*x.expression);
+    }
+
+    void
+    generate_unused(const Expression& expression)
+    {
+        if(expression.get_type() == ExpressionType::safeaccess_expression)
         {
-            out.line(fmt::format("{{ {} }}", generate_if_present(*x.expression, [this](const Expression& value) { return generate(value) + ";"; })));
+            out.line(fmt::format("{{ {} }}", generate_if_present(expression, [this](const Expression& value) { return generate(value) + ";"; })));
             return;
         }
-        out.line(generate(*x.expression) + ";");
+        out.line(generate(expression) + ";");
     }
 
     void
@@ -1116,6 +1141,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_return_statement(const ReturnStatement& x) override
     {
+        if(x.value && current_function->return_type.kind == TypeKind::nothing)
+        {
+            // `=> value` in a function that returns nothing
+            generate_unused(*x.value);
+            out.line("return;");
+            return;
+        }
         if(x.value) { evaluate_switch(*x.value); }
         out.line(x.value ? fmt::format("return {};", generate(*x.value)) : "return;");
     }
@@ -1415,6 +1447,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case ExpressionType::type_expression:
         case ExpressionType::values_expression:
             return false;
+        case ExpressionType::lambda_expression:
+            {
+                const auto& captures = code->lambdas.at(expression.uid.value).captures;
+                return std::any_of(captures.begin(), captures.end(), [this](const CaptureInfo& x) { return has_effect(*x.declaration->value); });
+            }
         case ExpressionType::placeholder_expression:
             return code->moved_placeholders.contains(expression.uid.value);
         case ExpressionType::move_expression:
@@ -1502,7 +1539,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case ExpressionType::call_expression:
             {
                 const auto& x = static_cast<const CallExpression&>(expression);
-                return code->calls.at(x.uid.value)->declaration->kind == FunctionKind::proc || has_effect(*x.callee) || is_any_argument(x.arguments);
+                const auto& called = *code->calls.at(x.uid.value);
+                // a func can also call a function that changes something
+                const auto has_function = std::any_of(called.parameters.begin(), called.parameters.end(), [](const ParameterInfo& parameter) { return parameter.type.has_function(); });
+                return called.declaration->kind == FunctionKind::proc || has_function || has_effect(*x.callee) || is_any_argument(x.arguments);
             }
         }
         assert(false && "unhandled expression");
@@ -1925,6 +1965,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_variable_expression(const VariableExpression& x) override
     {
+        if(code->function_values.contains(x.uid.value)) { return generate_function_value(x); }
         const auto& info = code->variables.at(x.uid.value);
         if(info.constant != nullptr) { return global_name(info.constant->module_name, info.constant->declaration->name); }
         if(info.narrow_id) { return narrow_name(*info.narrow_id); }
@@ -1938,6 +1979,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
             return generate_constant(found->second, code->expression_types.at(x.uid.value));
         }
+        if(code->function_values.contains(x.uid.value)) { return generate_function_value(x); }
         const auto [object, structure] = generate_object(x);
         return object + generate_path(structure->find_path(x.name));
     }
@@ -2341,22 +2383,85 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     generate_call(const CallExpression& x)
     {
-        const auto* function = code->calls.at(x.uid.value);
+        const auto* called = code->calls.at(x.uid.value);
         std::vector<std::string> arguments;
-        if(function->has_this())
+        if(called->has_this())
         {
             // the function could be in a extended struct
             const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);
             const auto [object, structure] = generate_object(callee);
-            const auto value = object + generate_path(structure->find_extended_path(function->structure));
+            const auto value = object + generate_path(structure->find_extended_path(called->structure));
             const auto is_copied = code->copied_arguments.contains(x.callee->uid.value);
-            arguments.emplace_back(is_copied ? fmt::format("{}({})", type_name(type_from_struct(function->structure)), value) : value);
+            arguments.emplace_back(is_copied ? fmt::format("{}({})", type_name(type_from_struct(called->structure)), value) : value);
         }
         for(const auto& argument: x.arguments)
         {
             arguments.emplace_back(generate(*argument.value));
         }
-        return fmt::format("{}::{}({})", namespace_name(function->module_name), function_name(*function), fmt::join(arguments, ", "));
+        const auto name_of_function = called->is_value ? generate(*x.callee) : fmt::format("{}::{}", namespace_name(called->module_name), function_name(*called));
+        return fmt::format("{}({})", name_of_function, fmt::join(arguments, ", "));
+    }
+
+    /// The cast selects the right one, since the names in C++ can be the same if the number of arguments isn't
+    std::string
+    generate_function_value(const Expression& x)
+    {
+        const auto& value = *code->function_values.at(x.uid.value);
+        const auto type = type_name(code->expression_types.at(x.uid.value));
+        const std::string start = "std::function<";
+        const auto signature = type.substr(start.size(), type.size() - start.size() - 1);
+        return fmt::format("{}(static_cast<std::add_pointer_t<{}>>(&{}::{}))", type, signature, namespace_name(value.module_name), function_name(value));
+    }
+
+    std::string
+    on_lambda_expression(const LambdaExpression& x) override
+    {
+        const auto& info = code->lambdas.at(x.uid.value);
+        std::vector<std::string> captures;
+        for(const auto& capture: info.captures)
+        {
+            const auto value = generate(*capture.declaration->value);
+            const auto kind = capture.declaration->kind;
+            captures.emplace_back(fmt::format
+            (
+                "{}{} = {}", kind == CaptureKind::copy ? "" : "&", cpp_name(capture.declaration->name),
+                kind == CaptureKind::reference ? fmt::format("std::as_const({})", value) : value
+            ));
+        }
+        std::vector<std::string> parameters;
+        for(const auto& parameter: info.function->parameters)
+        {
+            const auto type = parameter_type(type_name(parameter.type), parameter.type, parameter.is_mutable, parameter.is_moved);
+            parameters.emplace_back(fmt::format("[[maybe_unused]] {}{}", type, parameter.name == ignored_name ? "" : " " + cpp_name(parameter.name)));
+        }
+        const auto head = fmt::format
+        (
+            "{}([{}]({}) -> {}", type_name(code->expression_types.at(x.uid.value)), fmt::join(captures, ", "), fmt::join(parameters, ", "), type_name(info.function->return_type)
+        );
+
+        // everything about the current position in the function is different inside of it
+        auto old_out = std::exchange(out, Output{{}, out.indent});
+        const auto* const old_code = std::exchange(code, &info.function->code);
+        const auto* const old_function = std::exchange(current_function, info.function.get());
+        const auto old_loops = std::exchange(loops, {});
+        auto old_evaluated = std::exchange(evaluated, {});
+        auto old_case_targets = std::exchange(case_targets, {});
+        auto old_stored_switches = std::exchange(stored_switches, {});
+        const auto could_capture = std::exchange(can_capture, true);
+        out.begin();
+        generate_statements(*info.function->declaration->body);
+        if(info.function->missing_return) { generate_error(*info.function->missing_return); }
+        out.end(")");
+        can_capture = could_capture;
+        stored_switches = std::move(old_stored_switches);
+        case_targets = std::move(old_case_targets);
+        evaluated = std::move(old_evaluated);
+        loops = old_loops;
+        current_function = old_function;
+        code = old_code;
+        auto body = std::exchange(out, std::move(old_out)).text;
+        body.pop_back(); // the last line continues after this
+        return fmt::format("{}\n{}", head, body);
     }
 };
 

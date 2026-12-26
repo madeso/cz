@@ -27,6 +27,7 @@ struct ParameterInfo
     std::string argument_name; // empty if there is no name
     bool is_moved = false; // the function takes over the value
     bool needs_empty = false; // from [owns_nothing], what it points to can't own something
+    std::optional<Offset> kept = std::nullopt; // only for functions, where the value could be stored somewhere so it is used after the call
 };
 
 struct CallSite
@@ -118,6 +119,20 @@ struct ResolvedHint
     const FunctionHint* declaration;
 };
 
+/// Something that a function without a name captures
+struct CaptureInfo
+{
+    const Capture* declaration;
+    Type type;
+};
+
+/// A function that is created by a expression
+struct LambdaInfo
+{
+    std::shared_ptr<FunctionInfo> function;
+    std::vector<CaptureInfo> captures; // without the names from [=] and [&] that aren't variables
+};
+
 /// How to know if there is something in a value that is used with `??` or `?.`
 enum class NullishTest
 {
@@ -132,6 +147,8 @@ struct CheckedCode
     std::unordered_map<u64, Type> expression_types;
     std::unordered_map<u64, VariableInfo> variables;
     std::unordered_map<u64, const FunctionInfo*> calls;
+    std::unordered_map<u64, LambdaInfo> lambdas;
+    std::unordered_map<u64, const FunctionInfo*> function_values; // functions with a name that are used as a value
     std::unordered_map<u64, const StructInfo*> struct_literals;
     std::unordered_map<u64, Conversion> conversions;
     std::unordered_map<u64, VariantAccess> variant_accesses; // from a.b, where a is the union
@@ -196,6 +213,9 @@ struct FunctionInfo
     std::optional<std::string> missing_return; // the end of the function can be reached
     bool is_duplicate = false; // the name is used by something else
 
+    bool is_value = false; // it isn't known what function this is, only what type it has
+    bool is_return_inferred = false; // a lambda without a return type, where it isn't known from how it is used
+
     /// Is it called on a value? Then the first parameter is `this`.
     bool has_this() const { return structure != nullptr && declaration->is_static == false; }
 
@@ -210,6 +230,15 @@ signature_to_string(const FunctionDeclaration& function);
 /// The name to use in messages, it has the name of the struct if there is one.
 std::string
 function_to_string(const FunctionInfo& function);
+
+/// How to call a value with this type, there is only one for each type.
+struct FunctionValueInfo : FunctionTypeInfo
+{
+    explicit FunctionValueInfo(FunctionDeclaration d) : declaration(std::move(d)) {}
+
+    FunctionDeclaration declaration;
+    FunctionInfo call;
+};
 
 using TypeInfo = std::variant<const StructInfo*, const UnionInfo*>;
 
@@ -235,6 +264,7 @@ struct CheckedProgram
 {
     int errors = 0;
     std::vector<std::unique_ptr<PointerInfo>> pointers; // used by the types in all modules
+    std::vector<std::unique_ptr<FunctionValueInfo>> function_types; // the same
     std::vector<std::unique_ptr<CheckedModule>> modules; // same order as in the program
     std::unique_ptr<CheckedModule> placeholders; // generic code that is checked without knowing the types, there is nothing to generate for it
     const FunctionInfo* main = nullptr;

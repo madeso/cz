@@ -10,7 +10,7 @@ namespace cz
 {
 
 
-Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer, enumeration}; }
+Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer, enumeration, function}; }
 bool Type::is_error() const { return kind == TypeKind::error; }
 bool Type::is_int() const { return kind == TypeKind::i8 || kind == TypeKind::i16 || kind == TypeKind::i32 || kind == TypeKind::i64 || is_unsigned(); }
 bool Type::is_unsigned() const { return kind == TypeKind::u8 || kind == TypeKind::u16 || kind == TypeKind::u32 || kind == TypeKind::u64; }
@@ -59,6 +59,41 @@ Type::is_owner() const
 }
 
 
+static bool
+has_function_inside(const Type& type, std::vector<const StructInfo*>* checked)
+{
+    const auto is_any_field = [checked](const StructInfo& structure)
+    {
+        if(std::find(checked->begin(), checked->end(), &structure) != checked->end())
+        {
+            return false;
+        }
+        checked->emplace_back(&structure);
+        if(structure.collection)
+        {
+            return has_function_inside(structure.collection->value, checked);
+        }
+        return std::any_of(structure.fields.begin(), structure.fields.end(), [checked](const FieldInfo& field) { return has_function_inside(field.type, checked); });
+    };
+    switch(type.kind)
+    {
+    case TypeKind::function: return true;
+    case TypeKind::pointer: return has_function_inside(type.pointer->type, checked);
+    case TypeKind::structure: return is_any_field(*type.structure);
+    case TypeKind::onion: return std::any_of(type.onion->variants.begin(), type.onion->variants.end(), [&](const StructInfo* x) { return is_any_field(*x); });
+    default: return false;
+    }
+}
+
+
+bool
+Type::has_function() const
+{
+    std::vector<const StructInfo*> checked;
+    return has_function_inside(*this, &checked);
+}
+
+
 bool Type::is_nullable() const { return kind == TypeKind::pointer && pointer->is_nullable; }
 
 
@@ -95,6 +130,13 @@ Type::is_local() const
     if(kind == TypeKind::pointer)
     {
         return pointer->type.is_local();
+    }
+    if(kind == TypeKind::function)
+    {
+        return function->result.is_local() || std::any_of
+        (
+            function->parameters.begin(), function->parameters.end(), [](const FunctionTypeInfo::Parameter& x) { return x.type.is_local(); }
+        );
     }
     return (kind == TypeKind::structure && structure->is_local())
         || (kind == TypeKind::onion && onion->is_local())
@@ -184,6 +226,18 @@ Type::to_string() const
     case TypeKind::onion:     return union_to_string(*onion);
     case TypeKind::enumeration: return enumeration->name;
     case TypeKind::pointer:   return pointer->type.to_string() + (pointer->is_owning ? "&" : "*") + (pointer->is_nullable ? "?" : "");
+    case TypeKind::function:
+        {
+            std::string ret;
+            for(std::size_t index = 0; index < function->parameters.size(); index += 1)
+            {
+                // the names aren't known, but it should look like it does in the source
+                const auto& parameter = function->parameters[index];
+                const auto name = index < 26 ? std::string(1, static_cast<char>('a' + index)) : "a" + std::to_string(index);
+                ret += (index == 0 ? "" : ", ") + std::string{parameter.is_mutable ? "mut " : parameter.is_moved ? "move " : ""} + name + ": " + parameter.type.to_string();
+            }
+            return "(" + ret + ") => " + (function->result.kind == TypeKind::nothing ? "void" : function->result.to_string());
+        }
     default:                  assert(false); return "???";
     }
 }
@@ -385,6 +439,9 @@ Type type_from_struct(const StructInfo* structure) { return {TypeKind::structure
 Type type_from_union(const UnionInfo* onion) { return {TypeKind::onion, nullptr, onion}; }
 Type type_from_enum(const EnumInfo* enumeration) { return {TypeKind::enumeration, nullptr, nullptr, nullptr, nullptr, enumeration}; }
 Type type_from_pointer(const PointerInfo* pointer) { return {TypeKind::pointer, nullptr, nullptr, nullptr, pointer}; }
+
+
+Type type_from_function(const FunctionTypeInfo* function) { auto ret = Type{TypeKind::function}; ret.function = function; return ret; }
 
 
 Type

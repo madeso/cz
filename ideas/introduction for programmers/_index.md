@@ -44,7 +44,7 @@ If you only read one page, then these are the things that probably are different
 
 ## What is missing
 
-The largest things that don't exist yet are functions as values, open enums, and reading from files or the console. Many of the {{<link "ideas/_index.md">}} aren't implemented either. If a page doesn't have a part about the proof of concept compiler, then it's most likely only a idea.
+The largest things that don't exist yet are open enums, and reading from files or the console. Many of the {{<link "ideas/_index.md">}} aren't implemented either. If a page doesn't have a part about the proof of concept compiler, then it's most likely only a idea.
 
 The folder `samples` in the repository has more and larger examples, and `syntax.bnf` has the whole grammar.
 

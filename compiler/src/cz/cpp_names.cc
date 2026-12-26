@@ -96,6 +96,15 @@ name_from_type(const Type& type)
         return encode_name(type.onion->module_name) + "_" + encode_name(type.onion->generated_name.empty() ? type.onion->name : type.onion->generated_name);
     case TypeKind::enumeration:
         return encode_name(type.enumeration->module_name) + "_" + encode_name(type.enumeration->generated_name.empty() ? type.enumeration->name : type.enumeration->generated_name);
+    case TypeKind::function:
+        {
+            std::string ret = "function";
+            for(const auto& x: type.function->parameters)
+            {
+                ret += (ret == "function" ? "_from_" : "_and_") + std::string{x.is_mutable ? "mut_" : x.is_moved ? "move_" : ""} + name_from_type(x.type);
+            }
+            return ret + "_to_" + name_from_type(type.function->result);
+        }
     default:
         return encode_name(type.to_string());
     }

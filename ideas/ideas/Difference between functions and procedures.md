@@ -35,6 +35,6 @@ func two(): int
 
 ### Can a function print to the console?
 
-No, that is a side effect that isn't visible in the code. `print` is a procedure that is implemented in C++, and a function can't call those, not even via another procedure.
+No, that is a side effect that isn't visible in the code. `print` is a procedure that is implemented in C++, and a function can't call those, not even via another procedure. It can call a function that it got as a argument, see {{<link "functions as values.md">}}.
 
 This is what the proof of concept compiler does. It has to trust that a function implemented in C++ doesn't have any side effects. A procedure in C++ that only changes its arguments can say so with `[cpp(pure: true, ...)]`, and then a function can call it.

@@ -1934,7 +1934,7 @@ TEST_CASE("checker static functions", "[checker]")
         {"U.nope();", {"main.cz:2:64 There is no static function named 'nope' in U"}},
         {"int.nope();", {"main.cz:2:66 There is no static function named 'nope' in i64"}},
         {"G<int, int>.of(1);", {"main.cz:2:62 'G' needs 1 type argument(s) but got 2"}},
-        {"let a = A.make;", {"main.cz:2:72 'make' is a function, add () after it to call it"}},
+        {"let a = A.make; a = A.make;", {"main.cz:2:78 Can't change 'a', it is declared with let"}},
         {"let a = A.x;", {"main.cz:2:70 'A' is a type, so it has no value"}},
         {"let a = A;", {"main.cz:2:70 'A' is a type, so it has no value"}},
         {"const a = A.make(1);", {"main.cz:2:72 A const can't call functions"}}
@@ -2644,7 +2644,7 @@ TEST_CASE("checker switch values", "[checker]")
         {"switch(i) { default: let x = Array<string> #values; let y = Pos #values; let z = i #values; break; }", {"main.cz:5:30 The values in the switch are i64, but this is a array of string", "main.cz:5:61 Pos isn't a #array", "main.cz:5:82 Expected the name of a #array before #values"}},
         {"switch(u) { default: let x = Array #values; break; }", {"main.cz:5:30 #values can't be used for a union, since the cases only have the names of variants"}},
         {"switch(unknown) { case 1: break; case a: break; #case $ == 1: break; default: let x = Array #values; break; }", {"main.cz:5:8 There is no variable named 'unknown'", "main.cz:5:87 #values can't be used in a switch with #case, since there could be any number of values"}},
-        {"switch(inc) { case 1: break; } let z = $; while(b) { switch(i) { default: break; } } continue;", {"main.cz:5:8 There is no variable named 'inc'", "main.cz:5:40 $ can only be used on the right side of |> and in a #case", "main.cz:5:86 There is no loop to continue"}},
+        {"switch(nope) { case 1: break; } let z = $; while(b) { switch(i) { default: break; } } continue;", {"main.cz:5:8 There is no variable named 'nope'", "main.cz:5:41 $ can only be used on the right side of |> and in a #case", "main.cz:5:87 There is no loop to continue"}},
         {"let q: int*? = o; switch(q == null) { case true: return *q; case false: break; } switch(q == null) { case false: return *q; default: return *q; }", {"main.cz:5:58 'q' could be null, check that q != null first"}}
     };
     for(const auto& [code, errors]: wrong)
@@ -2762,5 +2762,121 @@ TEST_CASE("checker switch expression", "[checker]")
     {
         CAPTURE(code);
         CHECK(StringEq(check_errors(code), errors));
+    }
+}
+
+TEST_CASE("checker function values", "[checker]")
+{
+    const std::string memory =
+        "[cpp(code: \"\")] export func new<T>(move value: T): T& #imply_after(*return == value);"
+        "[cpp(code: \"\")] export func free<T>([owns_nothing] move pointer: T&?);";
+    const std::string array = "[cpp(type: \"std::vector<T>\")] export struct #array Array<T> { [cpp(code: \"\")] func size(): int; [cpp(code: \"\")] func has(index: int): bool; [cpp(code: \"\")] func get(index: int): T; }";
+    const auto check = [&](const std::string& code)
+    {
+        const auto main =
+            "from memory import new, free; from array import Array; struct Node { v: int; } enum union Shape { Circle { r: int }, Empty {} } type Id = int; type Handler = (id: Id) => int;\n"
+            "struct Holder { f: () => int; } struct Box<T> { value: T; show: (v: T) => int; func get(): int { return this.show(this.value); } }\n"
+            "func call(f: () => int): int { return f(); } proc run(f: () => void) { f(); f(); } func keep(f: () => int): Holder { return Holder{f: f}; } func inner(f: () => int): int { return keep(f).f(); }\n"
+            "func map<T, R>(x: T, f: (x: T) => R): R { return f(x); } func one(x: int): int { return x; } func over(x: int, to: int): int { return x + to; } func over(x: int, by: int): int { return x + by; }\n"
+            "proc change(mut x: int) { x += 1; } [cpp(code: \"f();\")] proc in_cpp(f: () => void); [cpp(code: \";\")] proc print(s: string); func same<T>(x: T): T { return x; } proc both(mut x: int, f: () => void) { x += 1; f(); }\n"
+            "proc main() { " + code + " }";
+        return check_files({{"memory.cz", memory}, {"array.cz", array}, {"main.cz", main}}).errors;
+    };
+    const std::string ok[] =
+    {
+        "var b = 1; let f = [b](a: int) => a + b; b = f(2); let g: (x: int) => int = f; b = g(b); let h = [b]() { return b; }; _ = h();",
+        "let f = one; _ = f(1); let g: (y: int) => int = one; _ = g(1); let o: (a: int) => void = [](a) => print(\"\"); o(1);",
+        "let h: Handler = [](id) => id #as int; _ = h(1 #as Id); let i: Handler = [](id: Id): int => 2; _ = i;",
+        "_ = map(1, f: [](x) => x + 1) + 1; _ = map(\"a\", f: [](x) => x + \"b\") + \"c\"; _ = map(1, f: one); let s: string = map(2, f: [](x) => \"\"); _ = s;",
+        "var a = 1; run([mut a]() { a += 1; }); _ = call([&a]() => a); _ = call([a]() => a); run([mut a]() { run([mut a]() { a = 2; }); });",
+        "let k = keep([]() => 1); _ = k.f(); _ = keep(k.f).f(); let a = 1; _ = keep([a]() => a);",
+        "let b = Box<int>{value: 1, show: [](v) => v}; _ = b.get() + b.show(2); let c = Box<string>{value: \"\", show: [](v) => 1}; _ = c.get();",
+        "var n = new(Node{v: 1}); let f = [n]() => n.v; _ = f(); run([mut n]() { n.v = 2; }); free(move n);",
+        "let s: Shape = .Circle{r: 1}; if(s == .Circle) { let f = [s]() => s.r; _ = f(); _ = call([&s]() => s.r); }",
+        "let f = [](mut x: int) { x += 1; }; var a = 1; f(mut a); let g = change; g(mut a); let h: (mut x: int) => void = change; h(mut a);",
+        "let fs = Array<(x: int) => int> [one, [](x) => x * 2]; for(fs each f) { _ = f(1); } _ = fs[1](2);",
+        "1 |> [](x) { _ = x; }; let r = 1 |> [](x) => x + 1 |> one; _ = [r](x: int) => x + r; let n = [r](x: int) => [r, x](y: int) => r + x + y; _ = n(1)(2);",
+        "let a = 1; let all = [=](x: int) => one(x) + a; _ = all(1); _ = call([&]() => a); let f: (x: int) => (y: int) => int = [](x) => [x](y) => x + y; _ = f(1)(2);"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), std::vector<std::string>{}));
+    }
+
+    const Wrong wrong =
+    {
+        // captures
+        {"let a = 1; let f = []() => a;", {"main.cz:6:42 'a' is outside of this function, write [a] before the parameters to use it", "main.cz:6:19 note: declared here"}},
+        {"var a = 1; let f = [a]() { a += 1; };", {"main.cz:6:42 Can't change 'a', it isn't marked with mut where it is captured"}},
+        {"let a = 1; run([mut a]() { a += 1; });", {"main.cz:6:35 Can't modify 'a', it is declared with let"}},
+        {"let a = 1; let f = [&a]() => a;", {"main.cz:6:36 A function that refers to 'a' can only be used directly as a argument, since it can't be used when the variable doesn't exist any more", "main.cz:6:36 note: write only a to copy it"}},
+        {"let a = 1; let f = [b]() => 1; let g = [one]() => 1;", {"main.cz:6:35 There is no variable named 'b'", "main.cz:6:55 'one' can be used everywhere, so it can't be captured"}},
+        {"let a = 1; let f = [](a: int) => a;", {"main.cz:6:37 There is already a variable named 'a' outside of this function", "main.cz:6:19 note: declared here"}},
+        {"let n = new(Node{v: 1}); run([m = new(Node{v: 2})]() { _ = m.v; }); free(move n);", {"main.cz:6:49 A function can't own something, but Node& could"}},
+        {"let n = new(Node{v: 1}); run([mut n]() { free(move n); });", {"main.cz:6:49 Can't modify 'n', it is declared with let", "main.cz:6:61 'n' needs a new value before the function ends, since it belongs to the caller"}},
+        // references that are kept
+        {"let a = 1; _ = keep([&a]() => a);", {"main.cz:6:37 'keep' could keep the function, so it can't refer to 'a'", "main.cz:3:135 note: it is used for something else than calling it here"}},
+        {"let a = 1; _ = inner([&a]() => a);", {"main.cz:6:38 'inner' could keep the function, so it can't refer to 'a'", "main.cz:3:135 note: it is used for something else than calling it here"}},
+        {"var a = 1; in_cpp([mut a]() { a += 1; });", {"main.cz:6:38 'in_cpp' could keep the function, so it can't refer to 'a'", "main.cz:5:62 note: it isn't known what the C++ code does with it"}},
+        {"let a = 1; _ = same([&a]() => a);", {"main.cz:6:37 'same<() => i64>' could keep the function, so it can't refer to 'a'", "main.cz:5:156 note: it is used for something else than calling it here"}},
+        {"var a = 1; both(mut a, f: [mut a]() { a += 1; });", {"main.cz:6:46 'a' is used by more than one argument, and one of them is mut"}},
+        // types
+        {"let f = [](x) => x;", {"main.cz:6:26 The type of 'x' isn't known here, write it after the name"}},
+        {"let f: (x: int) => int = [](x, y) => x; let g: (x: int) => int = [](x) => \"\"; let h: (x: int) => int = change;", {"main.cz:6:40 Expected a function with 1 parameter(s) but this has 2", "main.cz:6:89 Expected i64 but found string", "main.cz:6:118 Expected (a: i64) => i64 but found (mut a: i64) => void"}},
+        {"let f = [](x: int) { if(x == 1) { return 1; } return \"\"; }; let g = [](x: int): int { if(x == 1) { return 1; } };", {"main.cz:6:68 All returns in '[](x)' need the same type, expected i64 but found string", "main.cz:6:56 note: the type is from this return", "main.cz:6:83 '[](x)' doesn't always return a value"}},
+        {"_ = map(1, f: [](x) => x.v); _ = map(1, f: [](x, y) => 1); _ = map(nope, f: [](x) => x);", {"main.cz:6:40 There is no field named 'v' in i64", "main.cz:6:58 Expected a function with 1 parameter(s) but this has 2", "main.cz:6:82 There is no variable named 'nope'"}},
+        {"let o: () => void = []() => 1; let p: () => void = []() { return 1; };", {"main.cz:6:43 This does nothing, only calls can be used as statements", "main.cz:6:80 '[]()' has no return type, so it can't return a value"}},
+        // calls
+        {"let a = 1; a(1); 1(2); let h = keep([]() => 1); h.g(); _ = h.f(1); let f = [](x: int) => x; _ = f(x: 1) + f() + f(\"\");", {"main.cz:6:26 'a' isn't a function", "main.cz:6:32 Only functions can be called", "main.cz:6:65 There is no function named 'g' in Holder", "main.cz:6:74 'h.f' needs 0 argument(s) but got 1", "main.cz:6:113 This argument for 'f' has no name, remove 'x:'", "main.cz:6:121 'f' needs 1 argument(s) but got 0", "main.cz:6:129 Expected i64 but found string"}},
+        {"let f = change; var a = 1; f(a); f(mut 1);", {"main.cz:6:44 'f' modifies 'argument 1', add mut before the argument", "main.cz:6:54 Can't modify this, it isn't a var"}},
+        {"let f = one; f; _ = f == f;", {"main.cz:6:28 This does nothing, only calls can be used as statements", "main.cz:6:37 '==' can't be used with (a: i64) => i64"}},
+        // names
+        {"let f = same; let g = over; let h = nope;", {"main.cz:6:23 'same' is generic, so it can't be used as a value. Write a function that calls it, like [](a) => same(a)", "main.cz:6:37 There are 2 functions named 'over' that could be used here, write a function that calls the right one", "main.cz:6:51 There is no variable named 'nope'"}},
+        {"const f = [](x: int) => x; const g = one;", {"main.cz:6:25 A function can't be used in a const", "main.cz:6:52 A function can't be used in a const"}},
+        // what is known
+        {"var s: Shape = .Circle{r: 1}; if(s == .Circle) { run([mut s]() { s = .Empty{}; }); _ = s.r; } if(s == .Circle) { run([mut s]() { _ = s.r; }); }", {"main.cz:6:104 Use a switch with case X(name), or check that it is == .X first, to get values from the union 'Shape'", "main.cz:6:150 Use a switch with case X(name), or check that it is == .X first, to get values from the union 'Shape'"}},
+        // a loop outside
+        {"while(true) { run([]() { break; }); break; }", {"main.cz:6:40 There is no loop or switch to break out of"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+
+    // the same as in other functions
+    CHECK(StringEq(check_files({{"main.cz", "proc main() { let f = [](x: int) { let y = 1; }; f(1); let a = 1; let g = [a]() => 1; _ = g(); }"}}).warnings, {"main.cz:1:26 error: The parameter 'x' is never used", "main.cz:1:40 error: The variable 'y' is never used", "main.cz:1:76 error: The captured variable 'a' is never used"}));
+}
+
+
+TEST_CASE("checker function values and purity", "[checker]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_errors("[cpp(code: \";\")] proc print(s: string);\n" + code + " proc main() { }");
+    };
+    const std::string ok[] =
+    {
+        // the one that creates the function is responsible for it
+        "func a(f: () => void) { f(); } proc b() { a([]() => print(\"\")); }",
+        "func a(f: (mut x: int) => void): int { var x = 1; f(mut x); return x; } func b(): int { return a([](mut x) { x += 1; }); }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), std::vector<std::string>{}));
+    }
+    const Wrong wrong =
+    {
+        {"func a(): () => void { return []() => print(\"\"); }", {"main.cz:2:39 func 'a' can't call proc 'print', since it affects more than its arguments"}},
+        {"func a() { let f = [](x: int) => []() => print(\"\"); f(1)(); }", {"main.cz:2:42 func 'a' can't call proc 'print', since it affects more than its arguments"}},
+        {"func a() { let p = print; p(\"\"); }", {"main.cz:2:20 func 'a' can't call proc 'print', since it affects more than its arguments"}},
+        {"func a() { let f = [](mut x: int) { x += 1; }; var y = 1; f(mut y); } func b() { print(\"\"); }", {"main.cz:2:82 func 'b' can't call proc 'print', since it affects more than its arguments"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
     }
 }

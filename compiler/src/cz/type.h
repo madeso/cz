@@ -17,6 +17,7 @@ struct UnionInfo;
 struct EnumInfo;
 struct TypedefInfo;
 struct PointerInfo;
+struct FunctionTypeInfo;
 struct FunctionInfo;
 struct HintVariable;
 struct FunctionDeclaration;
@@ -33,7 +34,8 @@ enum class TypeKind
     structure,
     onion, // union is a keyword
     enumeration, // enum is a keyword
-    pointer
+    pointer,
+    function
 };
 
 struct Type
@@ -44,6 +46,7 @@ struct Type
     const TypedefInfo* strong = nullptr; // set if this is a type declared with `type`, the rest is from what it was declared as
     const PointerInfo* pointer = nullptr; // only if kind is pointer
     const EnumInfo* enumeration = nullptr; // only if kind is enumeration
+    const FunctionTypeInfo* function = nullptr; // only if kind is function
 
     bool operator==(const Type&) const = default;
 
@@ -75,6 +78,9 @@ struct Type
     /// Is it the same type, except for that only one of them could be null?
     bool is_same_pointer(const Type& other) const;
 
+    /// Could there be a function somewhere in the value? Then something that gets it could call the function.
+    bool has_function() const;
+
     /// Is this a type that other functions can't write the name of?
     bool is_local() const;
 
@@ -88,6 +94,21 @@ struct PointerInfo
     Type type; // of what it points to
     bool is_owning; // only one owns it, all others are only used to look at it
     bool is_nullable;
+};
+
+/// `(a: int, mut b: int) => int`, the names aren't a part of the type
+struct FunctionTypeInfo
+{
+    struct Parameter
+    {
+        Type type;
+        bool is_mutable;
+        bool is_moved;
+
+        bool operator==(const Parameter&) const = default;
+    };
+    std::vector<Parameter> parameters;
+    Type result; // could be nothing
 };
 
 struct FieldInfo
@@ -239,6 +260,7 @@ Type type_from_struct(const StructInfo* structure);
 Type type_from_union(const UnionInfo* onion);
 Type type_from_enum(const EnumInfo* enumeration);
 Type type_from_pointer(const PointerInfo* pointer);
+Type type_from_function(const FunctionTypeInfo* function);
 Type type_from_typedef(const TypedefInfo* info);
 
 /// returns nullopt if it isn't the name of a built in type

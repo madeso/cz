@@ -59,6 +59,14 @@ struct Parser
     std::vector<ReportedError> scan_errors; // that aren't a part of something we have parsed yet
     std::string last_error;
 
+    struct ParsedName
+    {
+        std::string name;
+        Offset offset;
+    };
+    std::vector<ParsedName> used_variables; // everything that could be a variable, for functions that capture all they use
+    std::optional<std::size_t> pipeline_step; // the first token of what is after the last |>
+
     u64 next_statement_uid = 0;
     u64 next_expression_uid = 0;
 
@@ -940,6 +948,10 @@ struct Parser
     TypeName
     parse_named_type(bool is_in_expression = false)
     {
+        if(check(TokenType::LEFT_PAREN))
+        {
+            return parse_function_type();
+        }
         const auto first = consume(TokenType::IDENTIFIER, "Expected type");
         auto ret = TypeName{"", std::string{first.lexeme}, first.offset};
         if(check(TokenType::LESS) && (is_in_expression == false || find_type_arguments_end(current)))
@@ -953,6 +965,38 @@ struct Parser
             ret.scope = std::exchange(ret.name, std::string{second.lexeme});
             ret.offset = offset_start_end(first.offset, second.offset);
         }
+        return ret;
+    }
+
+    /// `(a: int, mut b: int) => int`, where the result is `void` if there is none
+    TypeName
+    parse_function_type()
+    {
+        const auto start = consume(TokenType::LEFT_PAREN, "Expected '('").offset;
+        auto function = std::make_shared<FunctionTypeName>(FunctionTypeName{{}, TypeName{"", "", start}});
+        if(check(TokenType::RIGHT_PAREN) == false)
+        {
+            do
+            {
+                const auto is_mutable = match({TokenType::MUT});
+                const auto is_moved = is_mutable == false && match_move();
+                const auto& name = consume(TokenType::IDENTIFIER, "Expected parameter name");
+                consume(TokenType::COLON, "Expected ':' after parameter name, a function type is written like (a: int) => int");
+                function->parameters.emplace_back(FunctionTypeParameter{std::string{name.lexeme}, name.offset, parse_pointers(parse_named_type()), is_mutable, is_moved});
+            } while(match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after parameters");
+        consume(TokenType::ARROW, "Expected '=>' and what the function returns, or void");
+        if(is_void())
+        {
+            function->result = TypeName{"", "void", advance().offset, TypeNameKind::nothing};
+        }
+        else
+        {
+            function->result = parse_pointers(parse_named_type());
+        }
+        auto ret = TypeName{"", "", offset_start_end(start, previous_offset()), TypeNameKind::function};
+        ret.function = std::move(function);
         return ret;
     }
 
@@ -991,10 +1035,29 @@ struct Parser
     find_type_arguments_end(std::size_t start) const
     {
         std::size_t depth = 0;
+        auto has_function = false;
         for(auto index = start; index < tokens.size(); index += 1)
         {
             switch(tokens[index].type)
             {
+            case TokenType::LEFT_PAREN:
+                {
+                    // `(name:` and `() =>` can't be a part of a expression
+                    const auto is_at = [&](std::size_t steps, TokenType type) { return index + steps < tokens.size() && tokens[index + steps].type == type; };
+                    const std::size_t name = is_at(1, TokenType::MUT) || is_at(2, TokenType::IDENTIFIER) ? 2 : 1;
+                    if((is_at(1, TokenType::RIGHT_PAREN) && is_at(2, TokenType::ARROW)) == false && (is_at(name, TokenType::IDENTIFIER) && is_at(name + 1, TokenType::COLON)) == false)
+                    {
+                        return std::nullopt;
+                    }
+                    has_function = true;
+                    break;
+                }
+            case TokenType::RIGHT_PAREN:
+            case TokenType::ARROW:
+            case TokenType::COLON:
+            case TokenType::MUT:
+                if(has_function == false) { return std::nullopt; }
+                break;
             case TokenType::LESS:
                 depth += 1;
                 break;
@@ -1020,7 +1083,7 @@ struct Parser
                 }
                 switch(tokens[index + 1].type)
                 {
-                case TokenType::STAR: case TokenType::AMPERSAND: case TokenType::AND: case TokenType::QUESTION: case TokenType::COMMA: case TokenType::GREATER: break;
+                case TokenType::STAR: case TokenType::AMPERSAND: case TokenType::AND: case TokenType::QUESTION: case TokenType::COMMA: case TokenType::GREATER: case TokenType::RIGHT_PAREN: break;
                 default: return std::nullopt;
                 }
                 break;
@@ -1236,7 +1299,8 @@ struct Parser
 
         if(match({TokenType::COLON}))
         {
-            ret.return_type = parse_type(TypeUse::return_type);
+            ret.return_type = parse_return_type();
+            if(ret.return_type->kind == TypeNameKind::nothing) { ret.return_type = std::nullopt; }
         }
         ret.hints = parse_function_hints();
 
@@ -1296,12 +1360,6 @@ struct Parser
 
     // --------------------------------------------------------------------------------------------
     // macros
-
-    struct ParsedName
-    {
-        std::string name;
-        Offset offset;
-    };
 
     /// A name, that also could be `#(name)` in the code that a macro generates
     ParsedName
@@ -2345,11 +2403,12 @@ struct Parser
 
         while(match({TokenType::PIPE}))
         {
+            pipeline_step = current;
             auto right = parse_nullish();
             const auto offset = offset_start_end(left->offset, right->offset);
 
             // `a |> f` is the same as `a |> f($)`
-            if(right->get_type() == ExpressionType::variable_expression)
+            if(right->get_type() == ExpressionType::variable_expression || right->get_type() == ExpressionType::lambda_expression)
             {
                 const auto function = right->offset;
                 std::vector<Argument> arguments;
@@ -2757,6 +2816,7 @@ struct Parser
             }
 
             const auto& name = advance();
+            used_variables.emplace_back(ParsedName{std::string{name.lexeme}, name.offset});
             return std::make_shared<VariableExpression>(name.offset, new_expr(), std::string{name.lexeme});
         }
 
@@ -2788,6 +2848,11 @@ struct Parser
         if(match({TokenType::LEFT_BRACE}))
         {
             return parse_struct_literal(previous_offset(), std::nullopt);
+        }
+
+        if(match({TokenType::LEFT_BRACKET}))
+        {
+            return parse_lambda();
         }
 
         if(match({TokenType::DOLLAR}))
@@ -2822,6 +2887,168 @@ struct Parser
         }
 
         throw error(peek().offset, fmt::format("Expected expression but found {}", token_to_string(peek())));
+    }
+
+    /// It isn't reserved, but it can only be used where something is returned
+    bool
+    is_void()
+    {
+        return check(TokenType::IDENTIFIER) && peek().lexeme == "void";
+    }
+
+    TypeName
+    parse_return_type()
+    {
+        return is_void() ? TypeName{"", "void", advance().offset, TypeNameKind::nothing} : parse_type(TypeUse::return_type);
+    }
+
+    /// `[captures](parameters): type => value` or `[captures](parameters): type { }`, after the [
+    std::shared_ptr<Expression>
+    parse_lambda()
+    {
+        // in `a |> [](b) => b + 1 |> c` the value isn't piped to c in the function, it is the next step
+        const auto is_step = pipeline_step == current - 1;
+        const auto start = previous_offset();
+        const auto first_used = used_variables.size();
+        std::vector<Capture> captures;
+        std::optional<Capture> all; // from [=] or [&]
+        auto function = std::make_shared<FunctionDeclaration>(FunctionDeclaration{{}, false, FunctionKind::func, "", start, {}, std::nullopt, std::nullopt, {}, {}, {}, {}});
+        try
+        {
+            all = parse_captures(&captures);
+            consume(TokenType::LEFT_PAREN, "Expected '(' after what the function captures");
+            parse_lambda_parameters(function.get());
+            if(match({TokenType::COLON}))
+            {
+                function->return_type = parse_return_type();
+            }
+            if(check(TokenType::ARROW) == false && check(TokenType::LEFT_BRACE) == false)
+            {
+                throw error(peek().offset, fmt::format("Expected '=>' and a value, or a '{{' before the function body but found {}", token_to_string(peek())));
+            }
+        }
+        catch(const ParseError&)
+        {
+            // the body looks like it belongs to the function around this
+            if(const auto end = find_end_of_cases()) { current = *end; }
+            throw;
+        }
+
+        const auto head = offset_start_end(start, previous_offset());
+        function->is_lambda = true;
+        function->name = lambda_name(captures, *function);
+        function->offset = head;
+        function->body.emplace();
+        if(match({TokenType::ARROW}))
+        {
+            if(check(TokenType::LEFT_BRACE) && is_type(1, TokenType::RETURN))
+            {
+                error(previous_offset(), "Remove the => before {, it is only for functions that are a single value");
+                advance();
+                function->body = parse_block_to_statements();
+            }
+            else
+            {
+                function->is_single_value = true;
+                auto value = is_step ? parse_nullish() : parse_expression();
+                const auto offset = value->offset;
+                function->body->emplace_back(std::make_shared<ReturnStatement>(offset, new_stmt(), std::move(value)));
+            }
+        }
+        else
+        {
+            advance();
+            function->body = parse_block_to_statements();
+        }
+
+        if(all)
+        {
+            const auto is_known = [&](const std::string& used)
+            {
+                return std::any_of(captures.begin(), captures.end(), [&used](const Capture& x) { return x.name == used; })
+                    || std::any_of(function->parameters.begin(), function->parameters.end(), [&used](const ParameterDeclaration& x) { return x.name == used; });
+            };
+            const auto last_used = used_variables.size();
+            for(auto index = first_used; index < last_used; index += 1)
+            {
+                const auto used = used_variables[index];
+                if(is_known(used.name) == false)
+                {
+                    captures.emplace_back(Capture{all->kind, used.name, used.offset, std::make_shared<VariableExpression>(used.offset, new_expr(), used.name), true});
+                }
+            }
+        }
+        return std::make_shared<LambdaExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(captures), std::move(function));
+    }
+
+    /// Everything until the ]. Returns what to do with the rest, if there was a = or &.
+    std::optional<Capture>
+    parse_captures(std::vector<Capture>* captures)
+    {
+        std::optional<Capture> all;
+        while(check(TokenType::RIGHT_BRACKET) == false)
+        {
+            const auto is_reference = match({TokenType::AMPERSAND});
+            const auto is_mutable = is_reference == false && match({TokenType::MUT});
+            const auto is_all = (is_reference && (check(TokenType::RIGHT_BRACKET) || check(TokenType::COMMA))) || (is_mutable == false && is_reference == false && match({TokenType::EQUAL}));
+            if(is_all)
+            {
+                if(all || captures->empty() == false)
+                {
+                    error(previous_offset(), "'=' or '&' for everything that is used needs to be first");
+                }
+                all = Capture{is_reference ? CaptureKind::reference : CaptureKind::copy, "", previous_offset(), nullptr};
+            }
+            else
+            {
+                const auto name = consume_name("Expected the name of a variable to capture");
+                std::shared_ptr<Expression> value;
+                if(match({TokenType::EQUAL}))
+                {
+                    if(is_reference || is_mutable)
+                    {
+                        throw error(previous_offset(), fmt::format("Only a copy can have a value, remove the {} before the name", is_reference ? "'&'" : "'mut'"));
+                    }
+                    value = parse_expression();
+                }
+                else
+                {
+                    used_variables.emplace_back(name);
+                    value = std::make_shared<VariableExpression>(name.offset, new_expr(), name.name);
+                }
+                const auto kind = is_reference ? CaptureKind::reference : is_mutable ? CaptureKind::mutable_reference : CaptureKind::copy;
+                captures->emplace_back(Capture{kind, name.name, name.offset, std::move(value)});
+            }
+            if(match({TokenType::COMMA}) == false)
+            {
+                break;
+            }
+        }
+        consume(TokenType::RIGHT_BRACKET, "Expected ',' or ']' after what the function captures");
+        return all;
+    }
+
+    /// Everything until the ). The types are optional, those without are #auto.
+    void
+    parse_lambda_parameters(FunctionDeclaration* function)
+    {
+        if(check(TokenType::RIGHT_PAREN) == false)
+        {
+            do
+            {
+                auto attributes = parse_attributes();
+                const auto is_mutable = match({TokenType::MUT});
+                const auto is_moved = is_mutable == false && match_move();
+                const auto name = consume_name("Expected parameter name");
+                auto type = TypeName{"", "", name.offset, TypeNameKind::automatic};
+                if(match({TokenType::COLON}))
+                {
+                    type = parse_pointers(parse_named_type());
+                }
+                function->parameters.emplace_back(ParameterDeclaration{std::move(attributes), is_mutable, "", name.name, name.offset, std::move(type), is_moved});
+            } while(match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after parameters");
     }
 
     /// `text {value:format} text"`

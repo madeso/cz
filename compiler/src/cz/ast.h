@@ -33,6 +33,10 @@ skip_grouping(const Expression& expression);
 const SwitchExpression*
 find_switch_with_return(const Expression& expression);
 
+/// What to call a function without a name in messages, like `[b](a)`
+std::string
+lambda_name(const std::vector<Capture>& captures, const FunctionDeclaration& function);
+
 /// The last part of `a?.b?.c`, that is the value if nothing is missing. Other expressions are returned as they are.
 const Expression&
 skip_to_rest(const Expression& expression);

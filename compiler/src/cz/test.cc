@@ -10,7 +10,7 @@ CollectErrors::on_errors(const cz::Offset& offset, const std::vector<std::string
 {
     for(const auto& message: messages)
     {
-        const auto is_variable = message.starts_with("The variable '") || message.starts_with("The parameter '");
+        const auto is_variable = message.starts_with("The variable '") || message.starts_with("The parameter '") || message.starts_with("The captured variable '");
         if(is_variable && (message.ends_with(" is never used") || message.ends_with(" is assigned but never read")))
         {
             warnings.emplace_back(fmt::format("{} error: {}", cz::location_to_string(offset), message));

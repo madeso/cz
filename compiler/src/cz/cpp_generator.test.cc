@@ -976,3 +976,27 @@ TEST_CASE("generate switch expression", "[generator]")
     CHECK(generate("r = r + (i switch { case 1 => next(mut r), default => 3 });").find("const auto cz_value_0 = r;") != std::string::npos);
     CHECK(generate("r = r + (i switch { case 1 => 2, default => 3 });").find("cz_value_") == std::string::npos);
 }
+
+TEST_CASE("generate function values", "[generator]")
+{
+    const auto generate = [](const std::string& code)
+    {
+        const auto checked = check_files({{"main.cz", "func call(f: (x: int) => int): int { return f(1); } func one(x: int): int { return x; } proc run(f: () => void) { f(); } "
+            "proc next(mut x: int): int { x += 1; return x; } func add(a: int, b: int): int { return a + b; } proc main() { " + code + " }"}});
+        CHECK(StringEq(checked.errors, {}));
+        return cz::generate_cpp(checked.checked).back().content;
+    };
+
+    const auto copy = generate("let b = 1; _ = call([b](x) => x + b);");
+    CHECK(copy.find("::call(std::function<std::int64_t(std::int64_t)>([b = b]([[maybe_unused]] std::int64_t x) -> std::int64_t\n") != std::string::npos);
+    CHECK(copy.find("return f(std::int64_t{1});") != std::string::npos);
+
+    CHECK(generate("var b = 1; run([mut b]() { b += 1; });").find("std::function<void()>([&b = b]() -> void\n") != std::string::npos);
+    CHECK(generate("let b = 1; _ = call([&b](x) => x + b);").find("[&b = std::as_const(b)]") != std::string::npos);
+    CHECK(generate("let f = one; _ = f(1);").find("static_cast<std::add_pointer_t<std::int64_t(std::int64_t)>>(&") != std::string::npos);
+    CHECK(generate("let f: (a: string, mut b: string, move c: string) => void = [](a, mut b, move c) { b = a + c; }; var d = \"\"; f(d + \"\", mut d, d + \"\");")
+        .find("std::function<void(const std::string&, std::string&, std::string)>") != std::string::npos);
+
+    // the copy is from before b is changed
+    CHECK(generate("var b = 1; _ = add(call([b](x) => x + b), b: next(mut b));").find("const auto cz_value_0 = ") != std::string::npos);
+}

@@ -170,6 +170,10 @@ for_each_child(const Expression& expression, const std::function<void(const std:
         break;
     case ExpressionType::as_expression: add(static_cast<const AsExpression&>(expression).value); break;
     case ExpressionType::switch_expression: for_each_child(*static_cast<const SwitchExpression&>(expression).body, on_child); break;
+    case ExpressionType::lambda_expression:
+        for(const auto& capture: static_cast<const LambdaExpression&>(expression).captures) { add(capture.value); }
+        for(const auto& statement: *static_cast<const LambdaExpression&>(expression).function->body) { for_each_child(*statement, on_child); }
+        break;
     case ExpressionType::structliteral_expression:
         add(static_cast<const StructLiteralExpression&>(expression).spread);
         for(const auto& field: static_cast<const StructLiteralExpression&>(expression).fields) { add(field.value); }
@@ -354,13 +358,28 @@ struct DeclaredNames
         }
     }
 
-    /// The cases in a switch expression could declare names
+    /// The cases in a switch expression could declare names, and so could a function
     void
     find_in_switches(const Expression& expression, bool is_generated)
     {
         if(expression.get_type() == ExpressionType::switch_expression)
         {
             find(*static_cast<const SwitchExpression&>(expression).body, is_generated);
+            return;
+        }
+        if(expression.get_type() == ExpressionType::lambda_expression)
+        {
+            const auto& x = static_cast<const LambdaExpression&>(expression);
+            for(const auto& capture: x.captures)
+            {
+                if(is_generated && capture.is_default == false) { add(capture.name); }
+                find_in_switches(*capture.value, is_generated);
+            }
+            for(const auto& parameter: x.function->parameters)
+            {
+                if(is_generated) { add(parameter.name); }
+            }
+            for(const auto& statement: *x.function->body) { find(*statement, is_generated); }
             return;
         }
         for_each_child(expression, [&](const std::shared_ptr<Expression>& x) { find_in_switches(*x, is_generated); });
@@ -839,8 +858,13 @@ struct MacroChecker
         case TypeNameKind::anonymous_union:
             error(type.offset, "Types can't be declared in macros");
             break;
+        case TypeNameKind::function:
+            for(const auto& x: type.function->parameters) { check_type(x.type); }
+            check_type(type.function->result);
+            break;
         case TypeNameKind::variant:
         case TypeNameKind::automatic:
+        case TypeNameKind::nothing:
             break;
         }
     }
@@ -885,6 +909,24 @@ struct MacroChecker
                 const auto& x = static_cast<const SwitchExpression&>(expression);
                 if(x.type) { check_type(*x.type); }
                 check_generated(*x.body);
+                return;
+            }
+        case ExpressionType::lambda_expression:
+            {
+                const auto& x = static_cast<const LambdaExpression&>(expression);
+                for(const auto& capture: x.captures)
+                {
+                    if(capture.is_default) { continue; }
+                    check_inserted_name(capture.name, capture.offset);
+                    check_generated_expression(*capture.value);
+                }
+                for(const auto& parameter: x.function->parameters)
+                {
+                    check_inserted_name(parameter.name, parameter.offset);
+                    check_type(parameter.type);
+                }
+                if(x.function->return_type) { check_type(*x.function->return_type); }
+                for(const auto& statement: *x.function->body) { check_generated(*statement); }
                 return;
             }
         case ExpressionType::structliteral_expression:
@@ -1204,6 +1246,18 @@ struct Expander
     {
         auto ret = type;
         ret.offset = find_offset(type.offset, environment);
+        if(environment.frame != nullptr && type.kind == TypeNameKind::function)
+        {
+            auto function = *type.function;
+            for(auto& parameter: function.parameters)
+            {
+                parameter.offset = find_offset(parameter.offset, environment);
+                parameter.type = copy_type(parameter.type, environment);
+            }
+            function.result = copy_type(function.result, environment);
+            ret.function = std::make_shared<FunctionTypeName>(std::move(function));
+            return ret;
+        }
         if(environment.frame == nullptr || type.kind != TypeNameKind::named)
         {
             return ret;
@@ -1411,6 +1465,27 @@ struct Expander
                     return new_expression<NullExpression>(offset);
                 }
                 return new_expression<SwitchExpression>(offset, copy_type(x.type, environment), std::static_pointer_cast<SwitchStatement>(std::move(body[0])));
+            }
+        case ExpressionType::lambda_expression:
+            {
+                const auto& x = static_cast<const LambdaExpression&>(*expression);
+                std::vector<Capture> captures;
+                for(const auto& capture: x.captures)
+                {
+                    captures.emplace_back(Capture{capture.kind, find_name(capture.name, environment), find_name_offset(capture.name, capture.offset, environment), copy_child(capture.value), capture.is_default});
+                }
+                auto function = std::make_shared<FunctionDeclaration>(*x.function);
+                function->offset = find_offset(function->offset, environment);
+                for(auto& parameter: function->parameters)
+                {
+                    parameter.offset = find_name_offset(parameter.name, parameter.offset, environment);
+                    parameter.name = find_name(parameter.name, environment);
+                    parameter.type = copy_type(parameter.type, environment);
+                }
+                function->name = lambda_name(captures, *function);
+                function->return_type = copy_type(function->return_type, environment);
+                function->body = expand_statements(*x.function->body, in_function(environment));
+                return new_expression<LambdaExpression>(offset, std::move(captures), std::move(function));
             }
         case ExpressionType::structliteral_expression:
             {
@@ -1731,6 +1806,15 @@ struct Expander
             command.is_in_loop = true;
         }
         return environment;
+    }
+
+    /// The loops and switches are outside of the function, so they can't be left from inside of it
+    static Environment
+    in_function(Environment environment)
+    {
+        auto ret = in_loop(std::move(environment));
+        ret.is_in_loop = false;
+        return ret;
     }
 
     static Environment
@@ -2175,6 +2259,12 @@ struct Expander
     void
     find_ignored(const TypeName& type, const Environment& environment, std::set<std::string>* names)
     {
+        if(type.kind == TypeNameKind::function)
+        {
+            for(const auto& x: type.function->parameters) { find_ignored(x.type, environment, names); }
+            find_ignored(type.function->result, environment, names);
+            return;
+        }
         add_ignored_name(type.scope.empty() ? type.name : type.scope, environment, names);
         for(const auto& argument: type.arguments) { find_ignored(argument, environment, names); }
     }
@@ -2192,6 +2282,15 @@ struct Expander
         case ExpressionType::as_expression: add_type(static_cast<const AsExpression&>(expression).type); break;
         case ExpressionType::structliteral_expression: add_type(static_cast<const StructLiteralExpression&>(expression).type); break;
         case ExpressionType::switch_expression: add_type(static_cast<const SwitchExpression&>(expression).type); break;
+        case ExpressionType::lambda_expression:
+            {
+                const auto& x = static_cast<const LambdaExpression&>(expression);
+                for(const auto& capture: x.captures) { find_ignored(*capture.value, environment, names); }
+                for(const auto& parameter: x.function->parameters) { find_ignored(parameter.type, environment, names); }
+                add_type(x.function->return_type);
+                for(const auto& statement: *x.function->body) { find_ignored(*statement, environment, names); }
+                return;
+            }
         case ExpressionType::getproperty_expression: module->module->ignored_members.insert(static_cast<const GetPropertyExpression&>(expression).name); break;
         default: break;
         }
@@ -2562,6 +2661,18 @@ struct Expander
             {
                 // only one of the cases is used
                 if(auto after = add_statement(*static_cast<const SwitchExpression&>(*expression).body, *counts)) { *counts = std::move(*after); }
+                return;
+            }
+            if(expression->get_type() == ExpressionType::lambda_expression)
+            {
+                // the function could be called any number of times
+                const auto& x = static_cast<const LambdaExpression&>(*expression);
+                for(const auto& capture: x.captures) { add_expression(capture.value, counts, visited); }
+                const auto was_in_loop = std::exchange(is_in_loop, true);
+                auto* const old_after_break = std::exchange(after_break, nullptr);
+                add_statements(*x.function->body, *counts);
+                is_in_loop = was_in_loop;
+                after_break = old_after_break;
                 return;
             }
             for_each_child(*expression, [&](const std::shared_ptr<Expression>& x) { add_expression(x, counts, visited); });

@@ -467,6 +467,14 @@ write_code
                 }
             },
             {
+                // `[captures](parameters) => value` or `[captures](parameters) { }`
+                "Lambda",
+                {
+                    {"std::vector<Capture>", "captures"},
+                    {"FunctionDeclaration", "function"} // for `=> value` the body is a single return
+                }
+            },
+            {
                 "StructLiteral",
                 {
                     {"std::optional<TypeName>", "type"},

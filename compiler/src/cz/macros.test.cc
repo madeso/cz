@@ -339,3 +339,24 @@ TEST_CASE("macros with switch expressions", "[macros]")
         CHECK(StringEq(check(code), errors));
     }
 }
+
+TEST_CASE("macros with function values", "[macros]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_errors
+        (
+            "proc run(f: (x: int) => void) { f(1); f(2); }\n"
+            "#define @twice(value: Expression<int>, #body body: Body): Body { #emit { let f = [](x: int) => x * 2; let v = f(#(value)); run([v](k) { _ = v + k; }); #(body); } }\n"
+            "#define @with(name: Ident, #body body: Body): Body { #emit { run([](#(name)) { #(body); }); } }\n"
+            "#define @once(value: Expression<int>): Body { #emit { run([](x) { _ = x + #(value); }); } }\n"
+            "proc main() { " + code + " }"
+        );
+    };
+    // the names in the macro are not the same as the ones outside of it
+    CHECK(StringEq(check("let f = 1; let v = 2; let k = 3; @twice(f + v + k) { _ = v; } @with(q) { _ = q; }"), {}));
+    CHECK(StringEq(check("let a = 1; @with(q) { _ = a; }"),
+        {"main.cz:5:41 'a' is outside of this function, write [a] before the parameters to use it", "main.cz:5:19 note: declared here"}));
+    CHECK(StringEq(check("@once(1);"),
+        {"main.cz:4:75 'value' could be evaluated more than once", "main.cz:5:15 note: in '@once' that is used here", "main.cz:4:15 note: write #many before 'value' if that is ok"}));
+}

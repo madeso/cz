@@ -67,6 +67,44 @@ proc pipeline()
 
 See {{<link "Pipeline-placeholder operator.md">}}.
 
+## Functions as values
+
+The type of a function is written like in TypeScript. A function without a name has a list of what it uses from the outside, like in C++, and then either a body or `=>` and the value to return:
+
+```c
+func make_adder(b: int): (a: int) => int
+{
+    return [b](a) => a + b; // b is copied
+}
+
+func twice(value: int, change: (x: int) => int): int
+{
+    return change(change(value));
+}
+
+proc repeat(times: int, action: (index: int) => void)
+{
+    for(var i = 0; i < times; i += 1) { action(i); }
+}
+
+func values(): int
+{
+    let add_ten = make_adder(10);
+    var sum = add_ten(5);                             // 15
+    sum += twice(1, change: [](x: int) { return x * 3; }); // 9
+    sum += twice(1, change: add_ten);                 // 21
+
+    // mut refers to the variable instead of copying it, and & does the same but can't change it
+    repeat(3, action: [mut sum](index) { sum += index; });
+
+    let wrong = []() => sum;         // error: sum isn't captured
+    let kept = [&sum]() => sum;      // error: it could be used after sum is gone
+    return sum;
+}
+```
+
+A function that refers to a variable can only be used directly as a argument, and only for functions that don't keep it. See {{<link "functions as values.md">}}.
+
 ## Sections
 
 `use` is for splitting a long function in parts, without having to move the parts to other functions. Only the listed variables can be used in the section, and only what is exported can be used after it:

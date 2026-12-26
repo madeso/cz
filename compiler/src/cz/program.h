@@ -152,6 +152,8 @@ struct FunctionDeclaration
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
     bool is_static = false; // only for functions in a struct, there is no this
     bool has_macro_calls = false;
+    bool is_lambda = false; // it is a value and has no name, the name is only used in messages
+    bool is_single_value = false; // only for a lambda, `=> value` where the value can also be a call that returns nothing
 };
 
 /// `trait Name<T> { func size(): int; }`, all structs with the functions have the trait

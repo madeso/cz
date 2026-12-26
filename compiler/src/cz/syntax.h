@@ -20,6 +20,7 @@ namespace cz
 struct Expression;
 struct Statement;
 struct SwitchStatement;
+struct FunctionDeclaration;
 
 /// The name of a parameter or value that isn't used, it can be used many times but it can't be read.
 constexpr std::string_view ignored_name = "_";
@@ -59,6 +60,7 @@ struct Attribute
 
 struct FieldDeclaration;
 struct UnionDeclaration;
+struct FunctionTypeName;
 
 enum class TypeNameKind
 {
@@ -66,7 +68,9 @@ enum class TypeNameKind
     anonymous, // `struct { x: int; }`, declares a new struct
     anonymous_union, // `enum union { A {}, B {} }`, declares a new union
     variant, // `.name`, a variant in the union that is expected
-    automatic // `#auto`, use the type of the value
+    automatic, // `#auto`, use the type of the value
+    function, // `(a: int) => int`
+    nothing // `void`, only as the result of a function type
 };
 
 /// A type written in the source
@@ -87,6 +91,23 @@ struct TypeName
     std::shared_ptr<const UnionDeclaration> onion = nullptr; // only if anonymous_union
     std::vector<TypeName> arguments = {}; // `name<a, b>`, they belong to the union if there is a scope
     std::vector<PointerName> pointers = {}; // the & and * after the type
+    std::shared_ptr<const FunctionTypeName> function = nullptr; // only if function
+};
+
+/// The a in `(a: int) => int`. The name is only there to explain what it is.
+struct FunctionTypeParameter
+{
+    std::string name;
+    Offset offset;
+    TypeName type;
+    bool is_mutable;
+    bool is_moved;
+};
+
+struct FunctionTypeName
+{
+    std::vector<FunctionTypeParameter> parameters;
+    TypeName result;
 };
 
 struct FieldDeclaration
@@ -205,6 +226,23 @@ struct FormatValue
     Offset format_offset;
     FormatSpec spec; // only for f-strings
     std::vector<std::shared_ptr<Expression>> format_values; // `{value:{width}}`
+};
+
+enum class CaptureKind
+{
+    copy, // `[a]`, `[a = value]` or `[=]`
+    reference, // `[&a]` or `[&]`, can only be read
+    mutable_reference // `[mut a]`
+};
+
+/// What a function that is a value can use from the function around it
+struct Capture
+{
+    CaptureKind kind;
+    std::string name;
+    Offset offset;
+    std::shared_ptr<Expression> value; // evaluated when the function is created
+    bool is_default = false; // from `[=]` or `[&]`, then it is a name that is used in the body but it might not be a variable
 };
 
 /// The key or value in `for(container each key, value)`, or _ if it isn't used
