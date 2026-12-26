@@ -48,7 +48,7 @@ The proof of concept compiler has both regular enums and `enum #bitset`:
 ```c
 enum Color { Red, Green = 4, Blue }
 
-enum #bitset Access: i32
+enum #bitset Access: u32
 {
     Read,       // 1
     Write,      // 2
@@ -71,8 +71,9 @@ proc main()
 - The enum isn't needed before the `.` when it's known what enum it is.
 - In a regular enum, a value without a `=` is one more than the one before it. In a bitset it is the next bit that isn't used.
 - What is after the `=` can only use ints and the values before it. Two values can be the same.
-- The size is `i64` if nothing is specified, and it can also be a `i32`. There are no unsigned types yet.
-- Only bitsets have `|`, `&`, `^` and `~` (and `|=`, `&=` and `^=`). `~` only changes the bits that have a name. `<<` can only be used for the values in a enum.
+- The size can be any type of int, from `i8` to `u64`. A bitset can only be unsigned, so there is no bit that makes the value negative.
+- If no size is specified then it is `i64` for a regular enum and `u64` for a bitset.
+- Only bitsets have `|`, `&`, `^` and `~` (and `|=`, `&=` and `^=`). `~` only changes the bits that have a name, except for in the values of the enum where it is all bits (so `All = ~0` works). `<<` can only be used for the values in a enum.
 - `0` can be used as a bitset, since it is the one without any bits.
 - `&`, `|` and `^` go before the comparisons, so `a & b == c` is `(a & b) == c` and not `a & (b == c)` like in C.
 - `#bitset a | b` isn't implemented. The result would have the type of a regular enum but not be one of its values, and then a `switch` with a case for each value wouldn't handle everything.

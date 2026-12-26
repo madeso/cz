@@ -1,0 +1,103 @@
+from io import print;
+from convert import i32_from_u8, u8_from_i32, i64_from_u64, u16_from_u8, string_from_uint;
+from dictionary import Dictionary;
+from template import Template;
+
+struct Pixel { red: u8; green: u8; blue: u8; }
+
+// a bitset is always unsigned
+enum #bitset Flags: u8 { Visible, Solid, Animated, Last = 128 }
+enum #bitset Large { First, Top = 1 << 63, All = ~0 }
+enum Level: i8 { Low = -128, High = 127 }
+
+const largest: uint = 18446744073709551615; // uint is another name for u64
+const smallest: i8 = -128;
+const half: u16 = 65535 / 2;
+
+func brighten(pixel: Pixel, by amount: u8): Pixel
+{
+    let add = func_add(pixel.red, amount);
+    return Pixel{red: add, green: func_add(pixel.green, amount), blue: func_add(pixel.blue, amount)};
+}
+
+// what doesn't fit starts over from 0, so check that first
+func func_add(a: u8, _ b: u8): u8
+{
+    let sum = i32_from_u8(a) + i32_from_u8(b);
+    if(sum > 255) { return 255; }
+    return u8_from_i32(sum);
+}
+
+func checksum(text: u32, times: int): u32
+{
+    var ret: u32 = 2166136261;
+    for(var i = 0; i < times; i += 1)
+    {
+        ret *= 16777619;
+        ret += text;
+    }
+    return ret;
+}
+
+func size_of(x: u8): string
+{
+    switch(x)
+    {
+        case 0: return "nothing";
+        case 255: return "full";
+        #case $ > 127: return "large";
+        default: return "small";
+    }
+}
+
+proc show(template: Template)
+{
+    for(template.values each x)
+    {
+        switch(x.value)
+        {
+            case Int(i): print(f"{x.expression} = {i.value}\n"); break;
+            case UInt(i): print(f"{x.expression} = {i.value} unsigned\n"); break;
+            default: break;
+        }
+    }
+}
+
+proc main()
+{
+    let pixel = brighten(Pixel{red: 250, green: 10, blue: 0}, by: 20);
+    print(f"#{pixel.red:02x}{pixel.green:02x}{pixel.blue:02x}\n");
+
+    var small: u8 = 250;
+    let ten: u8 = 10;
+    small += ten;
+    print(f"{small} {small - ten} {small + ten * 3}\n");
+    small -= 5;
+    print(f"{small} {small / 2} {small % 100} {size_of(small)} {size_of(4)}\n");
+
+    var signed: i8 = 127;
+    signed += 1;
+    print(f"{signed} {signed == smallest} {-signed} {signed - 1}\n");
+
+    let wide = u16_from_u8(255) * half;
+    print(f"{wide} {half} {wide * wide} {largest} {i64_from_u64(largest)}\n");
+    print(f"{checksum(97, times: 3)}\n");
+
+    var flags = Flags.Visible | .Last;
+    flags |= .Solid;
+    print(f"{flags #as u8} {~flags #as u8} {Large.All #as u64} {Level.Low #as i8}\n");
+    switch(flags)
+    {
+        case Visible | Solid | Last: print("three flags\n"); break;
+        default: break;
+    }
+
+    var names = Dictionary<u16, string> {(1: "one"), (65535: "last")};
+    names[half] = "middle";
+    print(f"{names[65535]} {names[half]}\n");
+
+    let same: u64 = largest;
+    print(string_from_uint(same - 1) + "\n");
+
+    show(t"{small} {signed} {largest}");
+}

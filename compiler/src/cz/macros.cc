@@ -1567,7 +1567,8 @@ struct Expander
             fail(offset, fmt::format("'{}' can't be used with this", tokentype_to_string(op)));
             return std::nullopt;
         }
-        const auto ret = cz::calculate(op, left, right);
+        const auto calculated = cz::calculate(op, Integer::from(left), Integer::from(right));
+        const auto ret = calculated ? calculated->to_i64() : std::nullopt;
         if(ret.has_value() == false)
         {
             fail(offset, "The result doesn't fit in i64");

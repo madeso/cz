@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
 #include <unordered_map>
 
 
@@ -11,7 +12,8 @@ namespace cz
 
 Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer, enumeration}; }
 bool Type::is_error() const { return kind == TypeKind::error; }
-bool Type::is_int() const { return kind == TypeKind::i32 || kind == TypeKind::i64; }
+bool Type::is_int() const { return kind == TypeKind::i8 || kind == TypeKind::i16 || kind == TypeKind::i32 || kind == TypeKind::i64 || is_unsigned(); }
+bool Type::is_unsigned() const { return kind == TypeKind::u8 || kind == TypeKind::u16 || kind == TypeKind::u32 || kind == TypeKind::u64; }
 bool Type::is_float() const { return kind == TypeKind::f32 || kind == TypeKind::f64; }
 bool Type::is_number() const { return is_int() || is_float(); }
 bool Type::is_bitset() const { return kind == TypeKind::enumeration && enumeration->is_bitset; }
@@ -154,8 +156,14 @@ Type::to_string() const
     {
     case TypeKind::error:     return "<error>";
     case TypeKind::nothing:   return "nothing";
+    case TypeKind::i8:        return "i8";
+    case TypeKind::i16:       return "i16";
     case TypeKind::i32:       return "i32";
     case TypeKind::i64:       return "i64";
+    case TypeKind::u8:        return "u8";
+    case TypeKind::u16:       return "u16";
+    case TypeKind::u32:       return "u32";
+    case TypeKind::u64:       return "u64";
     case TypeKind::f32:       return "f32";
     case TypeKind::f64:       return "f64";
     case TypeKind::boolean:   return "bool";
@@ -214,20 +222,20 @@ EnumInfo::find_value(const std::string& value_name) const
 
 
 const EnumValueInfo*
-EnumInfo::find_first(i64 value) const
+EnumInfo::find_first(const Integer& value) const
 {
-    const auto found = std::find_if(values.begin(), values.end(), [value](const EnumValueInfo& x) { return x.value == value; });
+    const auto found = std::find_if(values.begin(), values.end(), [&value](const EnumValueInfo& x) { return x.value == value; });
     return found != values.end() ? &*found : nullptr;
 }
 
 
-i64
+u64
 EnumInfo::mask() const
 {
-    i64 ret = 0;
+    u64 ret = 0;
     for(const auto& x: values)
     {
-        ret |= x.value;
+        ret |= x.value.magnitude;
     }
     return ret;
 }
@@ -391,16 +399,53 @@ type_from_typedef(const TypedefInfo* info)
 }
 
 
+u64
+max_int(TypeKind kind)
+{
+    switch(kind)
+    {
+    case TypeKind::i8:  return static_cast<u64>(std::numeric_limits<std::int8_t>::max());
+    case TypeKind::i16: return static_cast<u64>(std::numeric_limits<std::int16_t>::max());
+    case TypeKind::i32: return static_cast<u64>(std::numeric_limits<std::int32_t>::max());
+    case TypeKind::i64: return static_cast<u64>(std::numeric_limits<std::int64_t>::max());
+    case TypeKind::u8:  return std::numeric_limits<std::uint8_t>::max();
+    case TypeKind::u16: return std::numeric_limits<std::uint16_t>::max();
+    case TypeKind::u32: return std::numeric_limits<std::uint32_t>::max();
+    case TypeKind::u64: return std::numeric_limits<std::uint64_t>::max();
+    default: assert(false && "not a int"); return 0;
+    }
+}
+
+
+bool
+is_in_range(const Integer& value, TypeKind kind)
+{
+    if(value.is_negative)
+    {
+        // negative numbers have room for one more
+        return type_from_kind(kind).is_unsigned() == false && value.magnitude <= max_int(kind) + 1;
+    }
+    return value.magnitude <= max_int(kind);
+}
+
+
 std::optional<Type>
 find_builtin_type(const std::string& name)
 {
     static const std::unordered_map<std::string, TypeKind> types =
     {
+        {"i8", TypeKind::i8},
+        {"i16", TypeKind::i16},
         {"i32", TypeKind::i32},
         {"i64", TypeKind::i64},
+        {"u8", TypeKind::u8},
+        {"u16", TypeKind::u16},
+        {"u32", TypeKind::u32},
+        {"u64", TypeKind::u64},
         {"f32", TypeKind::f32},
         {"f64", TypeKind::f64},
         {"int", TypeKind::i64},
+        {"uint", TypeKind::u64},
         {"float", TypeKind::f32},
         {"bool", TypeKind::boolean},
         {"string", TypeKind::string}

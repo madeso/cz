@@ -70,8 +70,14 @@ type_name(const Type& type, DanglingPointers dangling)
     {
     case TypeKind::error:     return "std::monostate"; // never has a value that is used
     case TypeKind::nothing:   return "void";
+    case TypeKind::i8:        return "std::int8_t";
+    case TypeKind::i16:       return "std::int16_t";
     case TypeKind::i32:       return "std::int32_t";
     case TypeKind::i64:       return "std::int64_t";
+    case TypeKind::u8:        return "std::uint8_t";
+    case TypeKind::u16:       return "std::uint16_t";
+    case TypeKind::u32:       return "std::uint32_t";
+    case TypeKind::u64:       return "std::uint64_t";
     case TypeKind::f32:       return "float";
     case TypeKind::f64:       return "double";
     case TypeKind::boolean:   return "bool";
@@ -531,11 +537,32 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line(">;");
     }
 
-    /// The smallest one can't be written directly, since C++ has no negative literals
     static std::string
-    generate_int(i64 value)
+    generate_int(const Integer& value)
     {
-        return value == std::numeric_limits<i64>::min() ? fmt::format("({} - 1)", value + 1) : fmt::format("{}", value);
+        const auto signed_value = value.to_i64();
+        if(signed_value.has_value() == false)
+        {
+            return value.to_string() + "u";
+        }
+        // the smallest one can't be written directly, since C++ has no negative literals
+        return *signed_value == std::numeric_limits<i64>::min() ? fmt::format("({} - 1)", *signed_value + 1) : value.to_string();
+    }
+
+    /// C++ calculates with these as int, so the result needs to be converted back
+    static bool
+    is_small_int(const Type& type)
+    {
+        return type.kind == TypeKind::i8 || type.kind == TypeKind::i16 || type.kind == TypeKind::u8 || type.kind == TypeKind::u16;
+    }
+
+    /// In a function, since C++ compilers warn if they know that the value is changed by the conversion.
+    std::string
+    generate_wrap(const Type& type, const std::string& left, TokenType op, const std::string& right) const
+    {
+        // the largest u16 * u16 doesn't fit in int
+        const auto start = op == TokenType::STAR && type.is_unsigned() ? "std::uint32_t{1} * " : "";
+        return fmt::format("{}::cz_wrap<{}>({}{} {} {})", namespace_name(name), type_name(type), start, left, tokentype_to_string(op), right);
     }
 
     void
@@ -565,7 +592,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.line(fmt::format("constexpr {}& operator{}=({}& lhs, {} rhs) {{ return lhs = lhs {} rhs; }}", enum_type, op, enum_type, enum_type, op));
         }
         // only the bits that have a name
-        out.line(fmt::format("constexpr {} operator~({} value) {{ return static_cast<{}>(~static_cast<{}>(value) & {}); }}", enum_type, enum_type, enum_type, size, x.mask()));
+        out.line(fmt::format("constexpr {} operator~({} value) {{ return static_cast<{}>(~static_cast<{}>(value) & {}{{{}}}); }}", enum_type, enum_type, enum_type, size, size, generate_int(Integer{x.mask(), false})));
     }
 
     std::string
@@ -756,6 +783,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line("const auto null = std::weak_ptr<T>{};");
             ret.line("return pointer.owner_before(null) == false && null.owner_before(pointer) == false;");
             ret.end();
+        }
+        if(out.text.find("::cz_wrap<") != std::string::npos && pointer_functions.insert("cz_wrap").second)
+        {
+            // C++ calculates with int for everything smaller than that
+            ret.line(fmt::format("template<typename T, typename Result> {} constexpr T cz_wrap(Result result) {{ return static_cast<T>(result); }}", linkage));
         }
         if(is_needed("cz_is_same"))
         {
@@ -1107,7 +1139,35 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             generate_index_assign(x);
             return;
         }
+        const auto type = code->expression_types.find(x.target->uid.value);
+        if(x.op != TokenType::EQUAL && type != code->expression_types.end() && is_small_int(type->second))
+        {
+            // the value is evaluated first, the same as for a regular assignment
+            const auto value = value_name(next_value_id++);
+            const auto target = value_name(next_value_id++);
+            out.begin();
+            out.line(fmt::format("const auto {} = {};", value, generate(*x.value)));
+            out.line(fmt::format("auto& {} = {};", target, generate(*x.target)));
+            out.line(fmt::format("{} = {};", target, generate_wrap(type->second, target, without_assign(x.op), value)));
+            out.end();
+            return;
+        }
         out.line(fmt::format("{} {} {};", generate(*x.target), tokentype_to_string(x.op), generate(*x.value)));
+    }
+
+    /// `+` for `+=`
+    static TokenType
+    without_assign(TokenType op)
+    {
+        switch(op)
+        {
+        case TokenType::PLUSEQ: return TokenType::PLUS;
+        case TokenType::MINUSEQ: return TokenType::MINUS;
+        case TokenType::STAREQ: return TokenType::STAR;
+        case TokenType::SLASHEQ: return TokenType::SLASH;
+        case TokenType::PERCENTEQ: return TokenType::PERCENT;
+        default: assert(false && "unhandled operator"); return op;
+        }
     }
 
     void
@@ -1558,6 +1618,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
                 return fmt::format("({}{}::cz_is_same({}, {}))", x.op == TokenType::EQUAL_EQUAL ? "" : "!", namespace_name(name), generate(*x.left), generate(*x.right));
             }
+            if(const auto type = code->expression_types.at(x.uid.value); is_small_int(type))
+            {
+                return generate_wrap(type, generate(*x.left), x.op, generate(*x.right));
+            }
             return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
         });
     }
@@ -1576,13 +1640,18 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
             const auto* value = std::get_if<u64>(&static_cast<const LiteralExpression&>(*x.right).value);
             const auto type = code->expression_types.at(x.uid.value);
-            const auto max = type.kind == TypeKind::i32
-                ? static_cast<u64>(std::numeric_limits<std::int32_t>::max())
-                : static_cast<u64>(std::numeric_limits<std::int64_t>::max());
-            if(value != nullptr && type.is_int() && *value > max)
+            if(value != nullptr && type.is_int() && *value > max_int(type.kind))
             {
                 return fmt::format("std::numeric_limits<{}>::min()", type_name(type));
             }
+            if(value != nullptr && (is_small_int(type) || type.is_unsigned()))
+            {
+                return generate_constant(Integer{*value, true}, type);
+            }
+        }
+        if(const auto type = code->expression_types.at(x.uid.value); is_small_int(type))
+        {
+            return fmt::format("{}::cz_wrap<{}>(-{})", namespace_name(name), type_name(type), generate(*x.right));
         }
 
         return fmt::format("({}{})", tokentype_to_string(x.op), generate(*x.right));
@@ -1613,9 +1682,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         switch(kind)
         {
         case TypeKind::i32: return fmt::format("{}", i);
-        case TypeKind::i64: return fmt::format("std::int64_t{{{}}}", i);
-        case TypeKind::enumeration: return generate_constant(static_cast<i64>(i), code->expression_types.at(x.uid.value));
-        default: return float_literal(static_cast<double>(i), kind);
+        case TypeKind::f32: case TypeKind::f64: return float_literal(static_cast<double>(i), kind);
+        default: return generate_constant(Integer{i, false}, code->expression_types.at(x.uid.value));
         }
     }
 
@@ -1908,11 +1976,19 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                     const auto& offset = size->offset;
                     const auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
                     const auto message = describe_error(offset, fmt::format("'{}' needs to be at least 0 and fit in i32", source));
-                    arguments.emplace_back(fmt::format("{}::cz_format_size({}, {})", namespace_name(name), generate(*size), c_string_literal(message)));
+                    arguments.emplace_back(fmt::format("{}::cz_format_size({}, {})", namespace_name(name), generate_size(*size), c_string_literal(message)));
                 }
             }
             return fmt::format("::fmt::format({})", fmt::join(arguments, ", "));
         });
+    }
+
+    std::string
+    generate_size(const Expression& size)
+    {
+        // one that is too large is negative instead, and that isn't allowed either
+        const auto is_large = code->expression_types.at(size.uid.value).kind == TypeKind::u64;
+        return is_large ? fmt::format("static_cast<std::int64_t>({})", generate(size)) : generate(size);
     }
 
     /// Everything is inside of {}, so C++ evaluates it from left to right
@@ -1960,7 +2036,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         if(const auto* boolean = std::get_if<bool>(&value)) { return *boolean ? "true" : "false"; }
         if(const auto* text = std::get_if<std::string>(&value)) { return string_literal(*text); }
 
-        const auto number = std::get<i64>(value);
+        const auto& number = std::get<Integer>(value);
         if(type.kind != TypeKind::enumeration)
         {
             return fmt::format("{}{{{}}}", type_name(type), generate_int(number));

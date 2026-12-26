@@ -1,10 +1,28 @@
 // Conversions between the built in types.
 // Converting a number to a type where it doesn't fit works like static_cast in C++.
 
+export func string_from_i8(value: i8): string;
+#attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
+
+export func string_from_i16(value: i16): string;
+#attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
+
 export func string_from_i32(value: i32): string;
 #attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
 
 export func string_from_i64(value: i64): string;
+#attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
+
+export func string_from_u8(value: u8): string;
+#attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
+
+export func string_from_u16(value: u16): string;
+#attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
+
+export func string_from_u32(value: u32): string;
+#attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
+
+export func string_from_u64(value: u64): string;
 #attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
 
 export func string_from_f32(value: f32): string;
@@ -14,6 +32,7 @@ export func string_from_f64(value: f64): string;
 #attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]
 
 export func string_from_int(value: int): string { return string_from_i64(value); }
+export func string_from_uint(value: uint): string { return string_from_u64(value); }
 export func string_from_float(value: float): string { return string_from_f32(value); }
 
 export func string_from_bool(value: bool): string
@@ -22,7 +41,79 @@ export func string_from_bool(value: bool): string
     return "false";
 }
 
+export func i8_from_i16(value: i16): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_i32(value: i32): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_i64(value: i64): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_u8(value: u8): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_u16(value: u16): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_u32(value: u32): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_u64(value: u64): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_f32(value: f32): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i8_from_f64(value: f64): i8;
+#attribute [cpp(code: "return static_cast<std::int8_t>(value);")]
+
+export func i16_from_i8(value: i8): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_i32(value: i32): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_i64(value: i64): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_u8(value: u8): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_u16(value: u16): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_u32(value: u32): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_u64(value: u64): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_f32(value: f32): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i16_from_f64(value: f64): i16;
+#attribute [cpp(code: "return static_cast<std::int16_t>(value);")]
+
+export func i32_from_i8(value: i8): i32;
+#attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
+
+export func i32_from_i16(value: i16): i32;
+#attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
+
 export func i32_from_i64(value: i64): i32;
+#attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
+
+export func i32_from_u8(value: u8): i32;
+#attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
+
+export func i32_from_u16(value: u16): i32;
+#attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
+
+export func i32_from_u32(value: u32): i32;
+#attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
+
+export func i32_from_u64(value: u64): i32;
 #attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
 
 export func i32_from_f32(value: f32): i32;
@@ -31,7 +122,25 @@ export func i32_from_f32(value: f32): i32;
 export func i32_from_f64(value: f64): i32;
 #attribute [cpp(code: "return static_cast<std::int32_t>(value);")]
 
+export func i64_from_i8(value: i8): i64;
+#attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
+
+export func i64_from_i16(value: i16): i64;
+#attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
+
 export func i64_from_i32(value: i32): i64;
+#attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
+
+export func i64_from_u8(value: u8): i64;
+#attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
+
+export func i64_from_u16(value: u16): i64;
+#attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
+
+export func i64_from_u32(value: u32): i64;
+#attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
+
+export func i64_from_u64(value: u64): i64;
 #attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
 
 export func i64_from_f32(value: f32): i64;
@@ -40,19 +149,163 @@ export func i64_from_f32(value: f32): i64;
 export func i64_from_f64(value: f64): i64;
 #attribute [cpp(code: "return static_cast<std::int64_t>(value);")]
 
+export func u8_from_i8(value: i8): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_i16(value: i16): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_i32(value: i32): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_i64(value: i64): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_u16(value: u16): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_u32(value: u32): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_u64(value: u64): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_f32(value: f32): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u8_from_f64(value: f64): u8;
+#attribute [cpp(code: "return static_cast<std::uint8_t>(value);")]
+
+export func u16_from_i8(value: i8): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_i16(value: i16): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_i32(value: i32): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_i64(value: i64): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_u8(value: u8): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_u32(value: u32): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_u64(value: u64): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_f32(value: f32): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u16_from_f64(value: f64): u16;
+#attribute [cpp(code: "return static_cast<std::uint16_t>(value);")]
+
+export func u32_from_i8(value: i8): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_i16(value: i16): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_i32(value: i32): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_i64(value: i64): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_u8(value: u8): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_u16(value: u16): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_u64(value: u64): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_f32(value: f32): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u32_from_f64(value: f64): u32;
+#attribute [cpp(code: "return static_cast<std::uint32_t>(value);")]
+
+export func u64_from_i8(value: i8): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_i16(value: i16): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_i32(value: i32): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_i64(value: i64): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_u8(value: u8): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_u16(value: u16): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_u32(value: u32): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_f32(value: f32): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func u64_from_f64(value: f64): u64;
+#attribute [cpp(code: "return static_cast<std::uint64_t>(value);")]
+
+export func f32_from_i8(value: i8): f32;
+#attribute [cpp(code: "return static_cast<float>(value);")]
+
+export func f32_from_i16(value: i16): f32;
+#attribute [cpp(code: "return static_cast<float>(value);")]
+
 export func f32_from_i32(value: i32): f32;
 #attribute [cpp(code: "return static_cast<float>(value);")]
 
 export func f32_from_i64(value: i64): f32;
 #attribute [cpp(code: "return static_cast<float>(value);")]
 
+export func f32_from_u8(value: u8): f32;
+#attribute [cpp(code: "return static_cast<float>(value);")]
+
+export func f32_from_u16(value: u16): f32;
+#attribute [cpp(code: "return static_cast<float>(value);")]
+
+export func f32_from_u32(value: u32): f32;
+#attribute [cpp(code: "return static_cast<float>(value);")]
+
+export func f32_from_u64(value: u64): f32;
+#attribute [cpp(code: "return static_cast<float>(value);")]
+
 export func f32_from_f64(value: f64): f32;
 #attribute [cpp(code: "return static_cast<float>(value);")]
+
+export func f64_from_i8(value: i8): f64;
+#attribute [cpp(code: "return static_cast<double>(value);")]
+
+export func f64_from_i16(value: i16): f64;
+#attribute [cpp(code: "return static_cast<double>(value);")]
 
 export func f64_from_i32(value: i32): f64;
 #attribute [cpp(code: "return static_cast<double>(value);")]
 
 export func f64_from_i64(value: i64): f64;
+#attribute [cpp(code: "return static_cast<double>(value);")]
+
+export func f64_from_u8(value: u8): f64;
+#attribute [cpp(code: "return static_cast<double>(value);")]
+
+export func f64_from_u16(value: u16): f64;
+#attribute [cpp(code: "return static_cast<double>(value);")]
+
+export func f64_from_u32(value: u32): f64;
+#attribute [cpp(code: "return static_cast<double>(value);")]
+
+export func f64_from_u64(value: u64): f64;
 #attribute [cpp(code: "return static_cast<double>(value);")]
 
 export func f64_from_f32(value: f32): f64;

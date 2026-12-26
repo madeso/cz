@@ -1372,14 +1372,28 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     EnumInfo*
     add_enum(const EnumDeclaration& x, std::string generated_name = "")
     {
-        result->enums.emplace_back(std::make_unique<EnumInfo>(EnumInfo{result->module->name, x.name, x.offset, std::move(generated_name), x.is_bitset}));
+        result->enums.emplace_back(std::make_unique<EnumInfo>(EnumInfo
+        {
+            result->module->name, x.name, x.offset, std::move(generated_name), x.is_bitset, x.is_bitset ? TypeKind::u64 : TypeKind::i64
+        }));
         auto* info = result->enums.back().get();
 
         if(x.size)
         {
             const auto size = find_builtin_type(x.size->name);
-            if(size && size->is_int()) { info->size = size->kind; }
-            else { reporter->error(x.size->offset, fmt::format("The values in a enum can only be i32 or i64, not {}", x.size->name)); }
+            if(size.has_value() == false || size->is_int() == false)
+            {
+                reporter->error(x.size->offset, fmt::format("The values in a enum can only be a type of int, not {}", x.size->name));
+            }
+            else if(x.is_bitset && size->is_unsigned() == false)
+            {
+                const auto suggestion = x.size->name == "int" ? std::string{"uint"} : find_unsigned(size->kind).to_string();
+                reporter->error(x.size->offset, fmt::format("The values in a bitset have to be unsigned, use {} instead of {}", suggestion, x.size->name));
+            }
+            else
+            {
+                info->size = size->kind;
+            }
         }
         if(x.values.empty())
         {
@@ -1395,13 +1409,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 continue;
             }
             // something that is wrong still has to be possible to use
-            info->values.emplace_back(EnumValueInfo{value.name, value.offset, find_enum_value(value, *info).value_or(0)});
+            info->values.emplace_back(EnumValueInfo{value.name, value.offset, find_enum_value(value, *info).value_or(Integer{})});
         }
         return info;
     }
 
+    /// The type of the same size
+    static Type
+    find_unsigned(TypeKind size)
+    {
+        switch(size)
+        {
+        case TypeKind::i8: return type_from_kind(TypeKind::u8);
+        case TypeKind::i16: return type_from_kind(TypeKind::u16);
+        case TypeKind::i32: return type_from_kind(TypeKind::u32);
+        case TypeKind::i64: return type_from_kind(TypeKind::u64);
+        default: return type_from_kind(size);
+        }
+    }
+
     /// Reports the error if there is one
-    std::optional<i64>
+    std::optional<Integer>
     find_enum_value(const EnumValueDeclaration& x, const EnumInfo& info)
     {
         const auto& offset = x.value != nullptr ? x.value->offset : x.offset;
@@ -1413,41 +1441,30 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         if(is_in_range(*ret, info.size) == false)
         {
-            reporter->error(offset, fmt::format("{} doesn't fit in {}", *ret, type_from_kind(info.size).to_string()));
-            return std::nullopt;
-        }
-        if(info.is_bitset && *ret < 0)
-        {
-            reporter->error(offset, "The values in a bitset can't be negative");
+            reporter->error(offset, fmt::format("{} doesn't fit in {}", ret->to_string(), type_from_kind(info.size).to_string()));
             return std::nullopt;
         }
         return ret;
     }
 
-    static bool
-    is_in_range(i64 value, TypeKind size)
-    {
-        return size != TypeKind::i32 || (value >= std::numeric_limits<std::int32_t>::min() && value <= std::numeric_limits<std::int32_t>::max());
-    }
-
     /// One more than the last value, or the first bit after all bits that are used so far.
-    static std::optional<i64>
+    static std::optional<Integer>
     count_enum_value(const EnumInfo& info)
     {
         if(info.is_bitset == false)
         {
-            return info.values.empty() ? 0 : calculate(TokenType::PLUS, info.values.back().value, 1);
+            return info.values.empty() ? Integer{} : calculate(TokenType::PLUS, info.values.back().value, Integer::from(1));
         }
-        i64 steps = 0;
+        u64 steps = 0;
         for(auto rest = info.mask(); rest > 0; rest >>= 1)
         {
             steps += 1;
         }
-        const auto ret = calculate(TokenType::SHIFT_LEFT, 1, steps);
+        const auto ret = calculate(TokenType::SHIFT_LEFT, Integer::from(1), Integer{steps, false});
         return ret && is_in_range(*ret, info.size) ? ret : std::nullopt;
     }
 
-    std::optional<i64>
+    std::optional<Integer>
     evaluate_enum_value(const Expression& expression, const EnumInfo& info)
     {
         switch(expression.get_type())
@@ -1457,9 +1474,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::literal_expression:
             if(const auto* value = std::get_if<u64>(&static_cast<const LiteralExpression&>(expression).value))
             {
-                if(*value <= static_cast<u64>(std::numeric_limits<i64>::max())) { return static_cast<i64>(*value); }
-                reporter->error(expression.offset, fmt::format("{} doesn't fit in i64", *value));
-                return std::nullopt;
+                return Integer{*value, false};
             }
             break;
         case ExpressionType::variable_expression:
@@ -1475,15 +1490,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 if(x.op == TokenType::BANG) { break; }
                 const auto value = evaluate_enum_value(*x.right, info);
                 if(value.has_value() == false) { return std::nullopt; }
-                // the bits that aren't in the value are the same as the ones in -1 without them
-                return x.op == TokenType::MINUS ? calculate_enum_value(TokenType::MINUS, 0, *value, x.offset) : *value ^ -1;
+                if(x.op == TokenType::MINUS) { return calculate_enum_value(TokenType::MINUS, Integer{}, *value, x.offset, info); }
+                // all of the bits, except for the ones in the value
+                const auto all = type_from_kind(info.size).is_unsigned() ? Integer{max_int(info.size), false} : Integer::from(-1);
+                return calculate_enum_value(TokenType::CARET, all, *value, x.offset, info);
             }
         case ExpressionType::binary_expression:
             {
                 const auto& x = static_cast<const BinaryExpression&>(expression);
                 const auto left = evaluate_enum_value(*x.left, info);
                 const auto right = left ? evaluate_enum_value(*x.right, info) : std::nullopt;
-                return right ? calculate_enum_value(x.op, *left, *right, x.op_offset) : std::nullopt;
+                return right ? calculate_enum_value(x.op, *left, *right, x.op_offset, info) : std::nullopt;
             }
         default:
             break;
@@ -1492,8 +1509,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return std::nullopt;
     }
 
-    std::optional<i64>
-    calculate_enum_value(TokenType op, i64 left, i64 right, const Offset& offset)
+    std::optional<Integer>
+    calculate_enum_value(TokenType op, const Integer& left, const Integer& right, const Offset& offset, const EnumInfo& info)
     {
         const auto ret = calculate(op, left, right);
         if(ret.has_value() == false)
@@ -1501,7 +1518,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto is_comparison = op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL || op == TokenType::LESS
                 || op == TokenType::LESS_EQUAL || op == TokenType::GREATER || op == TokenType::GREATER_EQUAL;
             const auto name = tokentype_to_string(op);
-            reporter->error(offset, is_comparison ? fmt::format("'{}' doesn't return a int", name) : fmt::format("The result of '{}' isn't a int that fits in i64", name));
+            reporter->error(offset, is_comparison ? fmt::format("'{}' doesn't return a int", name) : fmt::format("The result of '{}' isn't a int that fits in {}", name, type_from_kind(info.size).to_string()));
         }
         return ret;
     }
@@ -3493,7 +3510,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto found_type = code->expression_types.find(expression.uid.value);
         const auto type = found_type != code->expression_types.end() ? found_type->second : Type{};
-        const auto to_value = [&type](const std::optional<i64>& value) -> std::optional<ConstantValue>
+        const auto to_value = [&type](const std::optional<Integer>& value) -> std::optional<ConstantValue>
         {
             const auto size = type.kind == TypeKind::enumeration ? type.enumeration->size : type.kind;
             const auto is_ok = value && (type.is_int() || type.kind == TypeKind::enumeration) && is_in_range(*value, size);
@@ -3511,7 +3528,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 if(const auto* boolean = std::get_if<bool>(&value)) { return *boolean; }
                 if(const auto* text = std::get_if<std::string>(&value)) { return *text; }
                 const auto* number = std::get_if<u64>(&value);
-                return number != nullptr && *number <= static_cast<u64>(std::numeric_limits<i64>::max()) ? to_value(static_cast<i64>(*number)) : std::nullopt;
+                return number != nullptr ? to_value(Integer{*number, false}) : std::nullopt;
             }
         case ExpressionType::variantname_expression:
         case ExpressionType::getproperty_expression:
@@ -3533,15 +3550,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 {
                     // the smallest int doesn't fit without the minus
                     const auto* number = std::get_if<u64>(&static_cast<const LiteralExpression&>(*x.right).value);
-                    const auto is_smallest = number != nullptr && *number == static_cast<u64>(std::numeric_limits<i64>::max()) + 1;
-                    if(is_smallest) { return to_value(std::numeric_limits<i64>::min()); }
+                    if(number != nullptr) { return to_value(Integer{*number, true}); }
                 }
                 const auto value = evaluate_constant(*x.right);
                 const auto* boolean = value ? std::get_if<bool>(&*value) : nullptr;
-                const auto* number = value ? std::get_if<i64>(&*value) : nullptr;
+                const auto* number = value ? std::get_if<Integer>(&*value) : nullptr;
                 if(x.op == TokenType::BANG && boolean != nullptr) { return *boolean == false; }
-                if(x.op == TokenType::MINUS && number != nullptr) { return to_value(calculate(TokenType::MINUS, 0, *number)); }
-                if(x.op == TokenType::TILDE && number != nullptr && type.is_bitset()) { return to_value(type.enumeration->mask() & ~*number); }
+                if(x.op == TokenType::MINUS && number != nullptr) { return to_value(calculate(TokenType::MINUS, Integer{}, *number)); }
+                if(x.op == TokenType::TILDE && number != nullptr && type.is_bitset()) { return to_value(Integer{type.enumeration->mask() & ~number->magnitude, false}); }
                 return std::nullopt;
             }
         case ExpressionType::binary_expression:
@@ -3556,10 +3572,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 {
                     return *text + std::get<std::string>(*right);
                 }
-                if(std::holds_alternative<i64>(*left) && std::holds_alternative<i64>(*right))
+                if(std::holds_alternative<Integer>(*left) && std::holds_alternative<Integer>(*right))
                 {
-                    const auto lhs = std::get<i64>(*left);
-                    const auto rhs = std::get<i64>(*right);
+                    const auto lhs = std::get<Integer>(*left);
+                    const auto rhs = std::get<Integer>(*right);
                     switch(x.op)
                     {
                     case TokenType::LESS: return lhs < rhs;
@@ -6876,12 +6892,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         const auto max = [&]() -> u64
         {
-            // negative numbers have room for one more
-            const u64 extra = is_negative ? 1 : 0;
+            if(type.is_int())
+            {
+                // negative numbers have room for one more
+                return is_negative == false ? max_int(type.kind) : type.is_unsigned() ? 0 : max_int(type.kind) + 1;
+            }
             switch(type.kind)
             {
-            case TypeKind::i32: return static_cast<u64>(std::numeric_limits<std::int32_t>::max()) + extra;
-            case TypeKind::i64: return static_cast<u64>(std::numeric_limits<std::int64_t>::max()) + extra;
             // all integers up to this can be stored without rounding
             case TypeKind::f32: return u64{1} << std::numeric_limits<float>::digits;
             case TypeKind::f64: return u64{1} << std::numeric_limits<double>::digits;
@@ -7641,6 +7658,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             report_wrong_type(*x.right, type, "a number");
             return {};
         }
+        if(type.is_unsigned())
+        {
+            reporter->error(x.offset, fmt::format("'-' can't be used with {}, it has no negative values", type.to_string()));
+            return {};
+        }
+        check_constant_overflow(x, x.op, x.offset, type, {x.right.get()});
         return type;
     }
 
@@ -7695,7 +7718,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 add_from(*x.right, *x.left);
             }
         }
-        return check_operator(x.op, x.op_offset, type);
+        const auto ret = check_operator(x.op, x.op_offset, type);
+        check_constant_overflow(x, x.op, x.op_offset, ret, {x.left.get(), x.right.get()});
+        return ret;
+    }
+
+    /// If everything is known while compiling, then a result that doesn't fit is a error (C++ compilers also complain about it).
+    void
+    check_constant_overflow(const Expression& x, TokenType op, const Offset& op_offset, const Type& type, std::initializer_list<const Expression*> values)
+    {
+        if(type.is_int() == false || std::all_of(values.begin(), values.end(), [this](const Expression* value) { return evaluate_constant(*value).has_value(); }) == false)
+        {
+            return;
+        }
+        // it isn't stored until after this
+        const auto [stored, is_new] = code->expression_types.try_emplace(x.uid.value, type);
+        const auto is_ok = evaluate_constant(x).has_value();
+        if(is_new) { code->expression_types.erase(stored); }
+        if(is_ok == false)
+        {
+            reporter->error(op_offset, fmt::format("The result of '{}' isn't a int that fits in {}", tokentype_to_string(op), type.to_string()));
+        }
     }
 
     /// `value == null`
@@ -8221,7 +8264,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 values.emplace_back(OrderedValue{size.get(), false});
                 if(x.is_template == false && size_type.is_error() == false && size_type.is_int() == false)
                 {
-                    reporter->error(size->offset, fmt::format("A width or precision needs to be a i32 or i64, but this is {}", size_type.to_string()));
+                    reporter->error(size->offset, fmt::format("A width or precision needs to be a int, but this is {}", size_type.to_string()));
                 }
             }
         }
@@ -8301,7 +8344,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return false;
         }
-        const auto kinds = {TypeKind::i64, TypeKind::f32, TypeKind::f64, TypeKind::boolean, TypeKind::string};
+        const auto kinds = {TypeKind::i64, TypeKind::u64, TypeKind::f32, TypeKind::f64, TypeKind::boolean, TypeKind::string};
         return std::all_of(kinds.begin(), kinds.end(), [&](TypeKind kind)
         {
             const auto variant = fields[0].type.onion->find_variant(std::string{template_variant_name(kind)});
@@ -10236,7 +10279,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     /// The value of `A | B`, or nullopt if it isn't only names of values in the bitset.
-    static std::optional<i64>
+    static std::optional<Integer>
     find_bits(const Expression& expression, const EnumInfo& bitset)
     {
         const auto& x = skip_grouping(expression);
@@ -10791,7 +10834,7 @@ find_main(const CheckedModule& module, Reporter* reporter)
             ret = nullptr;
         }
         const auto& type = function->return_type;
-        if(type.is_error() == false && type.kind != TypeKind::nothing && type.is_int() == false)
+        if(type.is_error() == false && type.kind != TypeKind::nothing && type.kind != TypeKind::i32 && type.kind != TypeKind::i64)
         {
             reporter->error(offset, "'main' can only return i32, i64 or nothing");
             ret = nullptr;

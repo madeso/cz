@@ -22,6 +22,7 @@ func text_from_value(value: TemplateValue): string
     switch(value)
     {
         case Int(x): return f"{x.value}";
+        case UInt(x): return f"{x.value}";
         case F32(x): return f"{x.value}";
         case F64(x): return f"{x.value}";
         case Bool(x): return f"{x.value}";

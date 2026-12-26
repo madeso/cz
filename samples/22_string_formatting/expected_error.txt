@@ -1,1 +1,1 @@
-main.cz:79:22: 'negative' needs to be at least 0 and fit in i32
+main.cz:80:22: 'negative' needs to be at least 0 and fit in i32

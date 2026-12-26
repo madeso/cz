@@ -875,18 +875,18 @@ TEST_CASE("cpp generator nullish", "[cpp_generator]")
 
 TEST_CASE("generate enums", "[generator]")
 {
-    const auto checked = check_files({{"main.cz", "enum A: i32 { X, Low = -2147483648 } enum #bitset B { X, Y, All = X | Y } func f(a: A, b: B): bool { let c = b | .Y; return a == .Low && ~c != B.All; } func main() { _ = f(.X, b: 0); _ = B.X #as int; }"}});
+    const auto checked = check_files({{"main.cz", "enum A: i32 { X, Low = -2147483648 } enum #bitset B { X, Y, All = X | Y } func f(a: A, b: B): bool { let c = b | .Y; return a == .Low && ~c != B.All; } func main() { _ = f(.X, b: 0); _ = B.X #as u64; }"}});
     CHECK(StringEq(checked.errors, {}));
     const auto files = cz::generate_cpp(checked.checked);
     const auto& header = files[files.size() - 2].content;
     const auto& source = files.back().content;
 
     CHECK(header.find("enum class A : std::int32_t\n    {\n        X = 0,\n        Low = -2147483648,\n    };") != std::string::npos);
-    CHECK(header.find("enum class B : std::int64_t\n    {\n        X = 1,\n        Y = 2,\n        All = 3,\n    };\n    constexpr B operator|") != std::string::npos);
+    CHECK(header.find("enum class B : std::uint64_t\n    {\n        X = 1,\n        Y = 2,\n        All = 3,\n    };\n    constexpr B operator|") != std::string::npos);
     // only the bits with a name
-    CHECK(header.find("return static_cast<B>(~static_cast<std::int64_t>(value) & 3);") != std::string::npos);
+    CHECK(header.find("return static_cast<B>(~static_cast<std::uint64_t>(value) & std::uint64_t{3});") != std::string::npos);
     CHECK(header.find("operator|(A") == std::string::npos);
-    CHECK(source.find("static_cast<std::int64_t>(cz_main::B::X)") != std::string::npos);
+    CHECK(source.find("static_cast<std::uint64_t>(cz_main::B::X)") != std::string::npos);
 }
 
 
@@ -906,7 +906,7 @@ TEST_CASE("generate switch", "[generator]")
     CHECK(number.find("case std::int64_t{2}:\n") != std::string::npos);
     CHECK(generate("switch(a) { case X: r = 1; break; case Y: break; }").find("case cz_main::A::Y:") != std::string::npos);
     // C++ compilers warn about a combination
-    CHECK(generate("switch(b) { case X | Y: r = 1; break; default: break; }").find("switch(static_cast<std::int64_t>(b))") != std::string::npos);
+    CHECK(generate("switch(b) { case X | Y: r = 1; break; default: break; }").find("switch(static_cast<std::uint64_t>(b))") != std::string::npos);
 
     // and otherwise the value is stored
     const auto text = generate("switch(s) { case \"a\": case \"b\": r = 1; break; default: r = 2; break; }");
@@ -918,4 +918,26 @@ TEST_CASE("generate switch", "[generator]")
     const auto condition = generate("while(r < 9) { switch(i) { #case $ > 1: if(r == 2) { break; } r = 3; break; default: r = 9; break; } r += 1; }");
     CHECK(condition.find("switch(") == std::string::npos);
     CHECK(condition.find("goto cz_break_") != std::string::npos);
+}
+
+
+TEST_CASE("generate int types", "[generator]")
+{
+    const auto checked = check_files({{"main.cz", "const largest: u64 = 18446744073709551615; const smallest: i8 = -128; enum #bitset A: u8 { X, Y } func f(a: u8, b: u8, c: u32): bool { var d = a * b; d += 1; return a + b == d && c + 1 == c && ~A.X == .Y; } func main() { let i: i16 = -5; let j = -i; _ = f(1, b: 2, c: 3) || j == i; _ = largest; _ = smallest; }"}});
+    CHECK(StringEq(checked.errors, {}));
+    const auto files = cz::generate_cpp(checked.checked);
+    const auto& header = files[files.size() - 2].content;
+    const auto& source = files.back().content;
+
+    CHECK(header.find("largest = std::uint64_t{18446744073709551615u};") != std::string::npos);
+    CHECK(header.find("smallest = std::numeric_limits<std::int8_t>::min();") != std::string::npos);
+    CHECK(header.find("(~static_cast<std::uint8_t>(value) & std::uint8_t{3})") != std::string::npos);
+    // C++ calculates with int for the small ones, and that isn't large enough for a u16 * u16
+    CHECK(source.find("d = cz_main::cz_wrap<std::uint8_t>(std::uint32_t{1} * a * b);") != std::string::npos);
+    CHECK(source.find("cz_value_1 = cz_main::cz_wrap<std::uint8_t>(cz_value_1 + cz_value_0);") != std::string::npos);
+    CHECK(source.find("(cz_main::cz_wrap<std::uint8_t>(a + b) == d)") != std::string::npos);
+    CHECK(source.find("((c + std::uint32_t{1}) == c)") != std::string::npos);
+    CHECK(source.find("i = std::int16_t{-5};") != std::string::npos);
+    CHECK(source.find("j = cz_main::cz_wrap<std::int16_t>(-i);") != std::string::npos);
+    CHECK(source.find("constexpr T cz_wrap(Result result)") != std::string::npos);
 }

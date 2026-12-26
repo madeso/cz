@@ -20,13 +20,16 @@ proc variables()
 
 | Type | |
 | --- | --- |
-| `i32`, `i64` | integers, `int` is another name for `i64` |
+| `i8`, `i16`, `i32`, `i64` | integers, `int` is another name for `i64` |
+| `u8`, `u16`, `u32`, `u64` | unsigned integers, they are never negative, `uint` is another name for `u64` |
 | `f32`, `f64` | floating point numbers, `float` is another name for `f32` |
 | `bool` | `true` or `false` |
 | `string` | text, `+` joins two strings |
 
 - A number in the code gets the type that is needed, so `let c: i32 = 3;` works. Without anything to go on `3` is a `int` and `3.0` is a `float`.
 - Everything else needs a function from the `convert` module, like `i64_from_i32` or `string_from_int`.
+- A unsigned number that gets too large (or less than 0) starts over from the other end, so a `u8` with 255 is 0 after `+= 1`. `-x` is a error for unsigned types.
+- If everything is known while compiling, then a result that doesn't fit is a error. `let c: u8 = 200 + 100;` is one of those.
 - A variable always has a value.
 - The operators are the ones from C: `+ - * / %`, `== != < <= > >=`, `&& || !` and `= += -= *= /= %=`. There is no `++`, and a assignment isn't a value.
 

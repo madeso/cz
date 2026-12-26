@@ -31,7 +31,8 @@ A t-string is a `Template`. Nothing is formatted, instead the text and the value
 ```c
 export enum union TemplateValue
 {
-    Int { value: i64 },
+    Int { value: i64 }, // all of the signed ones
+    UInt { value: u64 }, // and the unsigned ones
     F32 { value: f32 },
     F64 { value: f64 },
     Bool { value: bool },

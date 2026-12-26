@@ -186,7 +186,7 @@ proc enums()
 ```
 
 - A value that isn't specified is one more than the one before it. In a `#bitset` it is the next free bit.
-- The values are `i64`, or `i32` with `enum Color: i32 { ... }`.
+- The values are `i64`, and `u64` in a `#bitset`. Use `enum Color: u8 { ... }` for another type, but a `#bitset` can only be unsigned.
 - A enum isn't a number, so it has to be converted with `#as int`. A number can't be converted to a enum, use a `switch` for that.
 - A `#bitset` has `|`, `&`, `^` and `~`. Nothing else has them, not even `int`.
 

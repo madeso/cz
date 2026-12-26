@@ -135,7 +135,7 @@ struct CheckedCode
     std::unordered_map<u64, const StructInfo*> struct_literals;
     std::unordered_map<u64, Conversion> conversions;
     std::unordered_map<u64, VariantAccess> variant_accesses; // from a.b, where a is the union
-    std::unordered_map<u64, i64> enum_values; // from `Enum.Name` and `.Name`
+    std::unordered_map<u64, Integer> enum_values; // from `Enum.Name` and `.Name`
     std::unordered_map<u64, std::vector<ConstantValue>> tested_values; // from #values, the type is in collections
     std::unordered_map<u64, std::size_t> variant_tests; // from a == .Variant to the index of the variant
 

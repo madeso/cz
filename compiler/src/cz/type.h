@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "cz/constant.h"
 #include "cz/source.h"
 #include "cz/syntax.h"
 
@@ -24,7 +25,9 @@ enum class TypeKind
 {
     error, // something is wrong and it is already reported
     nothing, // no return value
-    i32, i64, f32, f64,
+    i8, i16, i32, i64,
+    u8, u16, u32, u64,
+    f32, f64,
     boolean,
     string,
     structure,
@@ -48,7 +51,8 @@ struct Type
     Type underlying() const;
 
     bool is_error() const;
-    bool is_int() const;
+    bool is_int() const; // both signed and unsigned
+    bool is_unsigned() const;
     bool is_float() const;
     bool is_number() const;
     bool is_bitset() const;
@@ -189,7 +193,7 @@ struct EnumValueInfo
 {
     std::string name;
     Offset offset;
-    i64 value;
+    Integer value;
 };
 
 /// `enum Name {}` or `enum #bitset Name {}`
@@ -200,7 +204,7 @@ struct EnumInfo
     Offset offset;
     std::string generated_name; // set if the name can't be used in the generated code
     bool is_bitset;
-    TypeKind size = TypeKind::i64; // or i32
+    TypeKind size; // any type of int, but it is always unsigned for a bitset
     std::vector<EnumValueInfo> values = {}; // several could have the same value
 
     bool is_local() const;
@@ -208,10 +212,10 @@ struct EnumInfo
     const EnumValueInfo* find_value(const std::string& value_name) const;
 
     /// The first one with the value, or null
-    const EnumValueInfo* find_first(i64 value) const;
+    const EnumValueInfo* find_first(const Integer& value) const;
 
     /// All bits that are used by the values
-    i64 mask() const;
+    cz::u64 mask() const;
 };
 
 /// `type Name = type;` or `alias Name = type;`
@@ -225,6 +229,10 @@ struct TypedefInfo
     Type type; // what it was declared as, this could also be a strong typedef
     std::vector<Type> arguments = {}; // only if this is made from a generic typedef
 };
+
+/// The largest value of a type of int
+u64 max_int(TypeKind kind);
+bool is_in_range(const Integer& value, TypeKind kind);
 
 Type type_from_kind(TypeKind kind);
 Type type_from_struct(const StructInfo* structure);

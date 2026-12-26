@@ -50,6 +50,12 @@ namespace
         };
         add(cz::TypeKind::i32, is_ok_in_fmt(format, std::int32_t{65}));
         add(cz::TypeKind::i64, is_ok_in_fmt(format, cz::i64{65}));
+        add(cz::TypeKind::i8, is_ok_in_fmt(format, std::int8_t{65}));
+        add(cz::TypeKind::i16, is_ok_in_fmt(format, std::int16_t{65}));
+        add(cz::TypeKind::u8, is_ok_in_fmt(format, std::uint8_t{65}));
+        add(cz::TypeKind::u16, is_ok_in_fmt(format, std::uint16_t{65}));
+        add(cz::TypeKind::u32, is_ok_in_fmt(format, std::uint32_t{65}));
+        add(cz::TypeKind::u64, is_ok_in_fmt(format, cz::u64{65}));
         add(cz::TypeKind::f32, is_ok_in_fmt(format, 1.5f));
         add(cz::TypeKind::f64, is_ok_in_fmt(format, 1.5));
         add(cz::TypeKind::boolean, is_ok_in_fmt(format, true));

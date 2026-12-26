@@ -130,7 +130,8 @@ template_variant_name(TypeKind kind)
 {
     switch(kind)
     {
-    case TypeKind::i32: case TypeKind::i64: return "Int";
+    case TypeKind::i8: case TypeKind::i16: case TypeKind::i32: case TypeKind::i64: return "Int";
+    case TypeKind::u8: case TypeKind::u16: case TypeKind::u32: case TypeKind::u64: return "UInt";
     case TypeKind::f32: return "F32";
     case TypeKind::f64: return "F64";
     case TypeKind::boolean: return "Bool";
@@ -157,7 +158,7 @@ find_format_error(const FormatSpec& spec, const Type& type)
         return fmt::format("{} can't be used to format a {}, only {}", part, type.to_string(), types);
     };
 
-    if(spec.sign != '\0' && type.is_number() == false) { return explain(fmt::format("The sign '{}'", spec.sign), "numbers"); }
+    if(spec.sign != '\0' && (type.is_number() == false || type.is_unsigned())) { return explain(fmt::format("The sign '{}'", spec.sign), "numbers that could be negative"); }
     for(const auto& [is_used, name]: {std::pair{spec.is_alternate, "'#'"}, std::pair{spec.has_zero, "'0' before the width"}, std::pair{spec.is_localized, "'L'"}})
     {
         if(is_used && is_string) { return explain(name, "numbers and bool"); }
@@ -170,9 +171,9 @@ find_format_error(const FormatSpec& spec, const Type& type)
     case '\0':
         return "";
     case 'd': case 'x': case 'X': case 'o': case 'b': case 'B':
-        return type.is_int() || is_bool ? "" : explain(name, "i32, i64 and bool");
+        return type.is_int() || is_bool ? "" : explain(name, "ints and bool");
     case 'c':
-        return type.is_int() ? "" : explain(name, "i32 and i64");
+        return type.is_int() ? "" : explain(name, "ints");
     case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G':
         return type.is_float() ? "" : explain(name, "f32 and f64");
     case 's':
