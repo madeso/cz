@@ -226,13 +226,18 @@ struct Parser
                 continue;
             }
             auto function_attributes = parse_attributes();
+            const auto is_static = match({TokenType::STATIC});
             if(match({TokenType::FUNC, TokenType::PROC}))
             {
-                if(auto function = parse_struct_function(std::move(function_attributes)))
+                if(auto function = parse_struct_function(std::move(function_attributes), is_static))
                 {
                     ret.functions.emplace_back(std::move(*function));
                 }
                 continue;
+            }
+            if(is_static)
+            {
+                throw error(peek().offset, fmt::format("Expected func or proc after static but found {}", token_to_string(peek())));
             }
             if(function_attributes.empty() == false)
             {
@@ -252,7 +257,7 @@ struct Parser
 
     /// Returns nullopt if there is a error before the body. The rest of the struct can still be used.
     std::optional<FunctionDeclaration>
-    parse_struct_function(std::vector<Attribute> attributes)
+    parse_struct_function(std::vector<Attribute> attributes, bool is_static)
     {
         // the function would otherwise take the errors in the fields before it
         const auto before = previous().offset.start;
@@ -271,7 +276,13 @@ struct Parser
         std::optional<FunctionDeclaration> ret;
         try
         {
+            if(is_static && check(TokenType::MUT))
+            {
+                error(peek().offset, "A static function has no this, so it can't have mut before the name");
+                advance();
+            }
             ret = parse_function(std::move(attributes), false, true);
+            ret->is_static = is_static;
         }
         catch(const ParseError&)
         {
@@ -331,7 +342,7 @@ struct Parser
     FieldDeclaration
     parse_field()
     {
-        if(check(TokenType::FUNC) || check(TokenType::PROC))
+        if(check(TokenType::FUNC) || check(TokenType::PROC) || check(TokenType::STATIC))
         {
             throw error(peek().offset, "Only structs declared with struct and a name can have functions");
         }
@@ -788,6 +799,14 @@ struct Parser
             index += 1;
         }
         return is_type(TokenType::LEFT_BRACE);
+    }
+
+    /// Is there a function in a generic type here? Like `Name<T>.function`
+    bool
+    is_at_generic_type() const
+    {
+        const auto end = is_type(1, TokenType::LESS) ? find_type_arguments_end(current + 1) : std::nullopt;
+        return end && *end + 1 < tokens.size() && tokens[*end].type == TokenType::DOT && tokens[*end + 1].type == TokenType::IDENTIFIER;
     }
 
     std::vector<Attribute>
@@ -1556,6 +1575,16 @@ struct Parser
                 const auto start = type.offset;
                 consume(TokenType::LEFT_BRACE, "Expected '{' after struct name");
                 return parse_struct_literal(start, std::move(type));
+            }
+
+            if(is_at_generic_type())
+            {
+                const auto& generic = advance();
+                auto type = TypeName{"", std::string{generic.lexeme}, generic.offset};
+                type.arguments = parse_type_arguments();
+                type.offset = offset_start_end(type.offset, previous_offset());
+                const auto offset = type.offset;
+                return std::make_shared<TypeExpression>(offset, new_expr(), std::move(type));
             }
 
             const auto& name = advance();

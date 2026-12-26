@@ -44,6 +44,33 @@ proc count()
 
 This is only syntax sugar for a function where the first argument is called `this`. Fields always need `this.` before them.
 
+A `static` function has no `this`, and is called on the type. There are no constructors, so this is a common way to create something:
+
+```c
+struct Point
+{
+    x: int;
+    y: int;
+
+    static func origin(): Point { return Point{x: 0, y: 0}; }
+}
+
+struct Box<T>
+{
+    value: T;
+
+    static func of(value: T): Box<T> { return Box<T>{value: value}; }
+}
+
+proc create()
+{
+    let point = Point.origin();
+    let box = Box.of(point.x); // the same as Box<int>.of(point.x)
+    print(string_from_int(box.value));
+    _ = point.origin(); // error: origin is static, write Point.origin()
+}
+```
+
 See {{<link "functions on objects.md">}}.
 
 ## Extending a struct

@@ -686,3 +686,17 @@ TEST_CASE("generate compare pointers", "[generator]")
         CHECK(source.find("cz_is_same") == std::string::npos);
     }
 }
+
+
+TEST_CASE("generate static functions", "[generator]")
+{
+    // same(a: A) and same() would be the same function in C++ if they had the same name
+    const auto files = generate({{"main.cz",
+        "struct A { x: int; static func make(x: int): A { return A{x: x}; } func same(): int { return this.x; } static func same(a: A): int { return a.same(); } } "
+        "func main() { _ = A.same(A.make(1)); }"
+    }});
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("cz_main::cz_static_A_same(cz_main::cz_static_A_make(std::int64_t{1}))") != std::string::npos);
+    CHECK(source.find("return cz_main::cz_method_A_same(a);") != std::string::npos);
+}

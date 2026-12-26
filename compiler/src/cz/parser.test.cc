@@ -401,3 +401,25 @@ TEST_CASE("parser owning pointers", "[parser]")
         "({} (= (get _) (&& (as (get a) int&) (get b))) (let d:int& (get a)) (let e (as (get a) int*&)))))"
     ));
 }
+
+
+TEST_CASE("parser static functions", "[parser]")
+{
+    const auto parsed = parse("struct S { static func f(static a: int) {} } func g() { S.f(static: 1); S<int, A&>.f(); let c = a < b; a < b > c; }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast,
+        "(module (struct S (func static f (params static a:int) ({}))) (func g (params) ({} "
+        "(expr (call (. (get S) f) static:1)) (expr (call (. (type S<int, A&>) f))) (let c (< (get a) (get b))) (expr (> (< (get a) (get b)) (get c))))))"
+    ));
+
+    CHECK(StringEq(parse("struct S { static proc mut f() {} }").errors, {"main.cz:1:24 A static function has no this, so it can't have mut before the name"}));
+    CHECK(StringEq(parse("func f(): struct { static func g() {} } {}").errors, {"main.cz:1:20 Only structs declared with struct and a name can have functions", "main.cz:1:39 Expected a declaration but found '}'"}));
+}
+
+
+TEST_CASE("parser static is a keyword", "[parser]")
+{
+    CHECK(StringEq(parse("func f() { let static = 1; }").errors, {"main.cz:1:16 Expected variable name but found 'static'"}));
+    CHECK(StringEq(parse("struct S { static: int; }").errors, {"main.cz:1:18 Expected func or proc after static but found ':'"}));
+    CHECK(StringEq(parse("static func f() {}").errors, {"main.cz:1:1 Expected a declaration but found 'static'"}));
+}

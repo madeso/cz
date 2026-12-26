@@ -247,6 +247,22 @@ has_this(const UnnamedCall& call, const std::vector<std::size_t>& parameters, co
 }
 
 
+/// Can other modules use the function, if they import it or the struct it is in?
+bool
+is_exported(const Module& module, const FunctionInfo& function)
+{
+    if(function.structure == nullptr)
+    {
+        return function.declaration->is_exported;
+    }
+    // the static functions in generic and local structs aren't suggested
+    return function.structure->is_local() == false && function.structure->arguments.empty() && std::any_of
+    (
+        module.structs.begin(), module.structs.end(), [&function](const StructDeclaration& x) { return x.is_exported && x.name == function.structure->name; }
+    );
+}
+
+
 struct Suggestion
 {
     const FunctionInfo* function;
@@ -280,10 +296,10 @@ find_suggestions
 
         for(const auto& function: module->functions)
         {
-            const auto is_member = function->structure != nullptr;
+            const auto is_member = function->has_this();
             const auto needs_import = is_member == false && unnamed.usable.contains(function.get()) == false;
-            const auto can_import = function->declaration->is_exported && creates_cycle == false && options.not_imported;
-            const auto is_main = is_member == false && function->declaration->name == "main";
+            const auto can_import = is_exported(*module->module, *function) && creates_cycle == false && options.not_imported;
+            const auto is_main = function->structure == nullptr && function->declaration->name == "main";
             const auto is_made = function->type_arguments.empty() == false; // from a generic function
             if(is_main || is_made || (needs_import && can_import == false))
             {
@@ -351,7 +367,9 @@ requirements_to_string(const Suggestion& suggestion, const Module& module)
 
     if(suggestion.needs_import)
     {
-        requirements.emplace_back(fmt::format("it is imported from '{}'", suggestion.function->module_name));
+        const auto* structure = suggestion.function->structure;
+        const auto name = structure != nullptr ? structure->name : "it";
+        requirements.emplace_back(fmt::format("{} is imported from '{}'", name, suggestion.function->module_name));
     }
 
     if(suggestion.functions_to_change.empty() == false)
@@ -382,7 +400,7 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
     std::vector<std::string> parameters;
     std::vector<std::string> arguments;
     std::vector<std::string> names;
-    const std::size_t first_parameter = function.structure != nullptr ? 1 : 0;
+    const std::size_t first_parameter = function.has_this() ? 1 : 0;
     for(std::size_t index = 0; index < function.parameters.size(); index += 1)
     {
         const auto& parameter = function.parameters[index];
@@ -399,7 +417,7 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
         arguments[suggestion.parameters[index]] = names[suggestion.parameters[index]] + (argument.is_mutable ? "mut " : "") + argument.text;
     }
 
-    if(function.structure != nullptr)
+    if(function.has_this())
     {
         const auto given = std::find(suggestion.parameters.begin(), suggestion.parameters.end(), std::size_t{0});
         const auto& text = call.arguments[static_cast<std::size_t>(given - suggestion.parameters.begin())].text;
@@ -416,6 +434,17 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
                 function.declaration->kind == FunctionKind::func, (function.parameters[0].is_mutable ? "mut " : "") + name,
                 parameters, function.return_type
             )
+        );
+    }
+
+    if(function.structure != nullptr)
+    {
+        const auto type = type_from_struct(function.structure).to_string();
+        return fmt::format
+        (
+            "could be {}.{}({}){}, declared in {} as: static {}",
+            type, name, fmt::join(arguments, ", "), requirements_to_string(suggestion, module), type,
+            declaration_to_string(function.declaration->kind == FunctionKind::func, name, parameters, function.return_type)
         );
     }
 

@@ -57,6 +57,7 @@ keyword_or_identifier(std::string_view str)
         {"null", TokenType::NULL_VALUE},
         {"proc", TokenType::PROC},
         {"return", TokenType::RETURN},
+        {"static", TokenType::STATIC},
         {"struct", TokenType::STRUCT},
         {"switch", TokenType::SWITCH},
         {"true", TokenType::TRUE},

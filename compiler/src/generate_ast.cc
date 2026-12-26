@@ -343,6 +343,13 @@ write_code
                 }
             },
             {
+                // `name<arguments>`, what a static function is called on. Without the arguments it is a variable.
+                "Type",
+                {
+                    {"TypeName", "type"}
+                }
+            },
+            {
                 "GetProperty",
                 {
                     {"Expression", "object"},

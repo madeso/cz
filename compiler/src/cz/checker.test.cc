@@ -1908,3 +1908,97 @@ TEST_CASE("checker compare pointers", "[checker]")
         CHECK(StringEq(check(code), errors));
     }
 }
+
+
+TEST_CASE("checker static functions", "[checker]")
+{
+    const std::string start =
+        "struct A { x: int; static func make(x: int): A { return A{x: x}; } func same(): int { return this.x; } static func same(a: A): int { return a.same(); } "
+        "static func a_only(): int { return 1; } } struct B #extend A { static func make(x: int): B { return B{x: x}; } } alias Other = A; enum union U { E {} } "
+        "struct G<T> { value: T; static func of(value: T): G<T> { return G<T>{value: value}; } }\nfunc make<T>(_: G<T>): T { return T.make(2); } ";
+    const auto check = [&start](const std::string& code) { return check_errors(start + "func main() { " + code + " }"); };
+
+    CHECK(StringEq(check("let a: A = A.make(1); let b: B = B.make(1); _ = a.same() + A.same(a) + b.same() + Other.make(1).x; 1 |> A.make($);"), {}));
+    CHECK(StringEq(check("_ = G<int>.of(1).value + G<G<int>>.of(G<int>.of(1)).value.value + make(G<A>.of(A.make(1))).x;"), {}));
+    CHECK(StringEq(check("struct L { static func f(): int { return 1; } } _ = L.f();"), {}));
+    // variables are found before types
+    CHECK(StringEq(check("let A = B.make(1); _ = A.same();"), {}));
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        {"A.make(1).make(2);", {"main.cz:2:72 'make' is static, write A.make() to call it"}},
+        {"A.make(1) |> $.a_only();", {"main.cz:2:77 'a_only' is static, write A.a_only() to call it"}},
+        {"B.a_only();", {"main.cz:2:64 'a_only' is in the extended struct, write A.a_only() to call it"}},
+        {"B.same();", {"main.cz:2:64 'same' isn't static, so it has to be called on a value and not on a type", "main.cz:1:73 note: declared here"}},
+        {"A.nope();", {"main.cz:2:64 There is no static function named 'nope' in A"}},
+        {"U.nope();", {"main.cz:2:64 There is no static function named 'nope' in U"}},
+        {"int.nope();", {"main.cz:2:66 There is no static function named 'nope' in i64"}},
+        {"G<int, int>.of(1);", {"main.cz:2:62 'G' needs 1 type argument(s) but got 2"}},
+        {"let a = A.make;", {"main.cz:2:72 'make' is a function, add () after it to call it"}},
+        {"let a = A.x;", {"main.cz:2:70 'A' is a type, so it has no value"}},
+        {"let a = A;", {"main.cz:2:70 'A' is a type, so it has no value"}},
+        {"const a = A.make(1);", {"main.cz:2:72 A const can't call functions"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+
+    CHECK(StringEq(check_errors("struct A { x: int; static func f(): int { return this.x; } static func g(): int { return f(); } } func main() {}"),
+    {
+        "main.cz:1:50 'this' can't be used in a static function",
+        "main.cz:1:90 There is no function named 'f', write A.f() to call the one in the struct"
+    }));
+    CHECK(StringEq(check_errors("struct A { func f(x: int) {} static func f(y: int) {} } func main() {}"),
+    {
+        "main.cz:1:42 'f(_:)' is already declared in 'A', functions with the same name need different argument names", "main.cz:1:17 note: declared here"
+    }));
+    // a proc without mut can still be impure
+    CHECK(StringEq(check_errors("struct A { static proc f() { p(); } } [cpp(code: \"\")] proc p(); func main() { A.f(); }"),
+        {"main.cz:1:79 func 'main' can't call proc 'A.f', since it affects more than its arguments", "main.cz:1:24 note: 'A.f' calls 'p'"}));
+    CHECK(StringEq(check_files({{"main.cz", "struct A { static func f() {} static func g() {} } func main() { A.f(); }"}}).warnings, {"main.cz:1:43 The func 'A.g' is never used"}));
+}
+
+
+TEST_CASE("checker static functions find the type arguments", "[checker]")
+{
+    const std::string start =
+        "struct G<T> { value: T; static func of(value: T): G<T> { return G<T>{value: value}; } static func two(a: T, b: T): G<T> { return G.of(b); } "
+        "static func none(): int { return 1; } func get(): T { return this.value; } } enum union U<T> { E {} } "
+        "struct P<A, B> { a: A; b: B; static func make(a: A, b: B): P<A, B> { return P<A, B>{a: a, b: b}; } static func never(a: A): P<A, B> { return P<A, B>.never(a); } }\n";
+    const auto check = [&start](const std::string& code) { return check_errors(start + "func main() { " + code + " }"); };
+
+    const std::string correct[] =
+    {
+        "let g: G<int> = G.of(1); _ = g.get() + G.of(G.of(2)).value.value + (3 |> G.of($)).value;",
+        "let g: G<f64> = G.two(1, b: 2.5); _ = g;",
+        // from how the result is used
+        "let g: G<i32> = G.of(1); let p: P<int, bool> = P.never(1); _ = g; _ = p;"
+    };
+    for(const auto& code: correct)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), {}));
+    }
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        {"G.none();",
+        {
+            "main.cz:2:15 Can't find out what 'T' is in 'none' from the arguments, or from how the result is used",
+            "main.cz:1:10 note: declared here", "main.cz:2:15 note: or add the type arguments before the ."
+        }},
+        {"G.two(1, b: true);", {"main.cz:2:27 Expected i64 but found bool"}},
+        {"G.get();", {"main.cz:2:17 'get' isn't static, so it has to be called on a value and not on a type", "main.cz:1:184 note: declared here"}},
+        {"G.nope();", {"main.cz:2:17 There is no static function named 'nope' in G"}},
+        {"U.nope();", {"main.cz:2:17 There is no static function named 'nope' in U"}},
+        {"let a = G.of;", {"main.cz:2:25 'of' is a function, add () after it to call it"}},
+        {"let a = G.value;", {"main.cz:2:23 'G' is a type, so it has no value"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+}

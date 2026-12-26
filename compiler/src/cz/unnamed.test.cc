@@ -461,3 +461,25 @@ TEST_CASE("unnamed calls with the same name", "[unnamed]")
         "main.cz:3:12 note: no function matches, it could be declared as: proc f(by by: bool)"
     }));
 }
+
+
+TEST_CASE("unnamed finds static functions", "[unnamed]")
+{
+    CHECK(StringEq(check_unnamed("struct A { static func f(a: bool, b: int): A { return A{}; } }", "let a: A = .(true, 2);"),
+    {
+        "main.cz:3:12 The function to call isn't decided",
+        "main.cz:1:24 note: could be A.f(true, b: 2), declared in A as: static func f(a: bool, b: i64): A"
+    }));
+
+    // the struct needs to be imported
+    const auto other = check_files
+    ({
+        {"main.cz", "from other import make; func main() { let a = make(); let b = .(a, true); }"},
+        {"other.cz", "export struct A { static func f(a: A, b: bool): int { return 1; } } struct B { static func f(a: A, b: bool): int { return 1; } } export func make(): A { return A{}; }"}
+    });
+    CHECK(StringEq(other.errors,
+    {
+        "main.cz:1:63 The function to call isn't decided",
+        "other.cz:1:31 note: could be A.f(a, b: true) if A is imported from 'other', declared in A as: static func f(a: A, b: bool): i64"
+    }));
+}

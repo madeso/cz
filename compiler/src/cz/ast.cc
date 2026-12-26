@@ -235,7 +235,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_function(const FunctionDeclaration& x)
     {
-        std::vector<std::string> children = {(x.is_this_mutable ? "mut " : "") + x.name + type_parameters_to_string(x.type_parameters)};
+        std::vector<std::string> children = {(x.is_static ? "static " : x.is_this_mutable ? "mut " : "") + x.name + type_parameters_to_string(x.type_parameters)};
 
         std::vector<std::string> parameters;
         for(const auto& parameter: x.parameters)
@@ -476,6 +476,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_variable_expression(const VariableExpression& x) override
     {
         return parenthesize("get", {x.name});
+    }
+
+    std::string
+    on_type_expression(const TypeExpression& x) override
+    {
+        return parenthesize("type", {type_to_string(x.type)});
     }
 
     std::string

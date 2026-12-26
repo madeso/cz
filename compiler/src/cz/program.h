@@ -113,6 +113,7 @@ struct FunctionDeclaration
     std::optional<std::string> syntax_error; // the function can't be used, but it is known that it exists
     std::vector<FunctionHint> hints = {};
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
+    bool is_static = false; // only for functions in a struct, there is no this
 };
 
 /// The content of a single file.

@@ -100,7 +100,7 @@ function_name(const FunctionInfo& x)
 
     const auto& declaration = *x.declaration;
     auto ret = x.structure != nullptr
-        ? fmt::format("cz_method_{}_{}", encode_name(x.structure->name), encode_name(declaration.name))
+        ? fmt::format("cz_{}_{}_{}", declaration.is_static ? "static" : "method", encode_name(x.structure->name), encode_name(declaration.name))
         : x.type_arguments.empty() == false ? "cz_generic_" + encode_name(declaration.name)
         : cpp_name(declaration.name);
 

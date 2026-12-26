@@ -1343,7 +1343,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->mark_as_failed(describe_error(offset, "This depends on something that has a error"));
             return {};
         }
+        return find_or_make_type(generic, std::move(arguments), offset);
+    }
 
+    Type
+    find_or_make_type(GenericInfo* generic, std::vector<Type> arguments, const Offset& offset)
+    {
         for(const auto& [known, type]: generic->types)
         {
             if(known == arguments)
@@ -1530,7 +1535,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     /// Is something in the type decided by the types that aren't known?
     static bool
-    is_using_unknown(const FunctionDeclaration& declaration, const TypeName& type, const TypeArguments& known)
+    is_using_unknown(const std::vector<TypeParameter>& parameters, const TypeName& type, const TypeArguments& known)
     {
         if(type.kind != TypeNameKind::named)
         {
@@ -1539,15 +1544,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         const auto is_unknown = type.scope.empty() && known.contains(type.name) == false && std::any_of
         (
-            declaration.type_parameters.begin(), declaration.type_parameters.end(), [&type](const TypeParameter& x) { return x.name == type.name; }
+            parameters.begin(), parameters.end(), [&type](const TypeParameter& x) { return x.name == type.name; }
         );
         return is_unknown
-            || std::any_of(type.arguments.begin(), type.arguments.end(), [&](const TypeName& x) { return is_using_unknown(declaration, x, known); });
+            || std::any_of(type.arguments.begin(), type.arguments.end(), [&](const TypeName& x) { return is_using_unknown(parameters, x, known); });
     }
 
-    /// Compare a type in the declaration of a generic function with a real type, to find out what the type parameters are.
+    /// Compare a type in the declaration of a function with a real type, to find out what the type parameters are.
     void
-    find_type_arguments(const FunctionDeclaration& declaration, const TypeName& name, Type type, TypeArguments* known)
+    find_type_arguments(const std::vector<TypeParameter>& parameters, const TypeName& name, Type type, TypeArguments* known)
     {
         for(std::size_t index = 0; index < name.pointers.size(); index += 1)
         {
@@ -1566,7 +1571,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             const auto is_parameter = std::any_of
             (
-                declaration.type_parameters.begin(), declaration.type_parameters.end(), [&name](const TypeParameter& x) { return x.name == name.name; }
+                parameters.begin(), parameters.end(), [&name](const TypeParameter& x) { return x.name == name.name; }
             );
             if(is_parameter)
             {
@@ -1594,7 +1599,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 for(std::size_t index = 0; index < std::min(arguments.size(), name.arguments.size()); index += 1)
                 {
-                    find_type_arguments(declaration, name.arguments[index], arguments[index], known);
+                    find_type_arguments(parameters, name.arguments[index], arguments[index], known);
                 }
                 return;
             }
@@ -1611,17 +1616,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return ret;
     }
 
-    /// Get the function to call when a generic function is used. The types are from the arguments, and from what the result is used as.
-    /// This checks the arguments, so check only returns what was found here. Returns null if there is a error.
-    const FunctionInfo*
-    find_or_make_function(GenericFunction* generic, const CallExpression& x, const std::optional<Type>& expected)
+    /// Find the types to use in a call when they aren't written. They are from the arguments, and from what the result is used as.
+    /// This checks the arguments, so check only returns what was found here. Returns nullopt if there is a error.
+    std::optional<std::vector<Type>>
+    find_types_for_call
+    (
+        ModuleChecker& owner, const FunctionDeclaration& declaration, const std::vector<TypeParameter>& parameters,
+        const CallExpression& x, const std::optional<Type>& expected
+    )
     {
-        const auto& declaration = *generic->info.declaration;
-        auto& owner = *generic->checker;
         TypeArguments known;
         if(expected && declaration.return_type)
         {
-            owner.find_type_arguments(declaration, *declaration.return_type, *expected, &known);
+            owner.find_type_arguments(parameters, *declaration.return_type, *expected, &known);
         }
 
         auto has_error = false;
@@ -1629,7 +1636,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             const auto& value = *x.arguments[index].value;
             const auto* name = index < declaration.parameters.size() ? &declaration.parameters[index].type : nullptr;
-            const auto is_known = name != nullptr && is_using_unknown(declaration, *name, known) == false;
+            const auto is_known = name != nullptr && is_using_unknown(parameters, *name, known) == false;
             const auto wanted = is_known ? std::optional{owner.resolve_parameter_type(declaration, *name, known, x.offset)} : std::nullopt;
             if(name != nullptr && needs_empty(declaration.parameters[index]))
             {
@@ -1648,12 +1655,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             early_arguments.insert_or_assign(value.uid.value, std::move(early));
             if(is_known == false && name != nullptr)
             {
-                owner.find_type_arguments(declaration, *name, type, &known);
+                owner.find_type_arguments(parameters, *name, type, &known);
             }
         }
 
         std::vector<Type> arguments;
-        for(const auto& parameter: declaration.type_parameters)
+        for(const auto& parameter: parameters)
         {
             const auto found = known.find(parameter.name);
             if(found != known.end())
@@ -1664,13 +1671,32 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(has_error)
             {
                 mark_as_dependent(x);
-                return nullptr;
+                return std::nullopt;
             }
             reporter->error(x.offset, fmt::format("Can't find out what '{}' is in '{}' from the arguments, or from how the result is used", parameter.name, declaration.name));
             reporter->note(parameter.offset, "declared here");
+            if(declaration.is_static)
+            {
+                reporter->note(x.callee->offset, "or add the type arguments before the .");
+            }
+            return std::nullopt;
+        }
+        return arguments;
+    }
+
+    /// Get the function to call when a generic function is used. Returns null if there is a error.
+    const FunctionInfo*
+    find_or_make_function(GenericFunction* generic, const CallExpression& x, const std::optional<Type>& expected)
+    {
+        const auto& declaration = *generic->info.declaration;
+        auto& owner = *generic->checker;
+        auto found = find_types_for_call(owner, declaration, declaration.type_parameters, x, expected);
+        if(found.has_value() == false)
+        {
             return nullptr;
         }
 
+        auto& arguments = *found;
         for(const auto& [types, function]: generic->functions)
         {
             if(types == arguments)
@@ -2267,6 +2293,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_constant(*static_cast<const PipelineExpression&>(expression).right);
             break;
         case ExpressionType::variantname_expression:
+        case ExpressionType::type_expression:
             break;
         case ExpressionType::placeholder_expression:
             // the value is checked by the pipeline
@@ -2479,6 +2506,24 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    /// The functions that can be called on a value, also in extended structs
+    static std::vector<FoundFunction>
+    find_methods(const StructInfo& structure, const std::string& name)
+    {
+        auto ret = structure.find_functions(name);
+        std::erase_if(ret, [](const FoundFunction& x) { return x.member->declaration->is_static; });
+        return ret;
+    }
+
+    /// The functions that are called with `Struct.name()`. The ones in extended structs belong to that type, so they aren't included.
+    static std::vector<FoundFunction>
+    find_static_functions(const StructInfo& structure, const std::string& name)
+    {
+        auto ret = structure.find_functions(name);
+        std::erase_if(ret, [](const FoundFunction& x) { return x.member->declaration->is_static == false || x.path.empty() == false; });
+        return ret;
+    }
+
     /// All functions, also in the extended structs, need to be declared.
     void
     check_struct_function_names(const StructInfo& structure)
@@ -2500,15 +2545,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         const auto check_extended = [&](const std::string& name, const Offset& offset)
         {
-            if(const auto found = embedded->type.structure->find_function(name); found.member != nullptr)
+            if(const auto found = find_methods(*embedded->type.structure, name); found.empty() == false)
             {
                 reporter->error(offset, fmt::format("There is already a function named '{}' in the extended '{}'", name, embedded->type.to_string()));
-                reporter->note(found.member->offset, "declared here");
+                reporter->note(found[0].member->offset, "declared here");
             }
         };
         for(const auto& member: structure.functions)
         {
-            for(const auto& found: embedded->type.structure->find_functions(member.name))
+            if(member.declaration->is_static)
+            {
+                continue;
+            }
+            for(const auto& found: find_methods(*embedded->type.structure, member.name))
             {
                 if(has_same_signature(*found.member->declaration, *member.declaration))
                 {
@@ -2545,7 +2594,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         };
 
-        if(structure != nullptr)
+        if(info->has_this())
         {
             if(x.is_this_mutable)
             {
@@ -2638,7 +2687,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return x.name == first.name;
         });
-        if(parameter == info.parameters.end() && info.structure == nullptr)
+        if(parameter == info.parameters.end() && info.has_this() == false)
         {
             reporter->error(first.offset, fmt::format("There is no parameter named '{}'", first.name));
             return false;
@@ -3328,7 +3377,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto& other = *member.declaration;
             for(const auto& hint: other.hints)
             {
-                if(hint.kind == HintKind::result && condition_to_string(hint.condition) == condition_to_string(required.declaration->condition))
+                if(other.is_static == false && hint.kind == HintKind::result && condition_to_string(hint.condition) == condition_to_string(required.declaration->condition))
                 {
                     reporter->note(other.offset, fmt::format("call '{}' first and check that it returns {}", other.name, hint.result));
                     return;
@@ -3570,6 +3619,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
         case ExpressionType::variable_expression:
+        case ExpressionType::type_expression:
         case ExpressionType::variantname_expression:
             break;
         case ExpressionType::placeholder_expression:
@@ -3737,7 +3787,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto is_changing = [&](const StructInfo* structure)
         {
-            const auto declarations = find_declarations(structure->find_functions(callee.name));
+            const auto declarations = find_declarations(find_methods(*structure, callee.name));
             if(const auto selected = select_function(declarations, arguments))
             {
                 return declarations[*selected]->is_this_mutable;
@@ -3945,8 +3995,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto old_ownership_errors = std::exchange(ownership_errors, 0);
         const auto old_errors_before = std::exchange(errors_before, reporter->errors);
 
-        const std::size_t first_parameter = info->structure != nullptr ? 1 : 0;
-        if(info->structure != nullptr)
+        const std::size_t first_parameter = info->has_this() ? 1 : 0;
+        if(info->has_this())
         {
             scopes.back().insert
             ({
@@ -5626,11 +5676,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto* structure = current_structure();
-        if(x.name == this_name)
+        if(x.name == this_name && structure != nullptr)
+        {
+            reporter->error(x.offset, "'this' can't be used in a static function");
+        }
+        else if(is_type_name(x.name))
+        {
+            report_type_as_value(x.name, x.offset);
+        }
+        else if(x.name == this_name)
         {
             reporter->error(x.offset, "'this' can only be used in functions that are declared in a struct");
         }
-        else if(structure != nullptr && structure->find_path(x.name).empty() == false)
+        else if(structure != nullptr && current_function->has_this() && structure->find_path(x.name).empty() == false)
         {
             reporter->error(x.offset, fmt::format("There is no variable named '{}', write this.{} to use the field", x.name, x.name));
         }
@@ -5638,6 +5696,68 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             reporter->error(x.offset, fmt::format("There is no variable named '{}'", x.name));
         }
+        return {};
+    }
+
+    /// Is it the name of a type, and not of a variable or something else?
+    bool
+    is_type_name(const std::string& name) const
+    {
+        if(find_local_or_hidden(name) != nullptr)
+        {
+            return false;
+        }
+        if(type_arguments.contains(name) || local_types.contains(name))
+        {
+            return true;
+        }
+        const auto* entry = find_entry(symbols, name);
+        return entry != nullptr
+            ? std::holds_alternative<const ConstInfo*>(entry->symbol) == false && std::holds_alternative<FunctionSymbols>(entry->symbol) == false
+            : find_builtin_type(name).has_value();
+    }
+
+    void
+    report_type_as_value(const std::string& name, const Offset& offset)
+    {
+        reporter->error(offset, fmt::format("'{}' is a type, so it has no value", name));
+    }
+
+    /// If it is a type and not a value, then what is after the . is a static function. The type could be a error.
+    std::optional<Type>
+    find_type_before_dot(const Expression& expression)
+    {
+        if(expression.get_type() == ExpressionType::type_expression)
+        {
+            return resolve_type(static_cast<const TypeExpression&>(expression).type);
+        }
+        if(expression.get_type() == ExpressionType::variable_expression)
+        {
+            const auto& name = static_cast<const VariableExpression&>(expression).name;
+            if(is_type_name(name))
+            {
+                return resolve_type(TypeName{"", name, expression.offset});
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// A generic type without type arguments, then they depend on how the function is called. Returns null if it is something else.
+    GenericInfo*
+    find_generic_before_dot(const Expression& expression)
+    {
+        if(expression.get_type() != ExpressionType::variable_expression)
+        {
+            return nullptr;
+        }
+        const auto& name = static_cast<const VariableExpression&>(expression).name;
+        return is_type_name(name) && type_arguments.contains(name) == false ? find_symbol<GenericInfo>(name) : nullptr;
+    }
+
+    Type
+    on_type_expression(const TypeExpression& x) override
+    {
+        report_type_as_value(source_of(x), x.offset);
         return {};
     }
 
@@ -5651,6 +5771,39 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_getproperty_expression(const GetPropertyExpression& x) override
     {
+        if(const auto* generic = find_generic_before_dot(*x.object))
+        {
+            const auto is_function = generic->structure != nullptr && std::any_of
+            (
+                generic->structure->functions.begin(), generic->structure->functions.end(), [&x](const FunctionDeclaration& function) { return function.name == x.name; }
+            );
+            if(is_function)
+            {
+                reporter->error(x.name_offset, fmt::format("'{}' is a function, add () after it to call it", x.name));
+            }
+            else
+            {
+                report_type_as_value(source_of(*x.object), x.object->offset);
+            }
+            return {};
+        }
+        if(const auto before = find_type_before_dot(*x.object))
+        {
+            if(before->is_error())
+            {
+                mark_as_dependent(x);
+            }
+            else if(before->structure != nullptr && before->structure->find_function(x.name).member != nullptr)
+            {
+                reporter->error(x.name_offset, fmt::format("'{}' is a function, add () after it to call it", x.name));
+            }
+            else
+            {
+                report_type_as_value(source_of(*x.object), x.object->offset);
+            }
+            return {};
+        }
+
         const auto object_type = check_object(*x.object);
         if(object_type.is_error())
         {
@@ -5879,11 +6032,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     on_call_expression(const CallExpression& x) override
     {
         const auto expected = expected_type;
-        const auto* member = x.callee->get_type() == ExpressionType::getproperty_expression
+        const auto* property = x.callee->get_type() == ExpressionType::getproperty_expression
             ? static_cast<const GetPropertyExpression*>(x.callee.get())
             : nullptr;
-        const auto found_member = member != nullptr ? find_member_function(*member, x.arguments) : FoundFunction{};
-        const auto* function = member == nullptr ? find_callee(*x.callee, x.arguments)
+        auto* const generic_type = property != nullptr ? find_generic_before_dot(*property->object) : nullptr;
+        const auto static_type = property != nullptr && generic_type == nullptr ? find_type_before_dot(*property->object) : std::nullopt;
+        const auto* member = static_type || generic_type != nullptr ? nullptr : property; // null if there is no this
+        const auto found_member =
+            generic_type != nullptr ? find_static_in_generic(generic_type, *property, x, expected) :
+            static_type ? find_static_function(*property, *static_type, x.arguments) :
+            member != nullptr ? find_member_function(*member, x.arguments) :
+            FoundFunction{};
+        const auto* function = property == nullptr ? find_callee(*x.callee, x.arguments)
             : found_member.member == nullptr ? nullptr
             : found_member.member->function != nullptr ? found_member.member->function
             : declare_generic_function(found_member.structure, *found_member.member->declaration);
@@ -6323,6 +6483,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     unnamed.usable.insert(x.function);
                 }
             }
+            else if(const auto* const* structure = std::get_if<const StructInfo*>(&entry.symbol))
+            {
+                for(const auto& x: (*structure)->functions)
+                {
+                    unnamed.usable.insert(x.function);
+                }
+            }
         }
     }
 
@@ -6375,7 +6542,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             code->variant_accesses.insert({callee.uid.value, *known});
         }
         const auto* structure = known ? known->structure : type.kind == TypeKind::structure ? type.structure : nullptr;
-        const auto found = structure != nullptr ? structure->find_functions(callee.name) : std::vector<FoundFunction>{};
+        const auto found = structure != nullptr ? find_methods(*structure, callee.name) : std::vector<FoundFunction>{};
         if(found.empty() == false)
         {
             const auto selected = find_selected_function
@@ -6385,7 +6552,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return selected ? found[*selected] : FoundFunction{};
         }
 
-        if(structure != nullptr && structure->find_path(callee.name).empty() == false)
+        if(const auto other = structure != nullptr ? structure->find_function(callee.name) : FoundFunction{}; other.member != nullptr)
+        {
+            const auto owner = type_from_struct(other.structure).to_string();
+            reporter->error(callee.name_offset, fmt::format("'{}' is static, write {}.{}() to call it", callee.name, owner, callee.name));
+        }
+        else if(structure != nullptr && structure->find_path(callee.name).empty() == false)
         {
             reporter->error(callee.name_offset, fmt::format("'{}' isn't a function", callee.name));
         }
@@ -6398,6 +6570,98 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             reporter->error(callee.name_offset, fmt::format("There is no function named '{}' in {}", callee.name, type.to_string()));
         }
+        return {};
+    }
+
+    /// The function in `Type.function()`, reports a error if there is none.
+    FoundFunction
+    find_static_function(const GetPropertyExpression& callee, const Type& type, const std::vector<Argument>& arguments)
+    {
+        if(type.is_error())
+        {
+            mark_as_dependent(callee);
+            return {};
+        }
+
+        const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
+        const auto found = structure != nullptr ? find_static_functions(*structure, callee.name) : std::vector<FoundFunction>{};
+        if(found.empty() == false)
+        {
+            const auto selected = find_selected_function(callee.name, find_declarations(found), arguments, callee.name_offset, " in " + type.to_string());
+            return selected ? found[*selected] : FoundFunction{};
+        }
+
+        const auto other = structure != nullptr ? structure->find_function(callee.name) : FoundFunction{};
+        if(other.member == nullptr || other.member->declaration->is_static == false)
+        {
+            report_not_static(callee, type.to_string(), other.member != nullptr ? other.member->declaration : nullptr);
+        }
+        else
+        {
+            const auto owner = type_from_struct(other.structure).to_string();
+            reporter->error(callee.name_offset, fmt::format("'{}' is in the extended struct, write {}.{}() to call it", callee.name, owner, callee.name));
+        }
+        return {};
+    }
+
+    /// The other is a function with the same name that needs a value, or null
+    void
+    report_not_static(const GetPropertyExpression& callee, const std::string& type, const FunctionDeclaration* other)
+    {
+        if(other == nullptr)
+        {
+            reporter->error(callee.name_offset, fmt::format("There is no static function named '{}' in {}", callee.name, type));
+            return;
+        }
+        reporter->error(callee.name_offset, fmt::format("'{}' isn't static, so it has to be called on a value and not on a type", callee.name));
+        reporter->note(other->offset, "declared here");
+    }
+
+    /// The function in `Generic.function()`. The arguments decide what type it is, so this checks them.
+    FoundFunction
+    find_static_in_generic(GenericInfo* generic, const GetPropertyExpression& callee, const CallExpression& x, const std::optional<Type>& expected)
+    {
+        std::vector<const FunctionDeclaration*> declarations;
+        const FunctionDeclaration* other = nullptr;
+        if(generic->structure != nullptr)
+        {
+            for(const auto& function: generic->structure->functions)
+            {
+                if(function.name != callee.name) { continue; }
+                if(function.is_static) { declarations.emplace_back(&function); }
+                else { other = &function; }
+            }
+        }
+        if(declarations.empty())
+        {
+            report_not_static(callee, generic->name, other);
+            return {};
+        }
+
+        const auto selected = find_selected_function(callee.name, declarations, x.arguments, callee.name_offset, " in " + generic->name);
+        if(selected.has_value() == false)
+        {
+            return {};
+        }
+        const auto& declaration = *declarations[*selected];
+        auto types = find_types_for_call(*generic->checker, declaration, generic->parameters(), x, expected);
+        if(types.has_value() == false)
+        {
+            return {};
+        }
+        const auto type = find_or_make_type(generic, std::move(*types), callee.object->offset);
+        if(type.is_error())
+        {
+            return {};
+        }
+        for(const auto& member: type.structure->functions)
+        {
+            if(member.declaration == &declaration)
+            {
+                return FoundFunction{{}, type.structure, &member};
+            }
+        }
+        assert(false && "the type has all functions in the declaration");
         return {};
     }
 
@@ -6419,7 +6683,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto is_known = find_local(name) != nullptr || symbols.contains(name) || local_types.contains(name);
         const auto* functions = find_local(name) == nullptr ? find_function_symbols(name) : nullptr;
         const auto* structure = current_structure();
-        if(is_known == false && structure != nullptr && structure->find_function(name).member != nullptr)
+        if(is_known == false && structure != nullptr && find_static_functions(*structure, name).empty() == false)
+        {
+            const auto type = type_from_struct(structure).to_string();
+            reporter->error(callee.offset, fmt::format("There is no function named '{}', write {}.{}() to call the one in the struct", name, type, name));
+        }
+        else if(is_known == false && structure != nullptr && current_function->has_this() && find_methods(*structure, name).empty() == false)
         {
             reporter->error(callee.offset, fmt::format("There is no function named '{}', write this.{}() to call the one in the struct", name, name));
         }

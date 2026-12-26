@@ -1,0 +1,76 @@
+// A static function belongs to a struct, but isn't called on a value.
+
+from io import print;
+from convert import string_from_int;
+from memory import new, free;
+from shapes import Rectangle;
+
+struct Point
+{
+    x: int;
+    y: int;
+
+    // there is no this, so it is called with Point.origin()
+    static func origin(): Point { return Point{x: 0, y: 0}; }
+
+    // the names of the arguments are a part of the name, so these are different functions
+    static func make(both: int): Point { return Point.make(both, y: both); }
+    static func make(x: int, y: int): Point { return Point{x: x, y: y}; }
+
+    func to_string(): string { return "(" + string_from_int(this.x) + ", " + string_from_int(this.y) + ")"; }
+
+    static proc show(point: Point) { print(point.to_string() + "\n"); }
+}
+
+struct Circle #extend Point
+{
+    radius: int;
+
+    // the static functions in Point aren't a part of Circle, so it can have its own
+    static func make(radius: int): Circle { return Circle{...Point.origin(), radius: radius}; }
+}
+
+// also works for generic types
+struct Pair<A, B>
+{
+    first: A;
+    second: B;
+
+    static func make(first: A, second: B): Pair<A, B> { return Pair<A, B>{first: first, second: second}; }
+    static func on_heap(move pair: Pair<A, B>): Pair<A, B>& { return new(move pair); }
+    func swapped(): Pair<B, A> { return Pair.make(this.second, second: this.first); }
+}
+
+alias Position = Point;
+
+proc main()
+{
+    Point.show(Point.origin());
+    Point.show(Point.make(3));
+    Point.show(Position.make(1, y: 2));
+    Point.make(4, y: 5) |> Point.show($);
+
+    let circle = Circle.make(7);
+    print(circle.to_string() + " " + string_from_int(circle.radius) + "\n");
+
+    // the type arguments can be written, but here they are known from the arguments
+    let pair = Pair.make(1, second: "one").swapped();
+    print(pair.first + " " + string_from_int(pair.second) + "\n");
+
+    let owner = Pair.on_heap(Pair<int, bool>.make(8, second: true));
+    print(string_from_int(owner.first) + "\n");
+    free(move owner);
+
+    // from another module, only the struct is imported
+    print(string_from_int(Rectangle.square(5).area()) + "\n");
+
+    // structs in functions can have them too
+    struct Counter
+    {
+        count: int;
+        static func start(): Counter { return Counter{count: 10}; }
+        proc mut next(): int { this.count += 1; return this.count; }
+    }
+    var counter = Counter.start();
+    print(string_from_int(counter.next()) + "\n");
+}

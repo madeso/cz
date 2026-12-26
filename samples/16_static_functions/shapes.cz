@@ -1,0 +1,8 @@
+export struct Rectangle
+{
+    width: int;
+    height: int;
+
+    static func square(size: int): Rectangle { return Rectangle{width: size, height: size}; }
+    func area(): int { return this.width * this.height; }
+}

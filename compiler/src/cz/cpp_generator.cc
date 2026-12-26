@@ -880,6 +880,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case ExpressionType::null_expression:
         case ExpressionType::variable_expression:
         case ExpressionType::variantname_expression:
+        case ExpressionType::type_expression:
             return false;
         case ExpressionType::placeholder_expression:
             return code->moved_placeholders.contains(expression.uid.value);
@@ -1285,6 +1286,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     }
 
     std::string
+    on_type_expression(const TypeExpression&) override
+    {
+        assert(false && "isn't a value, and the function is known by the call");
+        return "";
+    }
+
+    std::string
     on_unnamedcall_expression(const UnnamedCallExpression&) override
     {
         assert(false && "should be in a failed statement");
@@ -1295,7 +1303,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_call_expression(const CallExpression& x) override
     {
         std::vector<const Expression*> values;
-        if(code->calls.at(x.uid.value)->structure != nullptr)
+        if(code->calls.at(x.uid.value)->has_this())
         {
             values.emplace_back(static_cast<const GetPropertyExpression&>(*x.callee).object.get());
         }
@@ -1311,7 +1319,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     {
         const auto* function = code->calls.at(x.uid.value);
         std::vector<std::string> arguments;
-        if(function->structure != nullptr)
+        if(function->has_this())
         {
             // the function could be in a extended struct
             const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);

@@ -38,5 +38,39 @@ proc main()
 - Variants declared in a union and structs without a name can't have functions.
 - Functions implemented in C++ can also be in a struct, `this` is called `cz_this` in the C++ code.
 
+#### Static functions
+
+With `static` before `func` or `proc` the function isn't called on a value, so it has no `this`. It is useful for functions that create something:
+
+```c
+struct Point
+{
+    x: int;
+    y: int;
+
+    static func origin(): Point { return Point{x: 0, y: 0}; }
+    static func make(x: int, y: int): Point { return Point{x: x, y: y}; }
+}
+
+struct Box<T>
+{
+    value: T;
+    static func of(value: T): Box<T> { return Box<T>{value: value}; }
+}
+
+let a = Point.origin();
+let b = Point.make(1, y: 2);
+let c = Box.of(3); // the same as Box<int>.of(3)
+```
+
+- The name of the struct is always needed, also in the other functions in the same struct.
+- They are called on the type and never on a value, `a.origin()` is a error.
+- The type arguments are only needed if they can't be found from the arguments, or from how the result is used. `let b: Box<i32> = Box.of(3);` is a `Box<i32>`. This works like the types in generic functions, see {{<link "generic types.md">}}.
+- They aren't a part of structs that `#extend` this one, so `Circle #extend Point` can have its own `make`.
+- In a generic function `T.make()` works if the type that is used has a static function named `make`.
+- A static function can't have the same name and argument names as another function in the struct, or the same name as a field.
+- `static` is a keyword, so it can't be used as a name.
+- Only structs can have them, not unions. There are no static variables, use a `const` outside of the struct.
+
 ### See also
 * {{<link "Overloading and function oop syntax.md">}}

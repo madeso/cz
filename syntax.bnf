@@ -6,7 +6,7 @@ importedName   -> attributes* IDENTIFIER ;
 
 struct         -> "struct" IDENTIFIER typeParameters? ( "#extend" type )? "{" ( field ";" | structFunction | hintVariables )* "}" ;
 typeParameters -> "<" IDENTIFIER ( "," IDENTIFIER )* ">" ;
-structFunction -> attributes* ( "func" | "proc" ) "mut"? IDENTIFIER functionRest ;
+structFunction -> attributes* ( "static" ( "func" | "proc" ) | ( "func" | "proc" ) "mut"? ) IDENTIFIER functionRest ;
 union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
 variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
@@ -63,7 +63,8 @@ unary          -> ( "!" | "-" | "*" | "move" ) unary | call ;
 call           -> primary ( "(" arguments? ")" | "." IDENTIFIER )* ;
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
-primary        -> literal | "null" | structLiteral | variantName | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
+primary        -> literal | "null" | staticFunction | structLiteral | variantName | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
+staticFunction -> IDENTIFIER typeArguments "." IDENTIFIER ; # without typeArguments it is the same as a field
 unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
 variantName    -> "." IDENTIFIER ; # only next to == or !=
 structLiteral  -> ( type | "." IDENTIFIER )? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;

@@ -135,7 +135,7 @@ struct FunctionInfo
 {
     std::string module_name;
     const FunctionDeclaration* declaration;
-    const StructInfo* structure = nullptr; // set if it is declared in a struct, then the first parameter is `this`
+    const StructInfo* structure = nullptr; // set if it is declared in a struct
     std::vector<Type> type_arguments = {}; // only if this is made from a generic function
     std::vector<ParameterInfo> parameters;
     Type return_type;
@@ -154,6 +154,9 @@ struct FunctionInfo
     std::optional<std::string> error; // the function can't be called
     std::optional<std::string> missing_return; // the end of the function can be reached
     bool is_duplicate = false; // the name is used by something else
+
+    /// Is it called on a value? Then the first parameter is `this`.
+    bool has_this() const { return structure != nullptr && declaration->is_static == false; }
 };
 
 /// The name and the names of the arguments, like `move(_:to:)`. This is what makes a function unique, the types are not a part of it.
