@@ -1,5 +1,6 @@
 from io import print;
 from convert import string_from_int;
+from array import Array;
 
 // new types, a value of one can't be used as the other by mistake
 type Meters = int;
@@ -10,6 +11,23 @@ type Name = string;
 alias Speed = int;
 
 type Position = struct { x: Meters; y: Meters; };
+
+// a type that knows what it is for, the id of a Ship can't be used for a Dock
+type Id<T> = int;
+
+struct Ship { id: Id<Ship>; }
+struct Dock { id: Id<Dock>; ships: List<Id<Ship>>; }
+
+alias List<T> = Array<T>;
+
+func has_ship(dock: Dock, id: Id<Ship>): bool
+{
+    for(dock.ships each ship)
+    {
+        if(ship == id) return true;
+    }
+    return false;
+}
 
 func speed(distance: Meters, time: Seconds): Speed
 {
@@ -40,4 +58,11 @@ proc main()
     print("x: " + string_from_int(position.x #as int) + ", y: " + string_from_int(position.y #as int) + "\n");
 
     print(greet("typedefs") + "\n");
+
+    let ship = Ship{id: 7};
+    let dock = Dock{id: 1, ships: List [3, ship.id]};
+    if(has_ship(dock, id: ship.id)) // dock.id would be a error
+    {
+        print("ship " + string_from_int(ship.id #as int) + " is at dock " + string_from_int(dock.id #as int) + "\n");
+    }
 }

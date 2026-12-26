@@ -804,3 +804,15 @@ TEST_CASE("generate each with size and get", "[generator]")
     CHECK(source.find("cz_main::cz_method_A_size(cz_loop_") != std::string::npos);
     CHECK(source.find("[[maybe_unused]] const std::int64_t x = cz_main::cz_method_A_get(cz_loop_") != std::string::npos);
 }
+
+TEST_CASE("generate generic typedefs", "[generator]")
+{
+    // they are the same type in C++, so the functions need different names
+    const auto files = generate({{"main.cz",
+        "type Id<T> = int; func f<T>(_ x: T): T { return x; } func main() { let a: Id<int> = 1; let b: Id<string> = 2; _ = f(a); _ = f(b); }"
+    }});
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("cz_generic_f__main_Id_of_i64(a)") != std::string::npos);
+    CHECK(source.find("cz_generic_f__main_Id_of_string(b)") != std::string::npos);
+}

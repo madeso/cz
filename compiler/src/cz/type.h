@@ -189,6 +189,7 @@ struct TypedefInfo
     bool is_strong;
     bool is_local; // to a function
     Type type; // what it was declared as, this could also be a strong typedef
+    std::vector<Type> arguments = {}; // only if this is made from a generic typedef
 };
 
 Type type_from_kind(TypeKind kind);

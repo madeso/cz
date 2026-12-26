@@ -1,3 +1,4 @@
 speed: 5
 x: 201, y: 7
 Hello typedefs
+ship 7 is at dock 1

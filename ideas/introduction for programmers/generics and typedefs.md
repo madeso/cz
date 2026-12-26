@@ -89,4 +89,27 @@ proc typedefs()
 
 `#as` only changes what the type is called and never the value. `#as #base` is what the type was declared as. See {{<link "Strong typedefs.md">}}.
 
+Both can be generic:
+
+```c
+type Id<T> = int;
+alias Twice<T> = Pair<T, T>;
+
+struct Pair<A, B> { first: A; second: B; }
+struct Ship { id: Id<Ship>; }
+struct Dock { id: Id<Dock>; }
+
+func find_ship(id: Id<Ship>): Ship { return Ship{id: id}; }
+
+proc generic_typedefs()
+{
+    let dock = Dock{id: 1};
+    _ = find_ship(2);
+    _ = find_ship(dock.id); // error: it is a Id<Dock>
+
+    let pair: Pair<int, int> = Twice<int>{first: 1, second: 2};
+    print(string_from_int(pair.second));
+}
+```
+
 Next: {{<link "arrays and dictionaries.md">}}

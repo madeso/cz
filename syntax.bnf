@@ -17,7 +17,7 @@ field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ;
 type           -> IDENTIFIER typeArguments? ( "." IDENTIFIER )? ( ( "&" | "*" ) "?"? )* ;
 typeArguments  -> "<" type ( "," type )* ">" ;
 
-typedef        -> ( "type" | "alias" ) IDENTIFIER "=" ( type | anonymous ) ";" ;
+typedef        -> ( "type" | "alias" ) IDENTIFIER typeParameters? "=" ( type | anonymous ) ";" ;
 
 function       -> ( "func" | "proc" ) IDENTIFIER typeParameters? functionRest ;
 functionRest   -> "(" parameters? ")" ( ":" newType )? functionHint* ( block | ";" ) ;

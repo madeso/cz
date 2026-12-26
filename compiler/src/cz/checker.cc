@@ -31,16 +31,26 @@ struct GenericInfo
     Offset offset;
     ModuleChecker* checker; // for the module it is declared in
 
-    // one of them is null
+    // all except for one are null
     const StructDeclaration* structure;
     const UnionDeclaration* onion;
+    const TypedefDeclaration* definition = nullptr;
 
-    std::vector<std::pair<std::vector<Type>, Type>> types; // that are made so far, with their arguments
+    std::vector<std::pair<std::vector<Type>, Type>> types = {}; // that are made so far, with their arguments
+
+    /// A typedef that is used while finding out what it is
+    struct Resolving
+    {
+        std::vector<Type> arguments;
+        TypedefInfo* info;
+        std::size_t count;
+    };
+    std::vector<std::shared_ptr<Resolving>> resolving = {};
 
     const std::vector<TypeParameter>&
     parameters() const
     {
-        return structure != nullptr ? structure->type_parameters : onion->type_parameters;
+        return structure != nullptr ? structure->type_parameters : onion != nullptr ? onion->type_parameters : definition->type_parameters;
     }
 };
 
@@ -322,6 +332,7 @@ find_type_depth(const Type& type)
             ret = std::max(ret, find_type_depth(argument) + 1);
         }
     };
+    if(type.strong != nullptr) { add(type.strong->arguments); }
     if(type.structure != nullptr) { add(type.structure->arguments); }
     if(type.onion != nullptr) { add(type.onion->arguments); }
     if(type.pointer != nullptr) { add({type.pointer->type}); }
@@ -751,6 +762,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::unordered_map<u64, Outcome> outcomes; // from expression, only those that say something about the state
     std::unordered_map<u64, State> known_values; // from expression, what is known about a value that isn't in a variable
     const Expression* assigned_target = nullptr; // that gets a new value, so it could be moved
+    const Expression* cast_value = nullptr; // the value of the last #as, where the expected type is only a suggestion
     const Expression* empty_argument = nullptr; // for a parameter with [owns_nothing], so parts of it could be moved
     const Expression* partly_moved = nullptr; // the variable in empty_argument
     bool is_checking_object = false; // is the next expression only used to find something in it?
@@ -1254,9 +1266,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     resolve_typedefs()
     {
         // in the order they are declared, so the result always is the same
-        for(const auto& info: result->typedefs)
+        // more could be added by generic types
+        for(std::size_t index = 0; index < result->typedefs.size(); index += 1)
         {
-            resolve_typedef(info.get(), info->offset);
+            const auto* info = result->typedefs[index].get();
+            resolve_typedef(info, info->offset);
         }
     }
 
@@ -1267,7 +1281,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             if(x.type_parameters.empty() == false)
             {
-                declare_generic("struct", x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, &x, nullptr, {}});
+                declare_generic("struct", x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, &x, nullptr});
                 continue;
             }
             auto* info = add_struct(x.name, x.offset, nullptr);
@@ -1284,7 +1298,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             if(x.type_parameters.empty() == false)
             {
-                declare_generic("union", x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, nullptr, &x, {}});
+                declare_generic("union", x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, nullptr, &x});
                 continue;
             }
             auto* info = add_union(x.name, x.offset);
@@ -1297,6 +1311,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         for(const auto& x: module.typedefs)
         {
+            if(x.type_parameters.empty() == false)
+            {
+                declare_generic(typedef_kind(x), x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, nullptr, nullptr, &x});
+                continue;
+            }
             declare_type(typedef_kind(x), x.name, x.offset, add_typedef(x, false), x.is_exported, check_attributes(x.attributes));
         }
 
@@ -1514,12 +1533,21 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             generic_state->unchecked_arguments.emplace_back(GenericState::UncheckedArguments{generic, arguments, offset, reporter->contexts});
         }
-        return generic->checker->make_type(generic, std::move(arguments), offset);
+        const auto ret = generic->checker->make_type(generic, std::move(arguments), offset);
+        if(ret.is_error())
+        {
+            reporter->mark_as_failed(describe_error(offset, "This depends on something that has a error"));
+        }
+        return ret;
     }
 
     Type
     make_type(GenericInfo* generic, std::vector<Type> arguments, const Offset& offset, bool is_placeholder = false, bool is_only_declared = false)
     {
+        if(generic->definition != nullptr)
+        {
+            return make_typedef(generic, std::move(arguments), offset, is_placeholder);
+        }
         auto* target = find_target(arguments);
         auto context = std::make_shared<GenericContext>(GenericContext{this, target, {}, {"", offset}, generic, is_placeholder, is_only_declared});
         for(std::size_t index = 0; index < arguments.size(); index += 1)
@@ -1583,6 +1611,63 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         add_generic_modules(target, arguments);
         sort_made_types();
+        return ret;
+    }
+
+    Type
+    make_typedef(GenericInfo* generic, std::vector<Type> arguments, const Offset& offset, bool is_placeholder)
+    {
+        const auto& declaration = *generic->definition;
+        auto* target = find_target(arguments);
+        auto& all = generic->resolving;
+        const auto known = std::find_if(all.begin(), all.end(), [&arguments](const auto& x) { return x->arguments == arguments; });
+        auto resolving = known != all.end() ? *known : nullptr;
+        if(resolving == nullptr)
+        {
+            const auto is_local = std::any_of(arguments.begin(), arguments.end(), [](const Type& x) { return x.is_local(); });
+            auto& typedefs = target->checked->typedefs;
+            typedefs.emplace_back(std::make_unique<TypedefInfo>(TypedefInfo
+            {
+                target->checked->module->name, declaration.name, declaration.offset, declaration.is_strong, is_local, {}, arguments
+            }));
+            resolving = std::make_shared<GenericInfo::Resolving>(GenericInfo::Resolving{arguments, typedefs.back().get(), 0});
+            all.emplace_back(resolving);
+        }
+
+        // A struct in it could use the typedef in a field. The struct is known the second time, so more than that means that it never ends.
+        if(resolving->count == 2)
+        {
+            reporter->error(offset, fmt::format("'{}' is declared as itself", declaration.name));
+            return {};
+        }
+
+        auto context = GenericContext{this, target, {}, {"", offset}, nullptr, is_placeholder};
+        for(std::size_t index = 0; index < arguments.size(); index += 1)
+        {
+            context.arguments.insert({declaration.type_parameters[index].name, arguments[index]});
+            context.description.type += (index == 0 ? declaration.name + "<" : ", ") + arguments[index].to_string();
+        }
+        context.description.type += ">";
+
+        resolving->count += 1;
+        use_context(&context, [&]() { resolving->info->type = resolve_or_declare_type(declaration.type, declaration.name); });
+        resolving->count -= 1;
+        if(resolving->count == 0)
+        {
+            std::erase(all, resolving);
+        }
+
+        const auto ret = type_from_typedef(resolving->info);
+        const auto is_known = std::any_of(generic->types.begin(), generic->types.end(), [&arguments](const auto& x) { return x.first == arguments; });
+        if(ret.is_error() == false && is_known == false)
+        {
+            if(declaration.type.kind != TypeNameKind::named)
+            {
+                // it declares a new type in the target
+                add_generic_modules(target, arguments);
+            }
+            generic->types.emplace_back(std::move(arguments), ret);
+        }
         return ret;
     }
 
@@ -1747,6 +1832,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return;
         }
+        if(generic->definition != nullptr && generic->definition->is_strong == false && generic->definition->type.kind == TypeNameKind::named)
+        {
+            // the type only knows what it is, and not that it is from a alias
+            TypeArguments in_alias;
+            generic->checker->find_type_arguments(generic->parameters(), generic->definition->type, type, &in_alias);
+            for(std::size_t index = 0; index < std::min(name.arguments.size(), generic->parameters().size()); index += 1)
+            {
+                if(const auto found = in_alias.find(generic->parameters()[index].name); found != in_alias.end())
+                {
+                    find_type_arguments(parameters, name.arguments[index], found->second, known);
+                }
+            }
+            return;
+        }
         for(const auto& [arguments, made]: generic->types)
         {
             if(made == type)
@@ -1805,9 +1904,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     )
     {
         TypeArguments known;
+        TypeArguments suggested; // from a #as, the arguments decide if they have another type
         if(expected && return_type)
         {
-            owner.find_type_arguments(parameters, *return_type, *expected, &known);
+            owner.find_type_arguments(parameters, *return_type, *expected, cast_value == &x ? &suggested : &known);
         }
 
         auto has_error = false;
@@ -1816,7 +1916,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto& value = *values[index].value;
             const auto* const name = values[index].type;
             const auto is_known = name != nullptr && is_using_unknown(parameters, *name, known) == false;
-            const auto wanted = is_known ? std::optional{owner.resolve_parameter_type(name_of_generic, *name, known, x.offset)} : std::nullopt;
+            auto known_or_suggested = known;
+            known_or_suggested.insert(suggested.begin(), suggested.end());
+            const auto has_wanted = name != nullptr && is_using_unknown(parameters, *name, known_or_suggested) == false;
+            const auto wanted = has_wanted ? std::optional{owner.resolve_parameter_type(name_of_generic, *name, known_or_suggested, x.offset)} : std::nullopt;
             const auto* const parameter = values[index].parameter;
             if(parameter != nullptr && needs_empty(parameter->attributes))
             {
@@ -1835,10 +1938,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             early_arguments.insert_or_assign(value.uid.value, std::move(early));
             if(is_known == false && name != nullptr)
             {
-                owner.find_type_arguments(parameters, *name, type, &known);
+                const auto is_converted = wanted &&
+                (
+                    type.can_decay_to(*wanted) ||
+                    (type.strong == nullptr && type.kind == TypeKind::structure && wanted->kind == TypeKind::onion && wanted->onion->find_variant(type.structure).has_value())
+                );
+                owner.find_type_arguments(parameters, *name, is_converted ? *wanted : type, &known);
             }
             has_error = owner.find_types_from_traits(parameters, x.offset, &known) == false || has_error;
         }
+        known.insert(suggested.begin(), suggested.end());
         if(check_argument_traits(owner, name_of_generic, parameters, known, values, x.offset) == false)
         {
             return std::nullopt;
@@ -2399,12 +2508,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             const auto has_types = has_traits(generic->parameters());
             const auto has_declared = generic->structure != nullptr && generic->structure->traits.empty() == false;
-            if(has_types == false && has_declared == false)
+            if(has_types == false && has_declared == false && generic->definition == nullptr)
             {
                 continue;
             }
             const auto type = make_type(generic.get(), make_placeholders(generic->parameters()), generic->offset, true, has_types == false);
-            if(type.structure == nullptr || has_types == false)
+            if(generic->structure == nullptr || has_types == false)
             {
                 continue;
             }
@@ -6293,6 +6402,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         // a function that isn't decided could return any type that can be converted
         const auto is_unnamed = skip_grouping(*x.value).get_type() == ExpressionType::unnamedcall_expression;
+        cast_value = &skip_grouping(*x.value);
         const auto type = check(*x.value, target.is_error() || is_unnamed ? std::nullopt : std::optional{target.underlying()});
 
         if(x.type.has_value() == false)
@@ -6751,7 +6861,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return nullptr;
         }
         const auto& name = static_cast<const VariableExpression&>(expression).name;
-        return is_type_name(name) && type_arguments.contains(name) == false ? find_symbol<GenericInfo>(name) : nullptr;
+        return is_type_name(name) && type_arguments.contains(name) == false ? find_generic(name) : nullptr;
     }
 
     Type
@@ -6789,8 +6899,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     )
     {
         const auto name = generic != nullptr ? generic->name : type.to_string();
+        const auto* const generic_structure = generic != nullptr ? find_generic_structure(*generic) : nullptr;
         const auto actual_kind =
-            generic != nullptr ? (generic->structure != nullptr ? generic->structure->kind : StructKind::regular) :
+            generic != nullptr ? (generic_structure != nullptr ? generic_structure->kind : StructKind::regular) :
             type.kind == TypeKind::structure ? type.structure->kind : StructKind::regular;
         if(generic == nullptr && type.is_error())
         {
@@ -6844,22 +6955,24 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& [arguments, made]: generic.types)
         {
-            if(expected && expected->structure != nullptr && made.structure == expected->structure)
+            if(expected && expected->structure != nullptr && (generic.definition != nullptr ? made == *expected : made.structure == expected->structure))
             {
                 return made;
             }
         }
 
-        const auto* get = find_get_function(*generic.structure);
-        const auto is_ok = get != nullptr && get->return_type.has_value();
+        const auto* get = find_get_function(*find_generic_structure(generic));
+        const auto is_declared = get != nullptr && get->return_type.has_value();
+        const auto key_type = is_declared ? find_type_in_typedef(generic, get->parameters[0].type) : std::nullopt;
+        const auto value_type = is_declared ? find_type_in_typedef(generic, *get->return_type) : std::nullopt;
         std::vector<ValueWithType> all;
         for(const auto& entry: values)
         {
             if(entry.key != nullptr)
             {
-                all.emplace_back(ValueWithType{entry.key, is_ok ? &get->parameters[0].type : nullptr, nullptr});
+                all.emplace_back(ValueWithType{entry.key, key_type ? &*key_type : nullptr, nullptr});
             }
-            all.emplace_back(ValueWithType{entry.value, is_ok ? &*get->return_type : nullptr, nullptr});
+            all.emplace_back(ValueWithType{entry.value, value_type ? &*value_type : nullptr, nullptr});
         }
         auto types = find_types_for_values(*generic.checker, generic.name, "values", generic.parameters(), std::nullopt, all, x, std::nullopt,
             std::pair{x.offset, fmt::format("or add the type arguments after {}", generic.name)});
@@ -6989,7 +7102,89 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     find_generic_without_arguments(const TypeName& type)
     {
         const auto is_name = type.kind == TypeNameKind::named && type.scope.empty() && type.arguments.empty() && type.pointers.empty();
-        return is_name && type_arguments.contains(type.name) == false ? find_symbol<GenericInfo>(type.name) : nullptr;
+        return is_name && type_arguments.contains(type.name) == false ? find_generic(type.name) : nullptr;
+    }
+
+    /// The generic type that a typedef is declared as, or null
+    static GenericInfo*
+    find_next_generic(const GenericInfo& generic)
+    {
+        if(generic.definition == nullptr || generic.definition->type.kind != TypeNameKind::named)
+        {
+            return nullptr;
+        }
+        const auto& type = generic.definition->type;
+        return type.scope.empty() && type.pointers.empty() && type.arguments.empty() == false ? generic.checker->find_symbol<GenericInfo>(type.name) : nullptr;
+    }
+
+    /// Without type arguments, `alias Name<T> = Other<T>;` is exactly the same as Other
+    GenericInfo*
+    find_generic(const std::string& name)
+    {
+        auto* ret = find_symbol<GenericInfo>(name);
+        for(std::size_t steps = 0; ret != nullptr && steps < max_type_depth; steps += 1)
+        {
+            auto* const next = ret->definition != nullptr && ret->definition->is_strong == false && has_traits(ret->parameters()) == false ? find_next_generic(*ret) : nullptr;
+            const auto is_same = next != nullptr && std::equal
+            (
+                ret->parameters().begin(), ret->parameters().end(), ret->definition->type.arguments.begin(), ret->definition->type.arguments.end(),
+                [](const TypeParameter& parameter, const TypeName& argument)
+                {
+                    return argument.scope.empty() && argument.arguments.empty() && argument.pointers.empty() && argument.name == parameter.name;
+                }
+            );
+            if(is_same == false || next->parameters().size() != ret->parameters().size())
+            {
+                break;
+            }
+            ret = next;
+        }
+        return ret;
+    }
+
+    /// The struct behind a generic struct or typedef, or null
+    static const StructDeclaration*
+    find_generic_structure(const GenericInfo& generic)
+    {
+        const auto* current = &generic;
+        for(std::size_t steps = 0; current != nullptr && steps < max_type_depth; steps += 1)
+        {
+            if(current->definition == nullptr)
+            {
+                return current->structure;
+            }
+            current = find_next_generic(*current);
+        }
+        return nullptr;
+    }
+
+    /// How a type in the struct behind a typedef would be written in the typedef. With `alias IntMap<T> = Dictionary<int, T>`, V is T.
+    /// Returns nullopt if it can't be written there.
+    static std::optional<TypeName>
+    find_type_in_typedef(const GenericInfo& generic, const TypeName& type)
+    {
+        const auto* next = find_next_generic(generic);
+        if(next == nullptr)
+        {
+            return type;
+        }
+        const auto inner = find_type_in_typedef(*next, type);
+        if(inner.has_value() == false || inner->kind != TypeNameKind::named || inner->scope.empty() == false || inner->arguments.empty() == false)
+        {
+            return std::nullopt;
+        }
+        const auto& arguments = generic.definition->type.arguments;
+        for(std::size_t index = 0; index < std::min(arguments.size(), next->parameters().size()); index += 1)
+        {
+            if(next->parameters()[index].name == inner->name)
+            {
+                auto ret = arguments[index];
+                ret.pointers.insert(ret.pointers.end(), inner->pointers.begin(), inner->pointers.end());
+                return ret;
+            }
+        }
+        // the other module could use the name for something else
+        return find_builtin_type(inner->name) ? inner : std::nullopt;
     }
 
     /// The struct that the current function is declared in, or null
@@ -7004,9 +7199,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         if(const auto* generic = find_generic_before_dot(*x.object))
         {
-            const auto is_function = generic->structure != nullptr && std::any_of
+            const auto* const structure = find_generic_structure(*generic);
+            const auto is_function = structure != nullptr && std::any_of
             (
-                generic->structure->functions.begin(), generic->structure->functions.end(), [&x](const FunctionDeclaration& function) { return function.name == x.name; }
+                structure->functions.begin(), structure->functions.end(), [&x](const FunctionDeclaration& function) { return function.name == x.name; }
             );
             if(is_function)
             {
@@ -7180,7 +7376,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto expected = expected_type;
         const auto is_empty = x.fields.empty() && x.spread == nullptr;
         auto* const generic = x.type ? find_generic_without_arguments(*x.type) : nullptr;
-        if(is_empty && generic != nullptr && generic->structure != nullptr && generic->structure->kind != StructKind::regular)
+        const auto* const generic_structure = generic != nullptr ? find_generic_structure(*generic) : nullptr;
+        if(is_empty && generic_structure != nullptr && generic_structure->kind != StructKind::regular)
         {
             return check_collection_literal(x, StructKind::dictionary, generic, {}, {}, expected);
         }
@@ -7897,6 +8094,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     FoundFunction
     find_static_in_generic(GenericInfo* generic, const GetPropertyExpression& callee, const CallExpression& x, const std::optional<Type>& expected)
     {
+        if(generic->definition != nullptr)
+        {
+            std::string names;
+            for(const auto& parameter: generic->parameters()) { names += (names.empty() ? "" : ", ") + parameter.name; }
+            reporter->error(callee.object->offset, fmt::format("The type arguments of '{}' can't be found here, write {}<{}>.{}() with the types", generic->name, generic->name, names, callee.name));
+            return {};
+        }
+
         std::vector<const FunctionDeclaration*> declarations;
         const FunctionDeclaration* other = nullptr;
         if(generic->structure != nullptr)

@@ -512,7 +512,7 @@ struct Parser
                     } while(match({TokenType::PLUS}));
                 }
             } while(match({TokenType::COMMA}));
-            consume(TokenType::GREATER, "Expected ',' or '>' after type parameter");
+            consume_type_end("Expected ',' or '>' after type parameter");
         }
         return ret;
     }
@@ -666,10 +666,11 @@ struct Parser
     {
         const auto is_strong = previous().type == TokenType::TYPE;
         const auto& name = consume(TokenType::IDENTIFIER, is_strong ? "Expected type name" : "Expected alias name");
+        auto type_parameters = parse_type_parameters();
         consume(TokenType::EQUAL, "Expected '=' after the name");
         auto type = parse_type(TypeUse::field);
         consume_semicolon(is_strong ? "type" : "alias");
-        return TypedefDeclaration{std::move(attributes), is_exported, is_strong, std::string{name.lexeme}, name.offset, std::move(type)};
+        return TypedefDeclaration{std::move(attributes), is_exported, is_strong, std::string{name.lexeme}, name.offset, std::move(type), std::move(type_parameters)};
     }
 
     VariantDeclaration
@@ -830,6 +831,14 @@ struct Parser
             ret.emplace_back(parse_pointers(parse_named_type()));
         } while(match({TokenType::COMMA}));
 
+        consume_type_end("Expected ',' or '>' after type argument");
+        return ret;
+    }
+
+    /// The > after types
+    void
+    consume_type_end(const std::string& message)
+    {
         if(check(TokenType::GREATER_EQUAL))
         {
             // the = belongs to what is after the type, there was no space between them
@@ -837,10 +846,9 @@ struct Parser
             token.type = TokenType::EQUAL;
             token.lexeme = token.lexeme.substr(1);
             token.offset.start += 1;
-            return ret;
+            return;
         }
-        consume(TokenType::GREATER, "Expected ',' or '>' after type argument");
-        return ret;
+        consume(TokenType::GREATER, message);
     }
 
     /// Start is the < after a name. Returns the index of what is after the >, or nullopt if this can't be type arguments.
@@ -1143,7 +1151,9 @@ struct Parser
         }
         if(match({TokenType::TYPE, TokenType::ALIAS}))
         {
-            local_typedefs.emplace_back(parse_typedef(std::move(attributes), false));
+            auto definition = parse_typedef(std::move(attributes), false);
+            check_is_not_generic(definition.type_parameters);
+            local_typedefs.emplace_back(std::move(definition));
             return nullptr;
         }
 

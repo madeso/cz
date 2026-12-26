@@ -468,3 +468,9 @@ TEST_CASE("parser for traits", "[parser]")
     CHECK(StringEq(parse("struct A: B.C {}").errors, {"main.cz:1:11 Expected the name of a trait"}));
     CHECK(StringEq(parse("func f() { trait A {} }").errors, {"main.cz:1:12 Expected '}' after block but found 'trait'", "main.cz:1:23 Expected a declaration but found '}'"}));
 }
+
+TEST_CASE("parser generic typedefs", "[parser]")
+{
+    CHECK(StringEq(parse("type A<T> = int; alias B<K: C, V>= D<V, K>; alias E<T>=T;").ast, "(module (type A<T> int) (alias B<K: C, V> D<V, K>) (alias E<T> T))"));
+    CHECK(StringEq(parse("alias A<> = int; func f() { alias B<T> = T; }").errors, {"main.cz:1:9 Expected the name of a type parameter but found '>'", "main.cz:1:37 Generic types can't be declared in functions"}));
+}

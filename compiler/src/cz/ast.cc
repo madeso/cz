@@ -145,7 +145,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_typedef(const TypedefDeclaration& x)
     {
-        return print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name, type_to_string(x.type)});
+        return print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name + type_parameters_to_string(x.type_parameters), type_to_string(x.type)});
     }
 
     void

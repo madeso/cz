@@ -146,7 +146,7 @@ Type::to_string() const
 {
     if(strong != nullptr)
     {
-        return strong->name;
+        return strong->name + arguments_to_string(strong->arguments);
     }
     switch(kind)
     {

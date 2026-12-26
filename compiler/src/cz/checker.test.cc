@@ -2300,3 +2300,66 @@ TEST_CASE("checker for each with size and get", "[checker]")
         CHECK(StringEq(check_owning(code), errors));
     }
 }
+
+TEST_CASE("checker generic typedefs", "[checker]")
+{
+    const auto check_typedefs = [](const std::string& body)
+    {
+        return check_errors
+        (
+            "struct Pair<A, B> { a: A; b: B; static func make(_ a: A, b: B): Pair<A, B> { return Pair<A, B>{a: a, b: b}; } } struct Bag<T> { v: T; }\n"
+            "alias Twice<T> = Pair<T, T>; alias Same<A, B> = Pair<A, B>; alias List<T> = Bag<T>; type Stack<T> = Bag<T>; type Id<T> = int; alias Both<T> = struct { l: T; r: T; };\n"
+            "enum union Option<T> { Some { v: T }, None {} } alias Maybe<T> = Option<T>; trait Sized { func size(): int; } alias Sizes<T: Sized> = Bag<T>;\n"
+            "func same<T>(_ t: T): T { return t; } func left<T>(_ x: Twice<T>): T { return x.a; } func both<T>(_ x: Both<T>): T { return x.l; } func id<T>(_ x: Id<T>): int { return x #as int; }\n"
+            + body
+        );
+    };
+    const auto check_main = [&](const std::string& body) { return check_typedefs("func main() { " + body + " }"); };
+
+    CHECK(StringEq(check_main("let t = Twice<int>{a: 1, b: 2}; let p: Pair<int, int> = t; let s: Twice<int> = p; let m = Same.make(1, b: \"\"); _ = left(s) + m.a; _ = both(Both<int>{l: 1, r: 2});"), {}));
+    CHECK(StringEq(check_main("let a: Id<int> = 1; let b: Id<string> = 2; _ = id(a) + id(b); let c: Maybe<int> = Maybe<int>.None{}; let d: Option<int> = c; _ = d;"), {}));
+    // the type after #as is only a suggestion
+    CHECK(StringEq(check_main("let a: Id<int> = 1; let b: int = same(a) #as int; let c: i32 = same(1) #as i32; let d = same(Option<int>.None{}) #as Option<int>; _ = b; _ = c; _ = d;"), {}));
+
+    const Wrong wrong =
+    {
+        {"let a: Id<int> = 1; let b: Id<string> = a; _ = b;", {"main.cz:5:55 Expected Id<string> but found Id<i64>", "main.cz:5:55 note: add #as Id<string> to convert it"}},
+        {"let a: List = 1; let b: List<int, int> = 1; let c: Id = 1; _ = a; _ = b; _ = c;", {"main.cz:5:22 'List' needs 1 type argument(s) but got 0", "main.cz:5:39 'List' needs 1 type argument(s) but got 2", "main.cz:5:66 'Id' needs 1 type argument(s) but got 0"}},
+        {"let a: Sizes<int> = 1; _ = a;", {"main.cz:5:35 Expected Bag<i64> but found i64", "main.cz:5:22 Can't use i64 as 'T' in 'Sizes', since it doesn't satisfy Sized", "main.cz:5:22 note: only structs have functions"}},
+        {"let a = List; _ = a;", {"main.cz:5:23 'List' is a type, so it has no value"}},
+        {"let a = Twice.make(1, b: 2); _ = a;", {"main.cz:5:23 The type arguments of 'Twice' can't be found here, write Twice<T>.make() with the types"}},
+        {"_ = id(3);", {"main.cz:5:19 Can't find out what 'T' is in 'id' from the arguments, or from how the result is used", "main.cz:4:140 note: declared here"}},
+        {"let a: Id<int> = 1; let b: string = same(a) #as string; _ = b;", {"main.cz:5:51 Can't use Id<i64> as string, #as needs types that are declared from the same type"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_main(code), errors));
+    }
+
+    const Wrong wrong_types =
+    {
+        {"alias L<T> = L<T>; func f(_ a: L<int>) { _ = a; } func main() {}", {"main.cz:5:14 'L' is declared as itself", "main.cz:5:14 note: in 'L<i64>' that is used here"}},
+        {"alias L<T> = M<T>; type M<T> = L<T>; func f(_ a: L<int>) { _ = a; } func main() {}", {"main.cz:5:32 'L' is declared as itself", "main.cz:5:14 note: in 'M<i64>' that is used here"}},
+        {"alias L<T> = L<Bag<T>>; func f(_ a: L<int>) { _ = a; } func main() {}", {"main.cz:5:14 There are too many types inside of each other in the arguments for 'L'", "main.cz:5:14 note: in 'L<Bag<Bag<Bag<Bag<Bag<Bag<Bag<Bag<Bag<i64>>>>>>>>>>' that is used here"}},
+        {"alias L<T> = Nope<T>; alias L<T> = int; alias M<T, T> = int; func main() {}", {"main.cz:5:29 'L' is already declared", "main.cz:5:7 note: declared here", "main.cz:5:52 'T' is already declared", "main.cz:5:49 note: declared here", "main.cz:5:14 There is no generic type named 'Nope'"}},
+        {"enum union U { Twice } func main() {}", {"main.cz:5:16 'Twice' is generic, so it can't be used as a variant"}}
+    };
+    for(const auto& [code, errors]: wrong_types)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_typedefs(code), errors));
+    }
+
+    CHECK(StringEq(check_files({{"main.cz", "struct Box<T> { v: T; } alias A<T> = Box<T>; [unused] type B<T> = int; func main() {}"}}).warnings, {"main.cz:1:31 The alias 'A' is never used"}));
+}
+
+
+TEST_CASE("checker imported generic typedefs", "[checker]")
+{
+    CHECK(StringEq(check_files(
+    {
+        {"main.cz", "from a import Seen, Id; struct Mine {} func f(_ x: Id<Mine>): int { return x #as int; } func main() { let s: Seen<Mine> = Seen<Mine>{v: Mine{}}; _ = s; _ = f(1); }"},
+        {"a.cz", "struct Hidden<T> { v: T; } export alias Seen<T> = Hidden<T>; export type Id<T> = int;"}
+    }).errors, {}));
+}

@@ -70,7 +70,12 @@ name_from_type(const Type& type)
     {
         // it's the same type as another in C++, and there could be a local type with the same name in another function
         const auto position = type.strong->is_local ? fmt::format("_{}", type.strong->offset.start) : "";
-        return fmt::format("{}_{}{}", encode_name(type.strong->module_name), encode_name(type.strong->name), position);
+        auto ret = fmt::format("{}_{}{}", encode_name(type.strong->module_name), encode_name(type.strong->name), position);
+        for(std::size_t index = 0; index < type.strong->arguments.size(); index += 1)
+        {
+            ret += (index == 0 ? "_of_" : "_and_") + name_from_type(type.strong->arguments[index]);
+        }
+        return ret;
     }
     switch(type.kind)
     {

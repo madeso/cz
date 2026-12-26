@@ -53,3 +53,19 @@ Both examples work in the proof of concept compiler:
 - All types can be used, also `type Point = struct { x: int; y: int; };`, and both `type` and `alias` can be inside of functions.
 - A variant of a union can be used as a strong version of the union without `#as`.
 - `type` and `alias` can't be used as a variant in a union, use the name of the struct.
+
+They can also be generic:
+
+```c
+alias List<T> = Array<T>;
+alias IntMap<T> = Dictionary<int, T>;
+type Id<T> = int;
+
+struct Ship { id: Id<Ship>; }
+struct Dock { id: Id<Dock>; }
+```
+
+- `List<int>` is the same type as `Array<int>`, but a `Id<Ship>` can't be used as a `Id<Dock>` without `#as`. The type parameter doesn't have to be used.
+- The types can be left out in the same places as for other {{<link "generic types.md">}}: `List [1, 2]`, `IntMap {(1: "a")}` and when calling a function with a `List<T>`. The exception is a static function, where `Twice.make(1, 2)` needs to be `Twice<int>.make(1, 2)`, unless the alias has exactly the same type parameters as the type.
+- The type parameters can have {{<link "traits.md">}}.
+- Like other generic types they can't be declared in functions, and they are only checked for the types they are used with.

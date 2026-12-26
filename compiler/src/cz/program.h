@@ -53,6 +53,7 @@ struct TypedefDeclaration
     std::string name;
     Offset offset;
     TypeName type;
+    std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
 };
 
 struct VariantDeclaration
