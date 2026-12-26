@@ -66,7 +66,7 @@ forStep        -> expression ( ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" |
 forEachStmt    -> "for" "(" expression "each" IDENTIFIER ( "," IDENTIFIER )* ")" statement ; # each isn't reserved
 switchStmt     -> "switch" "(" expression ")" "{" case* "}" ;
 case           -> caseLabel+ blockItem* ;
-caseLabel      -> ( "case" caseValue | "#case" expression | "default" ) ":" ; # default is only a keyword before a :
+caseLabel      -> ( "case" caseValue | "#case" expression | "default" ) ":" ; # default is only a keyword before a : or =>
 caseValue      -> ( ( IDENTIFIER "." )? | "." ) IDENTIFIER "(" attributes* IDENTIFIER ")" | expression ;
 returnStmt     -> "return" expression? ";" ;
 assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" | "^=" | "??=" ) expression ";" ;
@@ -84,7 +84,10 @@ bit_xor        -> bit_and ( "^" bit_and )* ;
 bit_and        -> shift ( "&" shift )* ;
 shift          -> term ( "<<" term )* ;
 term           -> factor ( ( "-" | "+" ) factor )* ;
-factor         -> cast ( ( "/" | "*" | "%" ) cast )* ;
+factor         -> switch ( ( "/" | "*" | "%" ) switch )* ;
+switch         -> cast ( "switch" ( ":" type )? "{" ( valueCase ( "," valueCase )* ","? )? "}" )* ;
+valueCase      -> valueLabel+ ( expression | "return" expression? ) ; # return is only allowed when the switch is all of the value in a varDecl, assignStmt, returnStmt or valueCase
+valueLabel     -> ( "case" caseValue | "#case" expression | "default" ) "=>" ; # the same as a caseLabel, but with =>
 cast           -> unary ( "#as" ( type | "#base" ) )* ;
 unary          -> ( "!" | "-" | "*" | "~" | "move" ) unary | call ;
 call           -> primary ( "(" arguments? ")" | ( "." | "?." ) IDENTIFIER | index )* ;

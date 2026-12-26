@@ -107,6 +107,32 @@ proc parse(text: string): bool
 
 The generated C++ is a `switch` when C++ allows it. For strings, `bool` and when there is a `#case`, the value is stored in a variable that is used in a `if`/`else`.
 
+### Switch expression
+
+A `switch` can also be a value, like in C#. Then it is after what it looks at, and each case has a value after `=>`:
+
+```c
+let orientation = direction switch : Orientation
+{
+    case .Up    =>
+    case .Right => .East,
+    case .Down  => .South,
+    case .Left  => .West,
+    default => return false,
+};
+```
+
+It works in the same way as the statement, so `#case`, `$`, `#values`, naming the value of a variant and several cases with the same value can all be used. The differences are:
+
+- Between the cases there is a `,`, and one after the last case is allowed.
+- `: type` is optional. Without it all values need to have the type that is needed where the `switch` is, or the same type as the first one if that isn't known.
+- A case can have a `return`, with or without a value, that leaves the function. Something before the `switch` could already be evaluated then, so it is only allowed when the `switch` is all of the value for a variable, assignment, `return` or another case.
+- `switch` is evaluated after `#as` and before `*`, so `a + b switch { ... }` is `a + (b switch { ... })`.
+- In a f-string there has to be `()` around it if it has a type, since a `:` is where the format starts.
+- It can't be used in a `const`.
+
+In the generated C++ it is a lambda that is called directly. If there is a `return` then it is a regular `switch` (or `if`/`else`) before the statement, that stores the value in a `std::optional`.
+
 ### Open enum
 
 A open enum would be more a classical interface and virutal functions with inheritence. This is to support adding additional "types" to something that is published.

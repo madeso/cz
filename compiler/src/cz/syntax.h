@@ -19,6 +19,7 @@ namespace cz
 
 struct Expression;
 struct Statement;
+struct SwitchStatement;
 
 /// The name of a parameter or value that isn't used, it can be used many times but it can't be read.
 constexpr std::string_view ignored_name = "_";
@@ -231,7 +232,7 @@ struct SwitchBinding
 
 enum class SwitchLabelKind
 {
-    value, // `case value:`, the value could also be the name of a variant or enum value
+    value, // `case value:` (or `case value =>` in a expression), the value could also be the name of a variant or enum value
     condition, // `#case condition:`
     fallback // `default:`
 };

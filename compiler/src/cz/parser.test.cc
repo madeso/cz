@@ -575,3 +575,17 @@ TEST_CASE("parser switch", "[parser]")
     CHECK(StringEq(parse_body("switch(a) { #case: break; }"), "main.cz:1:28 Expected expression but found ':'\n"));
     CHECK(StringEq(parse_body("default: break;"), "main.cz:1:11 Expected '}' after block but found 'default'\n"));
 }
+
+
+TEST_CASE("parser switch expression", "[parser]")
+{
+    CHECK(StringEq(parse_body("let a = b switch : A<int>*? { case .X => case Y(c) => 1, #case $ > 1 => return, default => return 2, };"), "(let a (value A<int>*? (switch (get b) (case .X case (get Y)(c) (=> 1)) (#case (> $ 1) (return)) (default (return 2)))))"));
+    CHECK(StringEq(parse_body("let a = 1 + b.c() switch { default => 1 } * 2 == 3; return a switch { case 1 => 2 } switch { };"), "(let a (== (+ 1 (* (value (switch (call (. (get b) c)) (default (=> 1)))) 2)) 3)) (return (value (switch (value (switch (get a) (case 1 (=> 2)))))))"));
+    CHECK(StringEq(parse_body("a = -b #as int switch { case \"a\" + \"b\" => c switch { case 1 => 2 }, case A.B => {x: 1} };"), "(= (get a) (value (switch (as (- (get b)) int) (case (+ \"a\" \"b\") (=> (value (switch (get c) (case 1 (=> 2)))))) (case (. (get A) B) (=> (new _ (x 1)))))))"));
+    // default isn't reserved
+    CHECK(StringEq(parse_body("a = default switch { case default => default, default => default };"), "(= (get a) (value (switch (get default) (case (get default) (=> (get default))) (default (=> (get default))))))"));
+    CHECK(StringEq(parse_body("let a = 1 switch { case 1 => }; let b = 1 switch { default => , }; b();"), "main.cz:1:40 Expected a value or return after =>\nmain.cz:1:73 Expected a value or return after =>\n"));
+    CHECK(StringEq(parse_body("let a = 1 switch { case 1 => 2 default => 3 }; let b = 1 switch { case 1: 2 }; let c = 1 switch { case 1 => 2; default => 3 };"), "main.cz:1:42 Expected ',' or '}' after the value of the case but found 'default'\nmain.cz:1:83 Expected '=>' after case but found ':'\nmain.cz:1:120 Expected ',' or '}' after the value of the case but found ';'\n"));
+    CHECK(StringEq(parse_body("let a = 1 switch { 2 }; let b = 1 switch : { case 1 => 2 }; let c = 1 switch 3; let d => 1 switch { case 1 => 2 }; let e = 1 switch { case 1 => 2, , };"), "main.cz:1:30 Expected 'case', '#case', 'default' or '}' in switch but found '2'\nmain.cz:1:54 Expected type but found '{'\nmain.cz:1:88 Expected '{' before switch cases but found '3'\nmain.cz:1:97 Expected '=', variables need a initial value but found '=>'\nmain.cz:1:158 Expected 'case', '#case', 'default' or '}' in switch but found ','\n"));
+    CHECK(StringEq(parse_body("let a = 1 switch { case 1 => 2"), "main.cz:1:42 Missing ';' after variable declaration\nmain.cz:1:42 Expected '}' after block but found end of file\n"));
+}

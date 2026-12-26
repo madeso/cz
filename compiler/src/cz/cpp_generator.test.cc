@@ -941,3 +941,38 @@ TEST_CASE("generate int types", "[generator]")
     CHECK(source.find("j = cz_main::cz_wrap<std::int16_t>(-i);") != std::string::npos);
     CHECK(source.find("constexpr T cz_wrap(Result result)") != std::string::npos);
 }
+
+
+TEST_CASE("generate switch expression", "[generator]")
+{
+    const auto generate = [](const std::string& code)
+    {
+        const auto checked = check_files({{"main.cz", "proc next(mut x: int): int { x += 1; return x; } proc f(i: int, _ s: string): int { var r = i; _ = s; " + code + " return r; } proc main() { _ = f(1, \"\"); }"}});
+        CHECK(StringEq(checked.errors, {}));
+        return cz::generate_cpp(checked.checked).back().content;
+    };
+
+    const auto number = generate("r = i switch { case 1 => 2, default => 3 } + 1;");
+    CHECK(number.find("r = ([&]() -> std::int64_t\n") != std::string::npos);
+    CHECK(number.find("switch(i)") != std::string::npos);
+    CHECK(number.find("return std::int64_t{2};") != std::string::npos);
+    CHECK(number.find("}() + std::int64_t{1});") != std::string::npos);
+    CHECK(number.find("std::optional") == std::string::npos);
+
+    // a lambda can't return from the function
+    const auto returning = generate("r = i switch { case 1 => return 2, default => 3 };");
+    CHECK(returning.find("#include <optional>\n") != std::string::npos);
+    CHECK(returning.find("std::optional<std::int64_t> cz_value_0;") != std::string::npos);
+    CHECK(returning.find("return std::int64_t{2};") != std::string::npos);
+    CHECK(returning.find("cz_value_0.emplace(std::int64_t{3});") != std::string::npos);
+    CHECK(returning.find("r = (*cz_value_0);") != std::string::npos);
+    CHECK(returning.find("[&]") == std::string::npos);
+
+    const auto nested = generate("let x = s switch { case \"a\" => i switch { case 1 => return 2, default => 3 }, default => 4 }; r = x;");
+    CHECK(nested.find("cz_value_0.emplace((*cz_value_1));") != std::string::npos);
+    CHECK(nested.find("goto") == std::string::npos);
+
+    // the order matters if something is changed
+    CHECK(generate("r = r + (i switch { case 1 => next(mut r), default => 3 });").find("const auto cz_value_0 = r;") != std::string::npos);
+    CHECK(generate("r = r + (i switch { case 1 => 2, default => 3 });").find("cz_value_") == std::string::npos);
+}

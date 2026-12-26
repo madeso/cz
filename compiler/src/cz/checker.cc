@@ -894,6 +894,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::unordered_map<u64, std::size_t> unnamed_from_expression; // from unnamed calls and placeholders to index
     bool narrow_pipelines;
     const Expression* unused_value = nullptr; // a call that is used as a statement
+    const Expression* return_allowed = nullptr; // a switch that is all of the value in a statement, so it can return from the function
+
+    /// The value of a switch expression
+    struct CaseValues
+    {
+        std::optional<Type> expected; // nullopt if the first value decides the type
+        std::optional<Type> suggested;
+        Type type = {}; // a error if it isn't known yet
+        std::optional<Offset> decided_by = std::nullopt; // the value that decided the type
+        bool has_error = false;
+    };
+    std::vector<CaseValues> case_values; // the innermost is last
 
     GenericState* generic_state;
     ModuleOutput own_output;
@@ -3732,6 +3744,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::format_expression:
             reporter->error(expression.offset, "Formatted strings can't be used in a const");
             break;
+        case ExpressionType::switch_expression:
+            reporter->error(expression.offset, "A switch can't be used in a const");
+            break;
         }
     }
 
@@ -4995,6 +5010,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case StatementType::return_statement:
             if(const auto& value = static_cast<const ReturnStatement&>(statement).value) { forget_changes(*value); }
             break;
+        case StatementType::casevalue_statement:
+            forget_changes(*static_cast<const CaseValueStatement&>(statement).value);
+            break;
         case StatementType::var_statement:
             forget_changes(*static_cast<const VarStatement&>(statement).initializer);
             break;
@@ -5084,6 +5102,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             break;
         case ExpressionType::placeholder_expression:
             if(code->moved_placeholders.contains(expression.uid.value)) { forget_written(expression); }
+            break;
+        case ExpressionType::switch_expression:
+            forget_changes(*static_cast<const SwitchExpression&>(expression).body);
             break;
         case ExpressionType::move_expression:
             forget_written(*static_cast<const MoveExpression&>(expression).value);
@@ -6295,6 +6316,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
         case StatementType::break_statement: return "at this break";
         case StatementType::continue_statement: return "at this continue";
+        case StatementType::casevalue_statement: return "after this value";
         default: return "at this return";
         }
     }
@@ -9922,9 +9944,95 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return true;
     }
 
+    /// The value in a statement can be a switch that sometimes returns instead. In other places that would skip something that already is evaluated.
+    void
+    allow_return(const Expression& value)
+    {
+        return_allowed = &skip_grouping(value);
+    }
+
+    Type
+    on_switch_expression(const SwitchExpression& x) override
+    {
+        auto values = CaseValues{std::nullopt, expected_type};
+        if(cast_value != &x) { values.expected = expected_type; }
+        if(x.type) { values.expected = resolve_type(*x.type); }
+        if(find_switch_with_return(x) != nullptr && return_allowed != &x)
+        {
+            reporter->error(x.offset, "A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first");
+        }
+
+        const auto errors = reporter->errors;
+        case_values.emplace_back(std::move(values));
+        on_switch_statement(*x.body);
+        const auto found = std::move(case_values.back());
+        case_values.pop_back();
+
+        if(found.expected) { return *found.expected; }
+        if(found.type.is_error() && found.has_error == false && (x.body->cases.empty() == false || reporter->errors == errors))
+        {
+            reporter->error(x.offset, x.body->cases.empty() ? "This switch has no value, there are no cases" : "This switch has no value, all of the cases return");
+        }
+        return found.type;
+    }
+
+    void
+    on_casevalue_statement(const CaseValueStatement& x) override
+    {
+        const auto& value = *x.value;
+        allow_return(value);
+        const auto expected = case_values.back().expected;
+        const auto known = case_values.back().type;
+        if(expected)
+        {
+            check_stored(value, *expected);
+        }
+        else if(known.is_error())
+        {
+            auto type = check(value, case_values.back().suggested);
+            if(type.is_error() && case_values.back().suggested.has_value() == false && skip_grouping(value).get_type() == ExpressionType::variantname_expression)
+            {
+                reporter->note(value.offset, "or write the type after the switch: switch : Type {");
+            }
+            if(type.kind == TypeKind::nothing)
+            {
+                reporter->error(value.offset, "This doesn't return a value");
+                type = {};
+            }
+            check_not_copied(value);
+            auto& values = case_values.back();
+            values.type = type;
+            values.has_error = values.has_error || type.is_error();
+            if(type.is_error() == false) { values.decided_by = value.offset; }
+        }
+        else
+        {
+            const auto errors = reporter->errors;
+            check_stored(value, known);
+            const auto type = code->expression_types.at(value.uid.value);
+            if(reporter->errors > errors && type.is_error() == false && type != known)
+            {
+                reporter->note(*case_values.back().decided_by, "the type is from this value, write another one after the switch if it is wrong: switch : Type {");
+            }
+        }
+
+        // the rest is the same as for a break
+        auto& loop = loops.back();
+        check_nothing_is_lost(loop.first_scope, &x);
+        loop.after_break = join_states(loop.after_break, state);
+        state.is_unreachable = true;
+    }
+
     void
     on_return_statement(const ReturnStatement& x) override
     {
+        if(current_function == nullptr)
+        {
+            // in a const, and already reported
+            state.is_unreachable = true;
+            return;
+        }
+        if(x.value) { allow_return(*x.value); }
         check_return(x);
         if(x.value)
         {
@@ -10083,6 +10191,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_var_statement(const VarStatement& x) override
     {
+        if(x.kind != VariableKind::const_variable) { allow_return(*x.initializer); }
         const auto type = check_initializer(x);
         const auto kind =
             x.kind == VariableKind::var_variable ? LocalKind::var_variable :
@@ -10102,6 +10211,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_assign_statement(const AssignStatement& x) override
     {
+        // `a[i] += value` is `a.set(i, a[i] + value)`, and then it isn't all of the value
+        if(x.set == nullptr || x.op == TokenType::EQUAL) { allow_return(*x.value); }
         if(is_ignored(x))
         {
             if(check(*x.value, std::nullopt).kind == TypeKind::nothing)

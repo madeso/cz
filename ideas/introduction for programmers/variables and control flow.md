@@ -132,6 +132,50 @@ proc parse(text: string): bool
 
 See {{<link "structs and unions.md">}} for how it works with enums and unions.
 
+There is also a `switch` that is a value. It is written after what it looks at, with `=>` instead of `:` and a `,` between the cases:
+
+```c
+enum Direction { Up, Right, Down, Left }
+enum Orientation { North, East, South, West }
+
+func describe(x: int): string
+{
+    return x switch
+    {
+        case 0 => "nothing",
+        case 1 => case 2 => "a few",
+        #case $ > 100 && $ < 200 => "many",
+        default => "something else",
+    };
+}
+
+func is_vertical(direction: Direction): bool
+{
+    let orientation = direction switch : Orientation
+    {
+        case .Up    =>
+        case .Right => .East,
+        case .Down  => .South,
+        default => return false,
+    };
+    return orientation == .South;
+}
+
+func missing_default(x: int): int
+{
+    return x switch { case 1 => 2 }; // error
+}
+
+func return_in_the_middle(x: int): int
+{
+    return 1 + (x switch { case 1 => return 0, default => 2 }); // error
+}
+```
+
+- The type after `switch` is optional. Without it the type is what is needed there, like the type of the variable, and otherwise the type of the first value.
+- `return` leaves the function instead of having a value. That only works when the `switch` is all of the value for a variable, assignment or `return`.
+- It is before `*`, `/` and `+`, so `a + b switch { ... }` is `a + (b switch { ... })`.
+
 
 `for` is the same as in C, and `each` goes through everything in a array, a dictionary or a struct with `size` and `get`:
 

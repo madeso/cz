@@ -458,6 +458,15 @@ write_code
                 }
             },
             {
+                // `value switch : type { case 1 => 2, default => return }`, where the type is optional.
+                // The code in each case is either a case value or a return.
+                "Switch",
+                {
+                    {"std::optional<TypeName>", "type"},
+                    {"SwitchStatement", "body"}
+                }
+            },
+            {
                 "StructLiteral",
                 {
                     {"std::optional<TypeName>", "type"},
@@ -590,6 +599,13 @@ write_code
                 {
                     {"Expression", "subject"},
                     {"std::vector<SwitchCase>", "cases"}
+                }
+            },
+            {
+                // `=> value`, the result of the switch expression that it is in
+                "CaseValue",
+                {
+                    {"Expression", "value"}
                 }
             },
             {

@@ -558,6 +558,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_casevalue_statement(const CaseValueStatement& x) override
+    {
+        return parenthesize("=>", {x.value->accept(this)});
+    }
+
+    std::string
     on_switch_statement(const SwitchStatement& x) override
     {
         std::vector<std::string> children = {x.subject->accept(this)};
@@ -643,6 +649,15 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_pipeline_expression(const PipelineExpression& x) override
     {
         return parenthesize("|>", {x.left->accept(this), x.right->accept(this)});
+    }
+
+    std::string
+    on_switch_expression(const SwitchExpression& x) override
+    {
+        std::vector<std::string> children;
+        if(x.type) { children.emplace_back(type_to_string(*x.type)); }
+        children.emplace_back(x.body->accept(this));
+        return parenthesize("value", children);
     }
 
     std::string
@@ -817,6 +832,7 @@ always_leaves(const Statement& statement)
     case StatementType::return_statement:
     case StatementType::break_statement:
     case StatementType::continue_statement:
+    case StatementType::casevalue_statement:
         return true;
     case StatementType::error_statement:
         // it could have been a return, and the program can't continue after it
@@ -919,6 +935,26 @@ skip_grouping(const Expression& expression)
         ret = static_cast<const GroupingExpression*>(ret)->expression.get();
     }
     return *ret;
+}
+
+
+const SwitchExpression*
+find_switch_with_return(const Expression& expression)
+{
+    const auto& x = skip_grouping(expression);
+    if(x.get_type() != ExpressionType::switch_expression)
+    {
+        return nullptr;
+    }
+    const auto& ret = static_cast<const SwitchExpression&>(x);
+    const auto is_returning = [](const std::shared_ptr<Statement>& statement)
+    {
+        return statement->get_type() == StatementType::return_statement
+            || (statement->get_type() == StatementType::casevalue_statement && find_switch_with_return(*static_cast<const CaseValueStatement&>(*statement).value) != nullptr);
+    };
+    const auto& cases = ret.body->cases;
+    const auto has_return = std::any_of(cases.begin(), cases.end(), [&](const SwitchCase& c) { return std::any_of(c.body.begin(), c.body.end(), is_returning); });
+    return has_return ? &ret : nullptr;
 }
 
 

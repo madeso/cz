@@ -1,0 +1,17 @@
+turned to 1
+true 2
+turned to 2
+true 0
+false 1
+circle: 12
+box: 6
+line: 0
+it is nothing
+it is a few
+it is odd
+it is even
+it is many
+1 2 -2
+133 50 1
+false: 8 10 0 1
+4

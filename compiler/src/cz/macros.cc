@@ -87,6 +87,15 @@ type_to_string(MacroType type)
 }
 
 
+struct Children;
+
+Children
+find_children(const Statement& statement);
+
+void
+for_each_child(const Statement& statement, const std::function<void(const std::shared_ptr<Expression>&)>& on_child);
+
+
 /// Calls the function for each expression that is directly in this one. Some are shared, so they could be found more than once.
 void
 for_each_child(const Expression& expression, const std::function<void(const std::shared_ptr<Expression>&)>& on_child)
@@ -160,6 +169,7 @@ for_each_child(const Expression& expression, const std::function<void(const std:
         for(const auto& argument: static_cast<const UnnamedCallExpression&>(expression).arguments) { add(argument.value); }
         break;
     case ExpressionType::as_expression: add(static_cast<const AsExpression&>(expression).value); break;
+    case ExpressionType::switch_expression: for_each_child(*static_cast<const SwitchExpression&>(expression).body, on_child); break;
     case ExpressionType::structliteral_expression:
         add(static_cast<const StructLiteralExpression&>(expression).spread);
         for(const auto& field: static_cast<const StructLiteralExpression&>(expression).fields) { add(field.value); }
@@ -206,6 +216,7 @@ find_children(const Statement& statement)
             break;
         }
     case StatementType::return_statement: add_expression(static_cast<const ReturnStatement&>(statement).value); break;
+    case StatementType::casevalue_statement: add_expression(static_cast<const CaseValueStatement&>(statement).value); break;
     case StatementType::var_statement: add_expression(static_cast<const VarStatement&>(statement).initializer); break;
     case StatementType::use_statement:
         {
@@ -272,6 +283,16 @@ find_children(const Statement& statement)
 }
 
 
+/// Also for the expressions that are in another statement
+void
+for_each_child(const Statement& statement, const std::function<void(const std::shared_ptr<Expression>&)>& on_child)
+{
+    const auto children = find_children(statement);
+    for(const auto& x: children.expressions) { on_child(x); }
+    for(const auto* x: children.statements) { for_each_child(*x, on_child); }
+}
+
+
 // --------------------------------------------------------------------------------------------
 // check the macros
 
@@ -322,10 +343,27 @@ struct DeclaredNames
             }
             add_reads(statement);
         }
-        for(const auto* child: find_children(statement).statements)
+        const auto children = find_children(statement);
+        for(const auto* child: children.statements)
         {
             find(*child, is_inside);
         }
+        for(const auto& child: children.expressions)
+        {
+            find_in_switches(*child, is_inside);
+        }
+    }
+
+    /// The cases in a switch expression could declare names
+    void
+    find_in_switches(const Expression& expression, bool is_generated)
+    {
+        if(expression.get_type() == ExpressionType::switch_expression)
+        {
+            find(*static_cast<const SwitchExpression&>(expression).body, is_generated);
+            return;
+        }
+        for_each_child(expression, [&](const std::shared_ptr<Expression>& x) { find_in_switches(*x, is_generated); });
     }
 
     void
@@ -842,6 +880,13 @@ struct MacroChecker
             }
         case ExpressionType::call_expression: check_arguments(static_cast<const CallExpression&>(expression).arguments); break;
         case ExpressionType::unnamedcall_expression: check_arguments(static_cast<const UnnamedCallExpression&>(expression).arguments); break;
+        case ExpressionType::switch_expression:
+            {
+                const auto& x = static_cast<const SwitchExpression&>(expression);
+                if(x.type) { check_type(*x.type); }
+                check_generated(*x.body);
+                return;
+            }
         case ExpressionType::structliteral_expression:
             {
                 const auto& x = static_cast<const StructLiteralExpression&>(expression);
@@ -1355,6 +1400,18 @@ struct Expander
                 const auto& x = static_cast<const AsExpression&>(*expression);
                 return new_expression<AsExpression>(offset, copy_child(x.value), copy_type(x.type, environment), find_offset(x.type_offset, environment));
             }
+        case ExpressionType::switch_expression:
+            {
+                const auto& x = static_cast<const SwitchExpression&>(*expression);
+                Statements body;
+                expand_statement(*x.body, environment, &body);
+                if(body.empty())
+                {
+                    // there were too many steps, and that is already reported
+                    return new_expression<NullExpression>(offset);
+                }
+                return new_expression<SwitchExpression>(offset, copy_type(x.type, environment), std::static_pointer_cast<SwitchStatement>(std::move(body[0])));
+            }
         case ExpressionType::structliteral_expression:
             {
                 const auto& x = static_cast<const StructLiteralExpression&>(*expression);
@@ -1720,6 +1777,9 @@ struct Expander
         case StatementType::continue_statement: expand_exit(statement, environment, output); break;
         case StatementType::return_statement:
             add(new_statement<ReturnStatement>(offset, copy_expression(static_cast<const ReturnStatement&>(statement).value)));
+            break;
+        case StatementType::casevalue_statement:
+            add(new_statement<CaseValueStatement>(offset, copy_expression(static_cast<const CaseValueStatement&>(statement).value)));
             break;
         case StatementType::var_statement: add(copy_variable(static_cast<const VarStatement&>(statement), environment)); break;
         case StatementType::use_statement:
@@ -2131,6 +2191,7 @@ struct Expander
         case ExpressionType::dictionary_expression: find_ignored(static_cast<const DictionaryExpression&>(expression).type, environment, names); break;
         case ExpressionType::as_expression: add_type(static_cast<const AsExpression&>(expression).type); break;
         case ExpressionType::structliteral_expression: add_type(static_cast<const StructLiteralExpression&>(expression).type); break;
+        case ExpressionType::switch_expression: add_type(static_cast<const SwitchExpression&>(expression).type); break;
         case ExpressionType::getproperty_expression: module->module->ignored_members.insert(static_cast<const GetPropertyExpression&>(expression).name); break;
         default: break;
         }
@@ -2497,6 +2558,12 @@ struct Expander
                     if(count > 1 || is_in_loop) { excess.insert({tag.parameter, tag.offset}); }
                 }
             }
+            if(expression->get_type() == ExpressionType::switch_expression)
+            {
+                // only one of the cases is used
+                if(auto after = add_statement(*static_cast<const SwitchExpression&>(*expression).body, *counts)) { *counts = std::move(*after); }
+                return;
+            }
             for_each_child(*expression, [&](const std::shared_ptr<Expression>& x) { add_expression(x, counts, visited); });
         }
 
@@ -2587,6 +2654,10 @@ struct Expander
                 }
             case StatementType::return_statement:
                 add_expression(static_cast<const ReturnStatement&>(statement).value, &counts);
+                return std::nullopt;
+            case StatementType::casevalue_statement:
+                add_expression(static_cast<const CaseValueStatement&>(statement).value, &counts);
+                if(after_break != nullptr) { join(after_break, counts); }
                 return std::nullopt;
             case StatementType::break_statement:
                 if(after_break != nullptr) { join(after_break, counts); }

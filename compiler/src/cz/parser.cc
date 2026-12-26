@@ -1991,16 +1991,16 @@ struct Parser
         );
     }
 
-    /// default is only a keyword before a :
+    /// default is only a keyword before a :, or before a => in a switch expression
     bool
-    is_at_case() const
+    is_at_case(TokenType end = TokenType::COLON) const
     {
         return check(TokenType::CASE) || check(TokenType::HASH_CASE)
-            || (check(TokenType::IDENTIFIER) && peek().lexeme == "default" && is_type(1, TokenType::COLON));
+            || (check(TokenType::IDENTIFIER) && peek().lexeme == "default" && is_type(1, end));
     }
 
     SwitchLabel
-    parse_switch_label()
+    parse_switch_label(TokenType end = TokenType::COLON)
     {
         const auto kind = advance().type;
         const auto start = previous_offset();
@@ -2053,7 +2053,7 @@ struct Parser
                 consume(TokenType::RIGHT_PAREN, "Expected ')' after the name of the value");
             }
         }
-        consume(TokenType::COLON, "Expected ':' after case");
+        consume(end, fmt::format("Expected '{}' after case", tokentype_to_string(end)));
         if(ret.value != nullptr)
         {
             ret.offset = ret.value->offset;
@@ -2104,6 +2104,101 @@ struct Parser
         }
         // use the head as the location, since missing cases are reported there
         return std::make_shared<SwitchStatement>(offset_start_end(start, end), new_stmt(), std::move(subject), std::move(cases));
+    }
+
+    /// `subject switch : type { case 1 => value, case 2 => case 3 => value, default => return }`, after the switch.
+    std::shared_ptr<Expression>
+    parse_switch_expression(std::shared_ptr<Expression> subject)
+    {
+        const auto start = subject->offset;
+        const auto head = offset_start_end(start, previous_offset());
+        std::optional<std::size_t> first; // after the {
+        try
+        {
+            std::optional<TypeName> type;
+            if(match({TokenType::COLON}))
+            {
+                type = parse_pointers(parse_named_type());
+            }
+            consume(TokenType::LEFT_BRACE, "Expected '{' before switch cases");
+            first = current;
+
+            std::vector<SwitchCase> cases;
+            while(is_at_case(TokenType::ARROW))
+            {
+                cases.emplace_back(parse_case_with_value());
+                if(match({TokenType::COMMA}) == false)
+                {
+                    break;
+                }
+            }
+            const auto is_after_case = cases.empty() == false && previous().type != TokenType::COMMA;
+            consume(TokenType::RIGHT_BRACE, is_after_case ? "Expected ',' or '}' after the value of the case" : "Expected 'case', '#case', 'default' or '}' in switch");
+            auto body = std::make_shared<SwitchStatement>(head, new_stmt(), std::move(subject), std::move(cases));
+            return std::make_shared<SwitchExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(type), std::move(body));
+        }
+        catch(const ParseError&)
+        {
+            // a case looks like the start of something else, so skip all of them
+            const auto end = first ? find_brace_end(*first) : find_end_of_cases();
+            if(end) { current = std::max(current, *end); }
+            throw;
+        }
+    }
+
+    /// Before the { of a switch expression, returns the index after the }
+    std::optional<std::size_t>
+    find_end_of_cases() const
+    {
+        for(auto index = current; index < tokens.size(); index += 1)
+        {
+            const auto type = tokens[index].type;
+            if(type == TokenType::LEFT_BRACE) { return find_brace_end(index + 1); }
+            if(type == TokenType::SEMICOLON || type == TokenType::RIGHT_BRACE || is_declaration_or_end(type)) { break; }
+        }
+        return std::nullopt;
+    }
+
+    SwitchCase
+    parse_case_with_value()
+    {
+        auto ret = SwitchCase{};
+        while(is_at_case(TokenType::ARROW))
+        {
+            ret.labels.emplace_back(parse_switch_label(TokenType::ARROW));
+        }
+        if(match({TokenType::RETURN}))
+        {
+            const auto start = previous_offset();
+            auto value = check(TokenType::COMMA) || check(TokenType::RIGHT_BRACE) ? nullptr : parse_expression();
+            ret.body.emplace_back(std::make_shared<ReturnStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(value)));
+            return ret;
+        }
+        if(check(TokenType::COMMA) || check(TokenType::RIGHT_BRACE))
+        {
+            throw error(peek().offset, "Expected a value or return after =>");
+        }
+        auto value = parse_expression();
+        const auto offset = value->offset;
+        ret.body.emplace_back(std::make_shared<CaseValueStatement>(offset, new_stmt(), std::move(value)));
+        return ret;
+    }
+
+    /// The index after the }, where start is after the {. Returns nullopt if there is none, or if it looks like the end of the function.
+    std::optional<std::size_t>
+    find_brace_end(std::size_t start) const
+    {
+        std::size_t depth = 1;
+        for(auto index = start; index < tokens.size(); index += 1)
+        {
+            if(tokens[index].type == TokenType::LEFT_BRACE) { depth += 1; }
+            if(tokens[index].type == TokenType::RIGHT_BRACE)
+            {
+                depth -= 1;
+                if(depth == 0) { return is_declaration_or_end(tokens[index + 1].type) ? std::nullopt : std::optional{index + 1}; }
+            }
+        }
+        return std::nullopt;
     }
 
     /// parse until something that can't be in a block
@@ -2408,7 +2503,18 @@ struct Parser
     std::shared_ptr<Expression>
     parse_factor()
     {
-        return parse_binary<BinaryExpression>({TokenType::SLASH, TokenType::STAR, TokenType::PERCENT}, &Parser::parse_as);
+        return parse_binary<BinaryExpression>({TokenType::SLASH, TokenType::STAR, TokenType::PERCENT}, &Parser::parse_switch);
+    }
+
+    std::shared_ptr<Expression>
+    parse_switch()
+    {
+        auto value = parse_as();
+        while(match({TokenType::SWITCH}))
+        {
+            value = parse_switch_expression(std::move(value));
+        }
+        return value;
     }
 
     std::shared_ptr<Expression>
@@ -2980,7 +3086,13 @@ struct Parser
     bool
     is_at_declaration_or_end() const
     {
-        switch(peek().type)
+        return is_declaration_or_end(peek().type);
+    }
+
+    static bool
+    is_declaration_or_end(TokenType type)
+    {
+        switch(type)
         {
         case TokenType::FROM:
         case TokenType::STRUCT:
@@ -3043,6 +3155,16 @@ struct Parser
             case TokenType::SWITCH:
             case TokenType::USE:
             case TokenType::WHILE:
+                if(check(TokenType::SWITCH) && is_type(1, TokenType::LEFT_PAREN) == false)
+                {
+                    // in the middle of a expression, and the cases aren't the start of something else
+                    if(const auto end = find_end_of_cases())
+                    {
+                        current = *end;
+                        continue;
+                    }
+                    break;
+                }
                 if(last_synchronize != current)
                 {
                     last_synchronize = current;

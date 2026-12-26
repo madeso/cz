@@ -119,6 +119,10 @@ add_includes(std::string* text, std::size_t position)
     {
         includes += "#include <type_traits>\n";
     }
+    if(is_using("std::optional<") && is_using("#include <optional>\n") == false)
+    {
+        includes += "#include <optional>\n";
+    }
     if(is_using("std::make_move_iterator(") && is_using("#include <iterator>\n") == false)
     {
         includes += "#include <iterator>\n";
@@ -293,6 +297,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     };
     std::vector<Loop> loops;
     std::unordered_map<u64, std::string> evaluated; // from expressions that already have a value, to the name of it
+    std::vector<std::optional<std::string>> case_targets; // for each switch expression, the variable to store the value in or nullopt to return it
+    std::unordered_map<u64, std::string> stored_switches; // from the switch expressions that already are evaluated, to the value
     bool has_errors = false; // is there something that fails in the source?
     DanglingPointers dangling;
     std::set<std::string> pointer_functions; // the ones that already are generated
@@ -1110,6 +1116,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_return_statement(const ReturnStatement& x) override
     {
+        if(x.value) { evaluate_switch(*x.value); }
         out.line(x.value ? fmt::format("return {};", generate(*x.value)) : "return;");
     }
 
@@ -1118,6 +1125,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     {
         // C++ can't move something that is const
         const auto& type = code->variable_types.at(x.uid.value);
+        evaluate_switch(*x.initializer);
         out.line(fmt::format
         (
             "[[maybe_unused]] {}{} {} = {};",
@@ -1129,6 +1137,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_assign_statement(const AssignStatement& x) override
     {
+        if(x.set == nullptr)
+        {
+            evaluate_switch(*x.value);
+        }
         if(is_ignored(x))
         {
             out.line(fmt::format("static_cast<void>({});", generate(*x.value)));
@@ -1465,6 +1477,20 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             return code->moved_nullish.contains(expression.uid.value);
         case ExpressionType::present_expression:
             return has_effect(find_present(static_cast<const PresentExpression&>(expression)));
+        case ExpressionType::switch_expression:
+            {
+                const auto& body = *static_cast<const SwitchExpression&>(expression).body;
+                return has_effect(*body.subject) || std::any_of(body.cases.begin(), body.cases.end(), [this](const SwitchCase& c)
+                {
+                    const auto is_condition = [this](const SwitchLabel& label) { return label.kind == SwitchLabelKind::condition && has_effect(*label.value); };
+                    return std::any_of(c.labels.begin(), c.labels.end(), is_condition) || std::any_of(c.body.begin(), c.body.end(), [this](const auto& statement)
+                    {
+                        // a return can only be in a switch that isn't evaluated together with something else
+                        return statement->get_type() == StatementType::casevalue_statement && code->failed_statements.contains(statement->uid.value) == false
+                            && has_effect(*static_cast<const CaseValueStatement&>(*statement).value);
+                    });
+                });
+            }
         case ExpressionType::structliteral_expression:
             {
                 const auto& x = static_cast<const StructLiteralExpression&>(expression);
@@ -1779,6 +1805,60 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         const auto& x = static_cast<const SafeAccessExpression&>(value);
         return generate_if_not_missing(*x.object, *x.object, *x.has, generate_if_present(*x.rest, generate_inside));
+    }
+
+    /// A function that is called directly, unless it already is evaluated by evaluate_switch
+    std::string
+    on_switch_expression(const SwitchExpression& x) override
+    {
+        if(const auto found = stored_switches.find(x.uid.value); found != stored_switches.end())
+        {
+            return found->second;
+        }
+        auto old_out = std::exchange(out, Output{{}, out.indent});
+        case_targets.emplace_back(std::nullopt);
+        out.begin();
+        on_switch_statement(*x.body);
+        out.end("()");
+        case_targets.pop_back();
+        auto body = std::exchange(out, std::move(old_out)).text;
+        body.pop_back(); // the last line continues after this
+        return fmt::format("[&]() -> {}\n{}", type_name(code->expression_types.at(x.uid.value)), body);
+    }
+
+    /// A function in C++ can't return from the function around it, so a switch with a return has to be a statement before the value is used.
+    void
+    evaluate_switch(const Expression& value)
+    {
+        const auto* const x = find_switch_with_return(value);
+        if(x == nullptr)
+        {
+            return;
+        }
+        const auto type = code->expression_types.at(x->uid.value);
+        const auto target = value_name(next_value_id++);
+        out.line(fmt::format("std::optional<{}> {};", type_name(type), target));
+        case_targets.emplace_back(target);
+        on_switch_statement(*x->body);
+        case_targets.pop_back();
+        stored_switches.insert_or_assign(x->uid.value, type.is_owner() ? fmt::format("std::move(*{})", target) : fmt::format("(*{})", target));
+    }
+
+    void
+    on_casevalue_statement(const CaseValueStatement& x) override
+    {
+        evaluate_switch(*x.value);
+        const auto& target = case_targets.back();
+        if(target.has_value() == false)
+        {
+            out.line(fmt::format("return {};", generate(*x.value)));
+            return;
+        }
+        out.line(fmt::format("{}.emplace({});", *target, generate(*x.value)));
+        if(loops.back().is_condition_chain == false)
+        {
+            out.line("break;");
+        }
     }
 
     std::string
@@ -2120,6 +2200,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto id = argument.value->uid.value;
             const auto stored_name = value_name(next_value_id++);
             const auto is_moved = is_owner(*argument.value);
+            evaluate_switch(*argument.value);
             out.line(fmt::format("{}auto {} = {};", is_moved ? "" : "const ", stored_name, generate(*argument.value)));
             evaluated.insert_or_assign(id, is_moved ? fmt::format("std::move({})", stored_name) : stored_name);
             added.emplace_back(id);

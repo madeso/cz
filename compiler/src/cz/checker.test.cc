@@ -2698,3 +2698,69 @@ TEST_CASE("checker int types", "[checker]")
         CHECK(StringEq(check_errors(code), errors));
     }
 }
+
+
+TEST_CASE("checker switch expression", "[checker]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_errors
+        (
+            "enum Color { Red, Green } enum Other { Red } enum union Shape { Circle { r: int }, Box { w: int }, Empty {} } struct Node { v: int; } proc nothing() { }\n"
+            "[cpp(pure: true, code: \"\")] proc free(move n: Node&); [cpp(code: \"\")] func new(_ v: Node): Node&;\n"
+            "proc f(x: int, _ c: Color, _ s: Shape, _ b: bool): int {\n" + code + "\nreturn 1; } proc main() { _ = f(1, .Red, .Empty{}, true); }"
+        );
+    };
+    const std::string ok[] =
+    {
+        "_ = s; return x switch { case 1 => case 2 => 1, #case b => 2, default => c switch { case Red => 3, case .Green => 4 } };",
+        "_ = x; _ = b; _ = c; return s switch { case Circle(y) => y.r, case Box => s.w, case Empty => 0 };",
+        "_ = x; _ = c; let t: Shape = b switch { case true => .Circle{r: 1}, case false => s }; let u = b switch : Shape { case true => .Empty{}, case false => .Box{w: 1} }; _ = t; _ = u;",
+        // only the other cases can continue
+        "_ = c; _ = b; var y = x; let z = s switch { case Circle => 1, default => return 2 }; y = z switch { case 1 => return s.r, default => 2 }; _ = y switch { case 1 => 2, default => return y };",
+        "_ = c; _ = b; _ = s; let n = new(Node{v: x}); let m = x switch { case 1 => move n, default => return done(move n) }; free(move m); return 1; } proc done(move n: Node&): int { free(move n);",
+        "_ = c; _ = s; _ = b; let y: u8 = x switch { case 1 => 2, default => 3 }; let z = (x switch { case 1 => 2, default => 3 }) #as i32; let w = x switch { case 1 => y, default => 3 }; _ = z; _ = w;"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), {}));
+    }
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        // the same as for the statement
+        {"_ = x switch { case 1 => 1 }; _ = c switch { case Red => 1 }; _ = x switch { default => 1, case 1 => 2 }; _ = x switch { case 1 => case 1 => 2, default => 3 };", {"main.cz:4:5 A switch over i64 needs a default, since there could be other values", "main.cz:4:35 The switch has no case for 'Green'", "main.cz:4:78 default needs to be last in the switch", "main.cz:4:137 There is already a case for 1"}},
+        {"_ = s switch { case Circle(y) => case Empty => 1, default => 2 }; _ = x switch { #case $ => 1, default => 2 }; _ = s switch { case Circle(y) => 1, default => 2 };", {"main.cz:4:28 The value can only have a name if there is one case before the code, since it could be any of the variants", "main.cz:4:88 Expected bool but found i64"}},
+        // the type
+        {"_ = x switch { case 1 => 1, default => \"a\" }; let y: i32 = x switch { case 1 => 1, default => b }; _ = x switch : string { default => 1 }; let z: i32 = x switch : i64 { default => 1 };", {"main.cz:4:40 Expected i64 but found string", "main.cz:4:26 note: the type is from this value, write another one after the switch if it is wrong: switch : Type {", "main.cz:4:95 Expected i32 but found bool", "main.cz:4:135 Expected string but found i64", "main.cz:4:153 Expected i32 but found i64"}},
+        {"_ = x switch { case 1 => .Red, default => Color.Red }; _ = x switch : Color { case 1 => .Red, default => Other.Red }; _ = x switch : Missing { default => 1 };", {"main.cz:4:26 It isn't known what enum '.Red' is in, write the name of the enum before it", "main.cz:4:26 note: for a variant in a union, add {} after it to create a value", "main.cz:4:26 note: or write the type after the switch: switch : Type {", "main.cz:4:106 Expected Color but found Other", "main.cz:4:134 There is no type named 'Missing'"}},
+        {"_ = x switch { default => nothing() }; _ = x switch { }; _ = x switch { case 1 => return 1, default => return 2 }; x switch { default => 1 };", {"main.cz:4:27 This doesn't return a value", "main.cz:4:44 A switch over i64 needs a default, since there could be other values", "main.cz:4:62 This switch has no value, all of the cases return", "main.cz:4:116 This does nothing, only calls can be used as statements"}},
+        {"let y = x switch { case 1 => null, default => null }; let z = x switch : Node*? { default => null }; _ = z.v;", {"main.cz:4:30 It isn't known what type this null has", "main.cz:4:47 It isn't known what type this null has", "main.cz:4:106 'z' could be null, check that z != null first"}},
+        // return
+        {"_ = 1 + (x switch { case 1 => return 1, default => 2 }); if(x switch { case 1 => return 1, default => true }) { } nothing(x switch { default => return 1 });", {"main.cz:4:10 A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first", "main.cz:4:61 A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first", "main.cz:4:115 'nothing' needs 0 argument(s) but got 1", "main.cz:4:123 A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first", "main.cz:4:123 This switch has no value, all of the cases return"}},
+        {"const y = x switch { case 1 => return 1, default => 2 }; let z = x switch { case 1 => return \"a\", default => 2 }; let w = x switch { case 1 => return, default => 2 };", {"main.cz:4:11 A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first", "main.cz:4:11 A switch can't be used in a const", "main.cz:4:94 Expected i64 but found string", "main.cz:4:144 'f' needs to return i64"}},
+        {"let y = 1 + (x switch { default => (x switch { case 1 => return 1, default => 2 }) });", {"main.cz:4:14 A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first"}},
+        // ownership
+        {"let n = new(Node{v: x}); _ = (x switch { case 1 => n, default => move n }).v; let m = x switch { case 1 => return 1, default => 2 };", {"main.cz:4:52 'n' can't be copied, since Node& could own something", "main.cz:4:52 note: write move n to give it away, or use the type Node* to only look at it", "main.cz:4:30 This Node& could own something that would be lost, store it in a variable first"}},
+        {"let n = new(Node{v: x}); let m = x switch { case 1 => move n, default => new(Node{v: 1}) }; free(move m);", {"main.cz:5:1 'n' isn't always moved, so it could still own something at this return", "main.cz:4:55 note: moved here"}},
+        {"let n = new(Node{v: x}); let m = x switch { case 1 => 1, default => return 2 }; _ = m; free(move n);", {"main.cz:4:69 'n' could still own something at this return, move or free it first", "main.cz:4:5 note: declared here"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+
+    const std::pair<std::string, std::vector<std::string>> more_wrong[] =
+    {
+        {"const a = 1 switch { case 1 => return, default => 2 }; proc main() { }", {"main.cz:1:11 A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first", "main.cz:1:11 A switch can't be used in a const"}},
+        {"func f(x: int): #auto { let y = x switch { case 1 => return \"a\", default => 2 }; return y; } func main() { _ = f(1); }", {"main.cz:1:89 All returns in 'f' need the same type, expected string but found i64", "main.cz:1:61 note: the type is from this return"}},
+        {"[cpp(code: \"\")] proc impure(): int; func f(x: int): int { return x switch { case 1 => impure(), default => 2 }; } func main() { _ = f(1); }", {"main.cz:1:87 func 'f' can't call proc 'impure', since it affects more than its arguments"}}
+    };
+    for(const auto& [code, errors]: more_wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_errors(code), errors));
+    }
+}

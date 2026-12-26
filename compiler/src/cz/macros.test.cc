@@ -312,3 +312,30 @@ TEST_CASE("macros with switches", "[macros]")
         CHECK(StringEq(check(code), errors));
     }
 }
+
+
+TEST_CASE("macros with switch expressions", "[macros]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_errors
+        (
+            "enum union Shape { Circle { r: int }, Empty {} } const limit = 5; func same(x: int): int { return x; }\n"
+            "#define @radius(shape: Expression<Shape>, out: Ident): Body { #emit { let #(out) = #(shape) switch { case Circle(c) => c.r, case Empty => limit }; let c = #(out); _ = c; } }\n"
+            "#define @one_of(x: Expression<int>, y: Expression<int>): Body { #emit { _ = 1 switch : int { case 1 => #(x), #case #(y) == 1 => #(x) + 1, default => #(x) }; } }\n"
+            "#define @more_than_once(x: Expression<int>): Body { #emit { _ = #(x) switch { case 1 => #(x), default => 1 }; } }\n"
+            "#define @or_return(x: Expression<int>, out: Ident): Body { #emit { let #(out) = #(x) switch { case 1 => return, default => 2 }; } }\n"
+            "#define @wrong(x: int): Body { let y = x switch { default => 1 }; #emit { _ = 1 switch { default => #(z) }; } }\n"
+            "proc f(s: Shape) { " + code + " } proc main() { f(.Empty{}); }"
+        );
+    };
+    const Wrong tests[] =
+    {
+        {"let c = 1; @radius(s, a); @or_return(same(c), b); _ = a + b; @one_of(1 switch { default => 2 }, 2); @more_than_once(1);", {"main.cz:6:40 This can't be calculated while compiling", "main.cz:6:103 There is no variable named 'z' in the macro", "main.cz:4:89 'x' could be evaluated more than once", "main.cz:7:120 note: in '@more_than_once' that is used here", "main.cz:4:25 note: write #many before 'x' if that is ok"}}
+    };
+    for(const auto& [code, errors]: tests)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+}

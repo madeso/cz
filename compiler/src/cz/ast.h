@@ -29,6 +29,10 @@ is_ignored(const AssignStatement& statement);
 const Expression&
 skip_grouping(const Expression& expression);
 
+/// The switch if it is one with a `return` in it, otherwise null. Goes through parentheses and finds a return in the values too.
+const SwitchExpression*
+find_switch_with_return(const Expression& expression);
+
 /// The last part of `a?.b?.c`, that is the value if nothing is missing. Other expressions are returned as they are.
 const Expression&
 skip_to_rest(const Expression& expression);

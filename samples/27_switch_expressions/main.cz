@@ -1,0 +1,114 @@
+from io import print;
+from array import Array;
+from memory import new, free;
+
+enum Direction { Up, Right, Down, Left }
+enum Orientation { North, East, South, West }
+enum union Shape { Circle { radius: int }, Box { width: int, height: int }, Empty {} }
+struct Node { value: int; }
+
+// the type is only needed when it isn't known from something else
+proc turn(direction: Direction): bool
+{
+    let orientation = direction switch : Orientation
+    {
+        case .Up    =>
+        case .Right => .East,
+        case .Down  => .South,
+        default => return false,
+    };
+    print(f"turned to {orientation #as int}\n");
+    return true;
+}
+
+func opposite(direction: Direction): Direction
+{
+    return direction switch { case Up => .Down, case Down => .Up, case Left => .Right, case Right => .Left };
+}
+
+func area(shape: Shape): int
+{
+    return shape switch
+    {
+        case Circle(circle) => circle.radius * circle.radius * 3,
+        case Box => shape.width * shape.height,
+        case Empty => 0,
+    };
+}
+
+func make(name: string): Shape
+{
+    return name switch
+    {
+        case "circle" => .Circle{radius: 2},
+        case "box" => .Box{width: 2, height: 3},
+        default => .Empty{}
+    };
+}
+
+func size_of(x: int): string
+{
+    // it is a value, so it can be used together with other things
+    return "it is " + (x switch
+    {
+        case 0 => "nothing",
+        case 1 => case 2 => "a few",
+        #case $ > 100 => "many",
+        default => (x % 2 == 0) switch { case true => "even", case false => "odd" }
+    });
+}
+
+func count(values: Array<string>): int { return values.size(); }
+
+func parse(text: string): int
+{
+    return text switch { case "one" => 1, case "two" => 2, default => -count(Array<string> #values) };
+}
+
+proc next(mut x: int): int { x += 1; return x; }
+
+// everything is still evaluated from left to right, and only one of the values is
+proc evaluate_in_order(): int
+{
+    var x = 1;
+    return x * 100 + (next(mut x) switch { case 2 => next(mut x) * 10, default => next(mut x) }) + x;
+}
+
+// a new or moved value can come out of a switch, and the return knows what still is owned
+proc owner(x: int): int
+{
+    let node = x switch { case 0 => new(Node{value: 5}), default => new(Node{value: x}) };
+    let other = node.value switch : Node& { case 5 => move node, default => return remove(move node) };
+    return remove(move other) * 10;
+}
+
+proc remove(move node: Node&): int
+{
+    let ret = node.value;
+    free(move node);
+    return ret;
+}
+
+proc change(mut values: Array<int>): bool
+{
+    for(var i = 0; i < values.size(); i += 1)
+    {
+        values[i] = values[i] switch { case 0 => return false, #case $ < 10 => values[i] * 2, default => 10 };
+    }
+    return true;
+}
+
+proc main()
+{
+    for(Array [Direction.Up, .Down, .Left] each x) { print(f"{turn(x)} {opposite(x) #as int}\n"); }
+    for(Array ["circle", "box", "line"] each x) { print(f"{x}: {area(make(x))}\n"); }
+    for(Array [0, 2, 7, 8, 500] each x) { print(f"{size_of(x)}\n"); }
+    print(f"{parse("one")} {parse("two")} {parse("three")}\n");
+    print(f"{evaluate_in_order()} {owner(0)} {owner(1)}\n");
+
+    var values = Array [4, 20, 0, 1];
+    print(f"{change(mut values)}: {values[0]} {values[1]} {values[2]} {values[3]}\n");
+
+    // the value of a pipeline
+    print(f"{3 |> ($ switch { case 3 => $ + 1, default => 0 })}\n");
+}
