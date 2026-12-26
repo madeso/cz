@@ -12,14 +12,15 @@ export struct Optional<T>
         return this.data == .Value;
     }
 
-    // can only be called if has is true, and then data.value can be used too
-    func get(): T
+    // Can only be called if has is true, and then data.value can be used too.
+    // With #auto this is a int* for a Optional<int&>, so the Optional still owns it.
+    func get(): #auto
     #imply_require(has == true)
     {
         return this.data.value;
     }
 
-    func get_or(other: T): T
+    func get_or(other: T): #auto
     {
         if(this.has_value()) { return this.get(); }
         return other;

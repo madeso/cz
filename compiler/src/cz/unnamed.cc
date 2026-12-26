@@ -32,6 +32,7 @@ is_convertible(const Type& from, LiteralNumber literal, const Type& to)
     }
     if(literal == LiteralNumber::only_ints) { return to.is_number(); }
     if(literal == LiteralNumber::has_float) { return to.is_float(); }
+    if(from.is_same_pointer(to) || from.can_decay_to(to)) { return to.is_nullable() || from.is_nullable() == false; }
     return from.strong == nullptr && from.kind == TypeKind::structure && to.kind == TypeKind::onion && to.onion->find_variant(from.structure).has_value();
 }
 
@@ -283,7 +284,8 @@ find_suggestions
             const auto needs_import = is_member == false && unnamed.usable.contains(function.get()) == false;
             const auto can_import = function->declaration->is_exported && creates_cycle == false && options.not_imported;
             const auto is_main = is_member == false && function->declaration->name == "main";
-            if(is_main || (needs_import && can_import == false))
+            const auto is_made = function->type_arguments.empty() == false; // from a generic function
+            if(is_main || is_made || (needs_import && can_import == false))
             {
                 continue;
             }

@@ -73,6 +73,7 @@ proc example(a: Optional<int>)
 - `has` is another name for the condition and not a real variable, so it can only be used in hints. This means that `has == false` is the same as `.data != .Value`.
 - The hints on a function are between the return type and the body, and there can be more than one.
 - Conditions can be combined with `&&`, and `has == true` can be written as `has`. They can use parameters too: `func f(a: Optional<int>): int #imply_require(a.has)`.
+- Pointers can be compared with `null`, and in `#imply_after` what is returned is called `return`: `#imply_after(return != null)`. See {{<link "Helpful memory management.md">}}.
 - `#imply_result` is only for functions that return `bool`. Every `return` is checked, so a function can't promise something that isn't true. Functions implemented in C++ are trusted.
 - A result that is stored in a variable is forgotten: `let has = a.has_value(); if(has) { a.get(); }` is a error.
 

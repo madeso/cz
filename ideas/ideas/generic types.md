@@ -30,7 +30,21 @@ The example works in the proof of concept compiler, inside of a function or with
 - Like templates in C++, a generic type is checked for each type it is used with. A function in it only has to work for the types it is called with, so `func sum(): A { return this.first + this.second; }` is fine as long as nothing calls it for a type without `+`. The downside is that errors aren't found until the type or function is used.
 - There is no way to say what a type argument needs to support.
 - `Pair<int, int>` is the same type everywhere, also when it is used in different modules.
-- Functions, `type` and `alias` can't be generic, and generic types can't be declared in functions. `alias IntPair = Pair<int, int>;` works.
+- `type` and `alias` can't be generic, and generic types can't be declared in functions. `alias IntPair = Pair<int, int>;` works.
+
+Functions can be generic too, but there the types are never written. They are found from the arguments, or from how the result is used:
+
+```c
+func first<T>(a: T, b: T): T { _ = b; return a; }
+
+let a = first("a", b: "b"); // T is string
+let b: i32 = first(1, b: 2); // T is i32
+```
+
+- It is a error if a type can't be found. `null` has no type of its own, so it isn't enough.
+- They are also checked for each type they are used with.
+- Functions in a struct can't have their own types, only the ones from the struct.
+- In a function that is implemented in C++ the types have the same names as in CZ: `[cpp(code: "return std::make_unique<T>(std::move(value));")]`. This is how `new` works, see {{<link "Helpful memory management.md">}}.
 
 ### See also
 * {{<link "state-hints.md">}}

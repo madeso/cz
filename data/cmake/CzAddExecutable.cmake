@@ -6,10 +6,14 @@
 # know which files are generated before the transpiler has run.
 #
 # ALLOW_ERRORS is the same as --allow-errors for the compiler: none, non-syntax or all.
+# DANGLING is the same as --dangling: stop or ignore.
 function(cz_add_executable name main_file)
-    cmake_parse_arguments(PARSE_ARGV 2 ARG "" "ALLOW_ERRORS" "MODULES")
+    cmake_parse_arguments(PARSE_ARGV 2 ARG "" "ALLOW_ERRORS;DANGLING" "MODULES")
     if(NOT ARG_ALLOW_ERRORS)
         set(ARG_ALLOW_ERRORS none)
+    endif()
+    if(NOT ARG_DANGLING)
+        set(ARG_DANGLING stop)
     endif()
 
     cmake_path(ABSOLUTE_PATH main_file)
@@ -37,7 +41,7 @@ function(cz_add_executable name main_file)
         OUTPUT ${stamp}
         BYPRODUCTS ${generated}
         DEPENDS cz_compiler ${depends}
-        COMMAND cz_compiler --allow-errors ${ARG_ALLOW_ERRORS} --std ${std_dir} -o ${out_dir} ${main_file}
+        COMMAND cz_compiler --allow-errors ${ARG_ALLOW_ERRORS} --dangling ${ARG_DANGLING} --std ${std_dir} -o ${out_dir} ${main_file}
         COMMAND ${CMAKE_COMMAND} -E touch ${stamp}
         COMMENT "Transpiling ${name}"
         VERBATIM

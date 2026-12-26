@@ -84,6 +84,7 @@ struct ParameterDeclaration
     std::string name; // in the function
     Offset offset;
     TypeName type;
+    bool is_moved = false; // the function takes over the value, and the argument can't be used after the call
 };
 
 enum class FunctionKind
@@ -111,6 +112,7 @@ struct FunctionDeclaration
 
     std::optional<std::string> syntax_error; // the function can't be used, but it is known that it exists
     std::vector<FunctionHint> hints = {};
+    std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
 };
 
 /// The content of a single file.

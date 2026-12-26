@@ -54,6 +54,7 @@ keyword_or_identifier(std::string_view str)
         {"import", TokenType::IMPORT},
         {"let", TokenType::LET},
         {"mut", TokenType::MUT},
+        {"null", TokenType::NULL_VALUE},
         {"proc", TokenType::PROC},
         {"return", TokenType::RETURN},
         {"struct", TokenType::STRUCT},
@@ -141,6 +142,7 @@ struct Scanner
         case ';': add_token(TokenType::SEMICOLON);     break;
         case ':': add_token(TokenType::COLON);         break;
         case '$': add_token(TokenType::DOLLAR);        break;
+        case '?': add_token(TokenType::QUESTION);      break;
 
         // always a keyword, so new ones can be added without breaking existing code
         case '#':
@@ -167,11 +169,9 @@ struct Scanner
         case '*': add_token(match('=') ? TokenType::STAREQ : TokenType::STAR);           break;
         case '%': add_token(match('=') ? TokenType::PERCENTEQ : TokenType::PERCENT);     break;
 
+        case '&': add_token(match('&') ? TokenType::AND : TokenType::AMPERSAND);         break;
+
         // always 2 characters
-        case '&':
-            if(match('&')) { add_token(TokenType::AND); }
-            else { report_error("Expected '&&'"); }
-            break;
         case '|':
             if(match('|')) { add_token(TokenType::OR); }
             else if(match('>')) { add_token(TokenType::PIPE); }

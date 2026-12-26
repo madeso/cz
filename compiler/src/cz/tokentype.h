@@ -16,7 +16,7 @@ namespace cz
         LEFT_PAREN, RIGHT_PAREN,
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
-        COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR,
+        COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR, QUESTION,
         HASH_AS, HASH_AUTO, HASH_BASE, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR,
 
         // One or two character tokens.
@@ -27,7 +27,7 @@ namespace cz
 
         PLUS, PLUSEQ,
         MINUS, MINUSEQ,
-        STAR, STAREQ,
+        AMPERSAND, STAR, STAREQ,
         SLASH, SLASHEQ,
         PERCENT, PERCENTEQ,
 
@@ -37,7 +37,7 @@ namespace cz
         IDENTIFIER, STRING, NUMBER_INT, NUMBER_FLOAT,
 
         // Keywords.
-        ALIAS, CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, PROC,
+        ALIAS, CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, NULL_VALUE, PROC,
         RETURN, STRUCT, SWITCH, TRUE, TYPE, UNION, USE, VAR, WHILE, WITH,
 
         EOF
@@ -61,6 +61,7 @@ namespace cz
         case TokenType::SEMICOLON:      return ";";
         case TokenType::COLON:          return ":";
         case TokenType::DOLLAR:         return "$";
+        case TokenType::QUESTION:       return "?";
         case TokenType::HASH_AS:        return "#as";
         case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::HASH_BASE:      return "#base";
@@ -81,6 +82,7 @@ namespace cz
         case TokenType::PLUSEQ:         return "+=";
         case TokenType::MINUS:          return "-";
         case TokenType::MINUSEQ:        return "-=";
+        case TokenType::AMPERSAND:      return "&";
         case TokenType::STAR:           return "*";
         case TokenType::STAREQ:         return "*=";
         case TokenType::SLASH:          return "/";
@@ -108,6 +110,7 @@ namespace cz
         case TokenType::IMPORT:         return "import";
         case TokenType::LET:            return "let";
         case TokenType::MUT:            return "mut";
+        case TokenType::NULL_VALUE:     return "null";
         case TokenType::PROC:           return "proc";
         case TokenType::RETURN:         return "return";
         case TokenType::STRUCT:         return "struct";

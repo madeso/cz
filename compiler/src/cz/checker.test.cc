@@ -1646,3 +1646,265 @@ TEST_CASE("checker cpp names", "[checker]")
         {"main.cz:1:35 'a_(b:)' and 'a(_b:)' are both named 'a___b' in C++, use [cpp(name: \"...\")] to change it", "main.cz:1:6 note: declared here"}));
     CHECK(StringEq(check_errors(similar + "[cpp(name: \"other\")] func a_(b x: int) { _ = x; } func main() {}"), {}));
 }
+
+
+/// The memory module is the same as the real one, but without the C++ code.
+static std::vector<std::string>
+check_pointers(const std::string& code)
+{
+    const std::string memory =
+        "[cpp(code: \"\")] export func new<T>(move value: T): T& #imply_after(*return == value);"
+        "[cpp(code: \"\")] export func free<T>([owns_nothing] move pointer: T&?);"
+        "export proc take<T>(mut pointer: T&?): T&? #imply_after(pointer == null) { let ret = move pointer; pointer = null; return move ret; }";
+    const std::string start =
+        "from memory import new, free, take; struct A { x: int; } struct N { v: int; next: N&?; } enum union U { P { p: int&? }, Q {} } "
+        "struct W { a: int&; b: int&?; } func maybe(): A&? { return null; } "
+        "func gone(move a: A&): int { free(move a); return 1; } func free2(move a: int&): int { free(move a); return 1; } func two(a: A&, b: int): int { return a.x + b; } "
+        "func see([unused] a: A&?): int { return 1; } proc change(mut a: A&?) { if(a != null) { a.x = 2; } }\n";
+    return check_files({{"memory.cz", memory}, {"main.cz", start + code}}).errors;
+}
+
+
+TEST_CASE("checker pointers", "[checker]")
+{
+    const std::string correct[] =
+    {
+        "let a: A&? = null; free(move a);",
+        "let a: A&? = null; if(a != null) { free(move a); }",
+        "let a = new(A{x: 1}); if(see(a) == 1) { free(move a); } else { let b = move a; free(move b); }",
+        "var a = new(1); free(move a); a = new(2); free(move a);",
+        "var a = new(1); while(see(null) == 2) { free(move a); a = new(2); } free(move a);",
+        "var n: N&? = null; n = new(N{v: 1, next: move n}); while(n != null) { let next = take(mut n.next); free(move n); n = move next; }",
+        "let n = new(N{v: 1, next: null}); free(move n);",
+        "var u: U = U.P{p: new(1)}; switch(u) { case P: free(take(mut u.p)); case Q: }",
+        "let u = new(U.Q{} #as U); free(move u);",
+        "let a = new(A{x: 1}); if(a.x == 1) { free(move a); return; } free(move a);",
+        "let p = new(new(3)); let q = move *p; free(move p); free(move q);",
+        "let a = A{x: 1} |> new($); if(a.x == 1) { } free(move a);",
+        "let a = 1; let b = move a; _ = b;",
+
+        // * and *?
+        "let a = maybe(); if(a != null) { let b: A& = move a; free(move b); }",
+        "let a: A&? = new(A{x: 1}); if(a.x == 1) { } free(move a);",
+        "let a = new(A{x: 1}); let b = move a #as A&?; free(move b);",
+
+        // parts of a variable
+        "let w = W{a: new(1), b: null}; free(move w.a);",
+        "var w = W{a: new(1), b: null}; free(move w.a); w.a = new(2); free(move w.a); w = W{a: new(1), b: null}; free(move w.a);",
+        "let w = new(W{a: new(1), b: new(2)}); if(see(null) == 1) { free(move w.a); } else { let a = move w.a; free(move a); } free(move w.b); free(move w);",
+        "var n: N&? = new(N{v: 1, next: null}); while(n != null) { let next = move n.next; free(move n); n = move next; }",
+        "let u = new(U.P{p: new(1)} #as U); switch(*u) { case P: free(move u.p); case Q: } free(move u);",
+
+        // pipelines
+        "new(1) |> free;",
+        "A{x: 1} |> new |> gone |> new($) |> free;",
+        "let a = new(A{x: 1}); let b = a |> see($) + $.x; move a |> free; _ = b;",
+        "let b = new(A{x: 4}) |> two($, b: $.x) + gone($); _ = b;",
+        "let k = W{a: new(1), b: null} |> free2(move $.a) + 1; _ = k;"
+    };
+    for(const auto& code: correct)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_pointers("proc main() { " + code + " }"), {}));
+    }
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        // everything has to be moved or freed
+        {"let a = new(1);", {"main.cz:2:19 'a' could still own something at the end of its scope, move or free it first"}},
+        {"let a = new(1); return;", {"main.cz:2:31 'a' could still own something at this return, move or free it first", "main.cz:2:19 note: declared here"}},
+        {"let n = N{v: 1, next: new(N{v: 2, next: null})};", {"main.cz:2:19 'n.next' could still own something at the end of its scope, move or free it first"}},
+        {"let a = new(1); if(see(null) == 1) { free(move a); }", {"main.cz:2:19 'a' isn't always moved, so it could still own something at the end of its scope", "main.cz:2:57 note: moved here"}},
+        {"var a = new(1); a = new(2); free(move a);", {"main.cz:2:31 'a' could still own something, move or free it before it gets a new value", "main.cz:2:19 note: declared here"}},
+        {"new(1);", {"main.cz:2:15 This i64& could own something that would be lost, store it in a variable first"}},
+        {"_ = see(new(A{x: 1}));", {"main.cz:2:23 This A& could own something that would be lost, store it in a variable first"}},
+        {"let n = new(N{v: 1, next: new(N{v: 2, next: null})}); free(move n);", {"main.cz:2:74 'free' needs a value that owns nothing, but 'next' in it could still own something"}},
+
+        // and only once
+        {"let a = new(1); let b = a; free(move b);", {"main.cz:2:39 'a' can't be copied, since i64& could own something", "main.cz:2:39 note: write move a to give it away, or use the type i64* to only look at it"}},
+        {"let a = new(1); free(move a); free(move a);", {"main.cz:2:55 'a' is moved, so it can't be used until it gets a new value", "main.cz:2:36 note: moved here"}},
+        {"let a = new(1); while(see(null) == 1) { free(move a); }", {"main.cz:2:60 'a' is moved in a loop, so it needs a new value before the loop continues"}},
+
+        // parts of a variable
+        {"let w = W{a: new(1), b: new(2)}; free(move w.a);", {"main.cz:2:19 'w.b' could still own something at the end of its scope, move or free it first"}},
+        {"let w = W{a: new(1), b: null}; free(move w.a); let v = move w; free(move v.a);",
+            {"main.cz:2:75 'w.a' is moved, so all of 'w' can't be used", "main.cz:2:51 note: moved here"}},
+        {"let w = W{a: new(1), b: null}; free(move w.a); free(move w.a);",
+            {"main.cz:2:72 'w.a' is moved, so it can't be used until it gets a new value", "main.cz:2:51 note: moved here"}},
+        {"let w = W{a: new(1), b: null}; if(see(null) == 1) { free(move w.a); }",
+            {"main.cz:2:19 'w.a' isn't always moved, so it could still own something at the end of its scope", "main.cz:2:72 note: moved here"}},
+        {"let w = W{a: new(1), b: null}; while(see(null) == 1) { free(move w.a); }",
+            {"main.cz:2:75 'w.a' is moved in a loop, so it needs a new value before the loop continues"}},
+        {"let w = new(W{a: new(1), b: new(2)}); free(move w.a); free(move w);", {"main.cz:2:74 'free' needs a value that owns nothing, but 'b' in it could still own something"}},
+        {"var w = W{a: new(1), b: null}; w.a = move w.a; free(move w.a);", {"main.cz:2:52 'w.a' is moved to itself"}},
+        {"let a = new(A{x: 1}); _ = see(move a);", {"main.cz:2:45 The value is only used here and not kept, so it can't be moved"}},
+        {"var a = new(1); a = move a; free(move a);", {"main.cz:2:35 'a' is moved to itself"}},
+        {"_ = new(A{x: 1}) |> see;",
+            {"main.cz:2:19 This A& could own something that would be lost, the right side of |> needs to take it over", "main.cz:2:35 note: this doesn't always take it over"}},
+        {"let a = new(A{x: 1}); a |> free;", {"main.cz:2:42 '$' can't be copied, since A& could own something", "main.cz:2:37 note: write move before this to give it to the pipeline"}},
+        {"let a = new(A{x: 1}); _ = a |> free(move $);", {"main.cz:2:51 Can't move '$', write move on the left side of |> instead"}},
+        {"let a = new(A{x: 1}); let b = a |> two($, b: gone(move a)); _ = b;",
+            {"main.cz:2:45 'a' is changed or moved on the right side of |>, and it can't be copied since it could own something"}},
+        {"let b = new(A{x: 1}) |> gone($) + gone($); _ = b;", {"main.cz:2:54 The value is moved, so $ can't be used", "main.cz:2:44 note: moved here"}},
+        {"let b = new(A{x: 1}) |> $.x == 1 && gone($) == 1; _ = b;",
+            {"main.cz:2:23 This A& could own something that would be lost, the right side of |> needs to take it over", "main.cz:2:39 note: this doesn't always take it over"}},
+        {"let u: U = U.P{p: null}; switch(u) { case P(x): _ = x; case Q: }",
+            {"main.cz:2:59 'x' would be a copy, but U.P could own something", "main.cz:2:59 note: write only case P: and use the value in the switch"}},
+
+        // null
+        {"var a: A&? = new(A{x: 1}); change(mut a); a.x = 1; free(move a);", {"main.cz:2:57 'a' could be null, check that a != null first"}},
+        {"let a: A& = null;", {"main.cz:2:27 Expected A& but found null", "main.cz:2:27 note: only A&? can be null"}},
+        {"let a = maybe(); let b: A& = move a; free(move b);", {"main.cz:2:44 Expected A& but 'a' could be null, check that a != null first"}},
+        {"let a: A& = maybe(); free(move a);", {"main.cz:2:27 Expected A& but this A&? could be null, store it in a variable and check it first"}},
+        {"let a = new(A{x: 1}); if(a != null) { } free(move a);", {"main.cz:2:42 A& can never be null"}},
+        {"var a = new(A{x: 1}); change(mut a); free(move a);",
+            {"main.cz:2:48 Expected A&? but found A&", "main.cz:2:48 note: a mut argument needs to be exactly the same type, since the function can change it to anything of that type"}},
+        {"let a = null;", {"main.cz:2:23 It isn't known what type this null has"}},
+        {"let a: int = null;", {"main.cz:2:28 Expected i64 but found null"}},
+        {"if(1 == null) { }", {"main.cz:2:20 Only pointers can be compared with null, but this is i64"}},
+        {"_ = *1;", {"main.cz:2:20 Expected a pointer but found i64"}},
+        {"let u = new(U.Q{} #as U); switch(u) { case P: case Q: }", {"main.cz:2:48 Expected a union but found U&", "main.cz:2:48 note: write *u to use what it points to"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_pointers("proc main() { " + code + " }"), errors));
+    }
+
+    CHECK(StringEq(check_pointers("proc f(a: A&?) { free(move a); } proc main() { f(null); }"), {"main.cz:2:23 Can't move 'a', the parameter isn't marked with move"}));
+    CHECK(StringEq(check_pointers("proc f(mut a: A&?) { free(move a); } proc main() { var a: A&? = null; f(mut a); free(move a); }"),
+        {"main.cz:2:27 'a' needs a new value before the function ends, since it belongs to the caller"}));
+    CHECK(StringEq(check_pointers("func f(a: A&?): int #imply_require(a != null) { return a.x; } proc main() { _ = f(null); }"),
+        {"main.cz:2:81 'f' can only be called when it is known that a != null", "main.cz:2:21 note: required here"}));
+    CHECK(StringEq(check_pointers("const k: A&? = null; proc main() {}"), {"main.cz:2:7 A const can't own something, but A&? could"}));
+    CHECK(StringEq(check_pointers("func f(move a: A&?): A&? #imply_after(return != null) { return move a; } proc main() { let a = f(null); free(move a); }"),
+        {"main.cz:2:57 'f' could end here, but it isn't known that return != null", "main.cz:2:26 note: promised here"}));
+    CHECK(StringEq(check_pointers("struct H { a: A&; proc mut m(b: int) { this.a.x = b; } } proc main() { var h = H{a: new(A{x: 1})}; h.m(gone(move h.a)); }"),
+        {"main.cz:2:100 This is moved in the same statement, so it can't be changed"}));
+    // the argument can't be a copy from before it was moved
+    CHECK(StringEq(check_pointers("proc main() { let a = new(A{x: 1}); _ = two(a, b: gone(move a)); }"),
+        {"main.cz:2:45 'a' is changed or moved later in the same expression, and it can't be copied since it could own something"}));
+}
+
+
+TEST_CASE("checker generic functions", "[checker]")
+{
+    const std::string same = "func same<T>(a: T, b: T): T { if(1 == 1) { return a; } return b; } ";
+    CHECK(StringEq(check_errors(same + "proc main() { let x: i32 = same(1, b: 2); _ = x; _ = same(\"a\", b: \"b\"); }"), {}));
+    CHECK(StringEq(check_errors(same + "proc main() { _ = same(1, b: \"a\"); }"), {"main.cz:1:97 Expected i64 but found string"}));
+    CHECK(StringEq(check_errors("struct B<T> { v: T; } func get<T>(b: B<T>): T { return b.v; } proc main() { let x: string = get(B<string>{v: \"\"}); _ = x; }"), {}));
+    CHECK(StringEq(check_errors("func f<T>(a: int): T&? { _ = a; return null; } proc main() { _ = f(1); }"),
+        {"main.cz:1:66 Can't find out what 'T' is in 'f' from the arguments, or from how the result is used", "main.cz:1:8 note: declared here"}));
+    CHECK(StringEq(check_errors("func f<T>(a: T): T { return a + 1; } proc main() { _ = f(1); _ = f(\"a\"); }"),
+        {"main.cz:1:31 '+' needs the same type on both sides, but found string and i64", "main.cz:1:66 note: in 'f<string>' that is used here"}));
+    CHECK(StringEq(check_errors("struct D<T> { v: T; } func f<T>(a: T): int { _ = a; return f(D<T>{v: a}); } proc main() { _ = f(1); }"),
+        {"main.cz:1:60 There are too many types inside of each other in the types for 'f'", "main.cz:1:60 note: in 'f<D<D<D<D<D<D<D<D<D<i64>>>>>>>>>>' that is used here"}));
+    CHECK(StringEq(check_errors("[cpp(name: \"g\")] func f<T>(a: T) { _ = a; } proc main() { f(1); }"),
+        {"main.cz:1:6 Generic functions can't have a C++ name, since there could be more than one of them", "main.cz:1:59 note: in 'f<i64>' that is used here"}));
+}
+
+
+TEST_CASE("checker non-owning pointers", "[checker]")
+{
+    const std::string start =
+        "struct H { u: U2; } enum union U2 { C { r: int }, E {} } func look([unused] q: A*): int { return 1; } func null_or([unused] q: A*?): int { return 1; } "
+        "func pick(q: A&): A* { return q; } func auto_pick(w: W): #auto { return w.a; } func value<T>(q: T*): T { return *q; } proc bump(mut o: A&) { o.x += 1; } "
+        "proc copy([unused] a: A, [unused] mut o: A&) {} proc borrow([unused] a: N, [unused] mut o: N&) {} proc clear(mut h: H&) { h.u = .E{}; } "
+        "func radius(h: H*): int #imply_require(h.u == .C) { return h.u.r; }\n";
+    const auto check = [&start](const std::string& code) { return check_pointers(start + "proc main() { " + code + " }"); };
+
+    const std::string correct[] =
+    {
+        "let o = new(A{x: 1}); let q: A* = o; let r: A*? = q; _ = look(o) + look(q) + null_or(q) + null_or(r) + null_or(null) + q.x; free(move o);",
+        "let o = new(A{x: 1}); _ = look(pick(o)) + value(o).x; let q = o #as A*; o |> look |> ignore; _ = q; free(move o); } func ignore([unused] a: int) {} proc g() {",
+        "let w = W{a: new(1), b: null}; let q: int* = auto_pick(w); _ = *q; free(move w.a);",
+        "var o = new(A{x: 1}); let q: A* = o; copy(*q, o: mut o); bump(mut o); free(move o);",
+        "let h = new(H{u: .C{r: 1}}); if(h.u == .C) { _ = radius(h); } let q: H* = h; if(q.u == .C) { _ = radius(q); _ = q.u.r; } free(move h);",
+        "var o: A&? = new(A{x: 1}); bump(mut o); o.x = 2; free(move o);",
+        "var q: A*? = null; let o = new(A{x: 1}); q = o; _ = q.x; free(move o);",
+        "let o = new(new(1)); let q: int&* = o; let i: int* = *q; _ = *i; free(move *o); free(move o);"
+    };
+    for(const auto& code: correct)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), {}));
+    }
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        // something else has to own it
+        {"let q: A* = new(A{x: 1}); _ = q;", {"main.cz:3:27 This A& could own something that would be lost, store it in a variable first"}},
+        {"let o = new(A{x: 1}); let q: A* = move o; _ = q;", {"main.cz:3:49 The value is only used here and not kept, so it can't be moved"}},
+        {"let o = new(A{x: 1}); let q: A* = o; free(q); free(move o);", {"main.cz:3:57 Expected A&? but found A*"}},
+        // read only
+        {"let o = new(A{x: 1}); var q: A* = o; q.x = 2; free(move o);", {"main.cz:3:52 Can't change 'q.x', a pointer with * can only be used to look at things"}},
+        {"let n = new(N{v: 1, next: null}); let q: N* = n; free(move q.next); free(move n);",
+            {"main.cz:3:69 Can't move 'q.next', a pointer with * can only be used to look at things"}},
+        // changes that could be to the same thing
+        {"var h = new(H{u: .C{r: 1}}); let q: H* = h; if(q.u == .C) { clear(mut h); _ = q.u.r; } free(move h);",
+            {"main.cz:3:97 Use a switch with case X(name), or check that it is == .X first, to get values from the union 'U2'"}},
+        {"var h = new(H{u: .C{r: 1}}); let q: H* = h; if(q.u == .C) { h.u = .E{}; _ = q.u.r; } free(move h);",
+            {"main.cz:3:95 Use a switch with case X(name), or check that it is == .X first, to get values from the union 'U2'"}},
+        {"var n = new(N{v: 1, next: null}); let q: N* = n; borrow(*q, o: mut n); clear_n(move n); } [cpp(code: \"\")] proc clear_n(move n: N&); proc g() {",
+            {"main.cz:3:71 'borrow' could change or free this while it is used, and it can't be copied since N could own something"}},
+        // null
+        {"var o = maybe(); bump(mut o); free(move o);", {"main.cz:3:41 Expected A& but found A&?", "main.cz:3:41 note: check that o != null first"}},
+        {"let o = maybe(); _ = look(o); free(move o);", {"main.cz:3:41 Expected A* but 'o' could be null, check that o != null first"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+}
+
+
+TEST_CASE("checker compare pointers", "[checker]")
+{
+    const std::string start =
+        "func null_or(): A*? { return null; } func owner_or_null(): A&? { return null; } func look([unused] q: A*): bool { return true; } "
+        "func is_same(a: A*?, b: A*): bool { return a == b; } func lose(move o: A&?): A*? { free(move o); return null; } type P = A*; func ignore([unused] b: bool) {}\n";
+    const auto check = [&start](const std::string& code) { return check_pointers(start + "proc main() { " + code + " }"); };
+
+    const std::string correct[] =
+    {
+        // views and owners in any order, with and without null
+        "let o = new(A{x: 1}); let q: A* = o; let n = null_or(); ignore(q == q || q == o || o != q || n == o || n == q || is_same(n, b: o)); free(move o);",
+        "let o = owner_or_null(); let q = null_or(); ignore(o == q || q != o); o |> $ == q |> ignore; free(move o);",
+        "let o = new(A{x: 1}); let p = (o #as A*) #as P; ignore(p == p); free(move o);",
+        "let a = new(1); let b = new(1); ignore(*a == *b); free(move a); free(move b);",
+        // the same as something that isn't null
+        "let o = new(A{x: 1}); let n = null_or(); if(n == o) { _ = look(n); } if(o != n) { free(move o); return; } _ = n.x; free(move o);",
+        "let n = null_or(); let m = null_or(); if(n != null && m == n) { _ = m.x; }",
+        // the same as null
+        "let n = null_or(); let m = null_or(); if(n == null) { if(m != n) { _ = m.x; } }",
+        "let o = owner_or_null(); let n = null_or(); if(n == null && o == n) { return; } free(move o);"
+    };
+    for(const auto& code: correct)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), {}));
+    }
+
+    const std::string owners = "can't be used with two owners, only one can own something so they never point to the same thing";
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        {"let a = new(A{x: 1}); let b = owner_or_null(); ignore(a == b); free(move a); free(move b);", {"main.cz:3:71 '==' " + owners}},
+        {"let a = new(1); let b = new(1); ignore(a != b); free(move a); free(move b);",
+            {"main.cz:3:56 '!=' " + owners, "main.cz:3:56 note: add * before both to compare the values"}},
+        {"let o = new(A{x: 1}); let i = new(1); ignore((o #as A*) == (i #as int*)); free(move o); free(move i);",
+            {"main.cz:3:71 '==' needs the same type on both sides, but found A* and i64*"}},
+        {"let q = null_or(); ignore(q < q);", {"main.cz:3:43 '<' can't be used with A*?"}},
+        {"let q = null_or(); ignore(q == new(A{x: 1}));", {"main.cz:3:46 This A& could own something that would be lost, store it in a variable first"}},
+        // nothing is known if they are different, or if both could be null
+        {"let o = new(A{x: 1}); let n = null_or(); if(n != o) { _ = n.x; } free(move o);", {"main.cz:3:73 'n' could be null, check that n != null first"}},
+        {"let n = null_or(); let m = null_or(); if(n == m) { _ = n.x; }", {"main.cz:3:70 'n' could be null, check that n != null first"}},
+        // the owner is gone when the result is known
+        {"let o = owner_or_null(); if(o == lose(move o)) { free(move o); }", {"main.cz:3:74 'o' is moved, so it can't be used until it gets a new value", "main.cz:3:53 note: moved here"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+}

@@ -1,0 +1,8 @@
+range 10
+scrapped with 6 fuel
+sum 6
+pop 3
+pop 2
+pop 1
+total 9
+number 42

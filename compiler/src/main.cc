@@ -91,6 +91,7 @@ struct Arguments
     std::optional<std::filesystem::path> output_dir;
     cz::SuggestionOptions suggestions;
     cz::AllowedErrors allowed_errors = cz::AllowedErrors::none;
+    cz::DanglingPointers dangling = cz::DanglingPointers::stop;
     std::filesystem::path file;
 };
 
@@ -115,6 +116,11 @@ print_usage(std::ostream& stream)
         << "               none        never (default)\n"
         << "               non-syntax  only if everything can be parsed, for example with type errors\n"
         << "               all         also if there are syntax errors, the compiler guesses where the broken code ends\n"
+        << "\n"
+        << "  --dangling stop|ignore\n"
+        << "             what happens if a T* is used after what it points to is freed\n"
+        << "               stop        stop the program and print where it was used (default)\n"
+        << "               ignore      nothing is checked, this is faster but anything could happen like in C++\n"
         << "\n"
         << "SUGGESTIONS for unnamed calls, .(a, b) and .name(a, b). Use --no-suggest-... to turn off:\n"
         << "  --suggest-impure        functions that can't be called from a func, and what to change to make it possible (default on)\n"
@@ -158,6 +164,14 @@ parse_arguments(const std::vector<std::string>& args)
             else if(value == "non-syntax") { ret.allowed_errors = cz::AllowedErrors::non_syntax; }
             else if(value == "all") { ret.allowed_errors = cz::AllowedErrors::all; }
             else { return fail("--allow-errors needs to be followed by none, non-syntax or all"); }
+        }
+        else if(arg == "--dangling")
+        {
+            index += 1;
+            const auto value = index < args.size() ? args[index] : "";
+            if(value == "stop") { ret.dangling = cz::DanglingPointers::stop; }
+            else if(value == "ignore") { ret.dangling = cz::DanglingPointers::ignore; }
+            else { return fail("--dangling needs to be followed by stop or ignore"); }
         }
         else if(arg == "--suggest-impure") { ret.suggestions.impure = true; }
         else if(arg == "--no-suggest-impure") { ret.suggestions.impure = false; }
@@ -290,7 +304,7 @@ run(const Arguments& arguments)
         std::cerr << "WARNING: " << error_count << " error(s) were allowed, the program stops if it reaches code that doesn't work\n";
     }
 
-    const auto files = cz::generate_cpp(checked);
+    const auto files = cz::generate_cpp(checked, arguments.dangling);
     if(arguments.output_dir)
     {
         return write_files(*arguments.output_dir, files);

@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <set>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
 #include "cz/ast.h"
 #include "cz/cpp_names.h"
+#include "cz/printhandler.h"
 
 
 namespace cz { namespace {
@@ -54,7 +56,7 @@ union_name(const UnionInfo& x)
 
 
 std::string
-type_name(const Type& type)
+type_name(const Type& type, DanglingPointers dangling)
 {
     switch(type.kind)
     {
@@ -74,8 +76,39 @@ type_name(const Type& type)
                 : fmt::format("{}::{}", namespace_name(x.module_name), struct_name(x));
         }
     case TypeKind::onion:     return fmt::format("{}::{}", namespace_name(type.onion->module_name), union_name(*type.onion));
+    case TypeKind::pointer:
+        {
+            const auto pointee = type_name(type.pointer->type, dangling);
+            // there is only one shared_ptr to each thing, it is used since a weak_ptr knows if it is freed
+            const auto is_checked = dangling == DanglingPointers::stop;
+            return type.pointer->is_owning
+                ? fmt::format("std::{}<{}>", is_checked ? "shared_ptr" : "unique_ptr", pointee)
+                : fmt::format("std::{}<const {}>", is_checked ? "weak_ptr" : "add_pointer_t", pointee);
+        }
     default:                  assert(false); return "???";
     }
+}
+
+
+/// Add includes that only are needed if something is used
+void
+add_includes(std::string* text, std::size_t position)
+{
+    std::string includes;
+    const auto is_using = [text](const std::string& name) { return text->find(name) != std::string::npos; };
+    if((is_using("std::unique_ptr<") || is_using("std::shared_ptr<") || is_using("std::weak_ptr<")) && is_using("#include <memory>\n") == false)
+    {
+        includes += "#include <memory>\n";
+    }
+    if(is_using("std::add_pointer_t<") && is_using("#include <type_traits>\n") == false)
+    {
+        includes += "#include <type_traits>\n";
+    }
+    if(text->find("std::move(") != std::string::npos && text->find("#include <utility>\n") == std::string::npos)
+    {
+        includes += "#include <utility>\n";
+    }
+    text->insert(position, includes);
 }
 
 
@@ -180,12 +213,21 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::size_t next_value_id = 0;
     std::unordered_map<u64, std::string> evaluated; // from expressions that already have a value, to the name of it
     bool has_errors = false; // is there something that fails in the source?
+    DanglingPointers dangling;
+    std::set<std::string> pointer_functions; // the ones that already are generated
 
-    explicit ModuleGenerator(const CheckedModule& m)
+    ModuleGenerator(const CheckedModule& m, DanglingPointers d)
         : module(m)
         , code(&m.consts_code)
         , name(m.module->name)
+        , dangling(d)
     {
+    }
+
+    std::string
+    type_name(const Type& type) const
+    {
+        return cz::type_name(type, dangling);
     }
 
     // --------------------------------------------------------------------------------------------
@@ -200,6 +242,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line("#pragma once");
         out.line();
         out.line("#include <cstdint>");
+        const auto after_first_include = out.text.size();
         out.line("#include <string>");
         out.line("#include <variant>");
         out.line();
@@ -225,12 +268,30 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line(fmt::format("namespace {}", namespace_name(name)));
         out.begin();
 
+        const auto has_pointers = std::any_of(module.sorted_types.begin(), module.sorted_types.end(), [](const TypeInfo& type)
+        {
+            const auto* const* structure = std::get_if<const StructInfo*>(&type);
+            return structure != nullptr && std::any_of((*structure)->fields.begin(), (*structure)->fields.end(), [](const FieldInfo& field)
+            {
+                return field.type.kind == TypeKind::pointer;
+            });
+        });
+        if(has_pointers)
+        {
+            generate_type_declarations();
+        }
         for(const auto& type: module.sorted_types)
         {
+            if(has_pointers && std::holds_alternative<const UnionInfo*>(type))
+            {
+                // already declared
+                continue;
+            }
             std::visit([this](const auto* x) { generate_type(*x); }, type);
             out.line();
         }
 
+        const auto before_consts = out.text.size();
         for(const auto& x: module.consts)
         {
             if(x->error || x->is_duplicate)
@@ -257,7 +318,37 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
 
         out.end();
+        const auto helpers = generate_pointer_functions("inline");
+        out.text.insert(before_consts, helpers + (helpers.empty() ? "" : "\n"));
+        add_includes(&out.text, after_first_include);
+        if(helpers.find("std::fprintf") != std::string::npos)
+        {
+            out.text.insert(after_first_include, "#include <cstdio>\n#include <cstdlib>\n");
+        }
         return std::move(out.text);
+    }
+
+    /// A pointer can be to a type that isn't sorted before it, and that could even be the type it is in.
+    void
+    generate_type_declarations()
+    {
+        for(const auto& type: module.sorted_types)
+        {
+            if(const auto* const* structure = std::get_if<const StructInfo*>(&type))
+            {
+                const auto& x = **structure;
+                const auto declaration = fmt::format("struct {};", struct_name(x));
+                out.line(x.parent != nullptr ? fmt::format("namespace {} {{ {} }}", variant_namespace(*x.parent), declaration) : declaration);
+            }
+        }
+        for(const auto& type: module.sorted_types)
+        {
+            if(const auto* const* onion = std::get_if<const UnionInfo*>(&type))
+            {
+                generate_type(**onion);
+            }
+        }
+        out.line();
     }
 
     void
@@ -312,7 +403,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 "{}{}{}",
                 is_definition ? "[[maybe_unused]] " : "",
                 parameter.is_mutable ? type + "&" :
-                parameter.type.is_passed_by_value() ? type :
+                parameter.is_moved || parameter.type.is_passed_by_value() ? type :
                 "const " + type + "&",
                 // the names could be the error
                 x.error || parameter.name == ignored_name ? "" : " " + cpp_name(parameter.name)
@@ -336,6 +427,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line();
         out.line("#include <cstdlib>");
         out.line("#include <limits>");
+        const auto after_includes = out.text.size();
 
         std::vector<std::string> includes;
         for(const auto& function: module.functions)
@@ -381,6 +473,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             }
             else if(x->cpp_code)
             {
+                for(std::size_t index = 0; index < x->type_arguments.size(); index += 1)
+                {
+                    const auto& parameter = x->declaration->type_parameters[index];
+                    out.line(fmt::format("using {} [[maybe_unused]] = {};", cpp_name(parameter.name), type_name(x->type_arguments[index])));
+                }
                 out.line(*x->cpp_code);
             }
             else
@@ -418,19 +515,24 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.end();
         }
 
+        const auto helpers = generate_pointer_functions("static") + (has_errors ? generate_error_function() : "");
+        out.text.insert(start, helpers + (helpers.empty() || module.functions.empty() ? "" : "\n"));
         if(has_errors)
         {
-            out.text.insert(start, generate_error_function() + (module.functions.empty() ? "" : "\n"));
             out.text.insert
             (
                 before_namespace,
-                "#include <cstdio>\n"
                 "#ifdef _MSC_VER\n"
                 "#pragma warning(disable: 4702) // unreachable code\n"
                 "#endif\n"
                 "\n"
             );
         }
+        if(helpers.find("std::fprintf") != std::string::npos)
+        {
+            out.text.insert(before_namespace, "#include <cstdio>\n" + std::string{has_errors ? "" : "\n"});
+        }
+        add_includes(&out.text, after_includes);
         return std::move(out.text);
     }
 
@@ -440,6 +542,55 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     {
         has_errors = true;
         out.line(fmt::format("{}::cz_compile_error({});", namespace_name(name), c_string_literal(description)));
+    }
+
+    /// The functions that are used to check pointers, only the ones that are needed.
+    /// The consts are in the header, so what they use has to be there too, and then the source can't have the same functions.
+    std::string
+    generate_pointer_functions(const std::string& linkage)
+    {
+        const auto is_needed = [this](const std::string& function)
+        {
+            return out.text.find("::" + function + "(") != std::string::npos && pointer_functions.insert(function).second;
+        };
+        Output ret;
+        ret.indent = 1;
+        if(is_needed("cz_is_null"))
+        {
+            // a pointer to something that is freed isn't null
+            ret.line(fmt::format("template<typename T> {} bool cz_is_null(const std::weak_ptr<T>& pointer)", linkage));
+            ret.begin();
+            ret.line("const auto null = std::weak_ptr<T>{};");
+            ret.line("return pointer.owner_before(null) == false && null.owner_before(pointer) == false;");
+            ret.end();
+        }
+        if(is_needed("cz_is_same"))
+        {
+            // also works if what they point to is freed
+            ret.line(fmt::format("template<typename T> {} bool cz_is_same(const std::weak_ptr<T>& lhs, const std::weak_ptr<T>& rhs)", linkage));
+            ret.begin();
+            ret.line("return lhs.owner_before(rhs) == false && rhs.owner_before(lhs) == false;");
+            ret.end();
+        }
+        if(is_needed("cz_use"))
+        {
+            ret.line(fmt::format("[[noreturn]] {} void cz_dangling_pointer(const char* message)", linkage));
+            ret.begin();
+            ret.line("std::fflush(stdout);");
+            ret.line("std::fprintf(stderr, \"Stopped at a pointer to something that is freed or moved:\\n%s\\n\", message);");
+            ret.line("std::exit(EXIT_FAILURE);");
+            ret.end();
+            ret.line(fmt::format("template<typename T> {} T& cz_use(const std::shared_ptr<T>& pointer, const char* message)", linkage));
+            ret.begin();
+            ret.line("if(pointer == nullptr) { cz_dangling_pointer(message); }");
+            ret.line("return *pointer;");
+            ret.end();
+            ret.line(fmt::format("template<typename T> {} T& cz_use(const std::weak_ptr<T>& pointer, const char* message)", linkage));
+            ret.begin();
+            ret.line("return cz_use(pointer.lock(), message);");
+            ret.end();
+        }
+        return std::move(ret.text);
     }
 
     static std::string
@@ -542,7 +693,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
         for(std::size_t index = 0; index < x.exports.size(); index += 1)
         {
-            out.line(fmt::format("[[maybe_unused]] const auto& {} = {};", cpp_name(x.exports[index]->name), export_name(first_id + index)));
+            const auto is_owner = code->variable_types.at(x.exports[index]->uid.value).is_owner();
+            out.line(fmt::format("[[maybe_unused]] {}auto& {} = {};", is_owner ? "" : "const ", cpp_name(x.exports[index]->name), export_name(first_id + index)));
         }
     }
 
@@ -580,11 +732,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_var_statement(const VarStatement& x) override
     {
+        // C++ can't move something that is const
+        const auto& type = code->variable_types.at(x.uid.value);
         out.line(fmt::format
         (
             "[[maybe_unused]] {}{} {} = {};",
-            x.kind == VariableKind::var_variable ? "" : "const ",
-            type_name(code->variable_types.at(x.uid.value)), cpp_name(x.name), generate(*x.initializer)
+            x.kind == VariableKind::var_variable || type.is_owner() ? "" : "const ",
+            type_name(type), cpp_name(x.name), generate(*x.initializer)
         ));
     }
 
@@ -610,7 +764,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         if(is_variable == false)
         {
             out.begin();
-            out.line(fmt::format("const auto {} = {};", subject, generate(*x.subject)));
+            // it is always in a variable if it can't be copied
+            const auto is_owner = code->expression_types.at(x.subject->uid.value).is_owner();
+            out.line(fmt::format("const auto{} {} = {};", is_owner ? "&" : "", subject, generate(*x.subject)));
         }
 
         out.line(fmt::format("switch({}.index())", subject));
@@ -663,7 +819,15 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             return known->second;
         }
 
-        const auto value = x.accept(this);
+        auto value = x.accept(this);
+        if(code->copied_arguments.contains(x.uid.value))
+        {
+            value = fmt::format("{}({})", type_name(code->expression_types.at(x.uid.value)), value);
+        }
+        if(const auto decay = code->decays.find(x.uid.value); decay != code->decays.end())
+        {
+            return dangling == DanglingPointers::stop ? fmt::format("{}({})", type_name(decay->second), value) : value + ".get()";
+        }
         const auto found = code->conversions.find(x.uid.value);
         if(found == code->conversions.end())
         {
@@ -674,6 +838,28 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             "{}(std::in_place_index<{}>, {})",
             type_name(type_from_union(found->second.onion)), found->second.variant_index, value
         );
+    }
+
+    /// The code for what a pointer points to
+    std::string
+    generate_pointee(const Expression& pointer)
+    {
+        const auto value = generate(pointer);
+        if(dangling == DanglingPointers::ignore)
+        {
+            return fmt::format("(*{})", value);
+        }
+        const auto& offset = pointer.offset;
+        const auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
+        const auto message = describe_error(offset, fmt::format("What '{}' points to doesn't exist any more", source));
+        return fmt::format("{}::cz_use({}, {})", namespace_name(name), value, c_string_literal(message));
+    }
+
+    /// Does a new variable with the value own something?
+    bool
+    is_owner(const Expression& expression) const
+    {
+        return code->decays.contains(expression.uid.value) == false && code->expression_types.at(expression.uid.value).is_owner();
     }
 
     // --------------------------------------------------------------------------------------------
@@ -691,10 +877,16 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         switch(expression.get_type())
         {
         case ExpressionType::literal_expression:
+        case ExpressionType::null_expression:
         case ExpressionType::variable_expression:
-        case ExpressionType::placeholder_expression:
         case ExpressionType::variantname_expression:
             return false;
+        case ExpressionType::placeholder_expression:
+            return code->moved_placeholders.contains(expression.uid.value);
+        case ExpressionType::move_expression:
+            return true;
+        case ExpressionType::dereference_expression:
+            return has_effect(*static_cast<const DereferenceExpression&>(expression).value);
         case ExpressionType::grouping_expression:
             return has_effect(*static_cast<const GroupingExpression&>(expression).expression);
         case ExpressionType::as_expression:
@@ -746,15 +938,23 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             switch(x->get_type())
             {
             case ExpressionType::literal_expression:
+            case ExpressionType::null_expression:
                 return true;
+            case ExpressionType::dereference_expression:
+                x = static_cast<const DereferenceExpression*>(x)->value.get();
+                break;
             case ExpressionType::variable_expression:
             case ExpressionType::placeholder_expression:
-                return code->changed_after.contains(expression.uid.value) == false;
+                return code->moved_placeholders.contains(x->uid.value) == false && code->changed_after.contains(expression.uid.value) == false;
             case ExpressionType::grouping_expression:
                 x = static_cast<const GroupingExpression*>(x)->expression.get();
                 break;
             case ExpressionType::as_expression:
                 x = static_cast<const AsExpression*>(x)->value.get();
+                if(code->decays.contains(x->uid.value))
+                {
+                    return false;
+                }
                 break;
             case ExpressionType::getproperty_expression:
                 x = static_cast<const GetPropertyExpression*>(x)->object.get();
@@ -792,8 +992,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         for(const auto* value: to_evaluate)
         {
             const auto evaluated_name = value_name(next_value_id++);
-            declarations += fmt::format("const auto {} = {}; ", evaluated_name, generate(*value));
-            evaluated.insert({value->uid.value, evaluated_name});
+            const auto is_moved = is_owner(*value);
+            declarations += fmt::format("{}auto {} = {}; ", is_moved ? "" : "const ", evaluated_name, generate(*value));
+            evaluated.insert({value->uid.value, is_moved ? fmt::format("std::move({})", evaluated_name) : evaluated_name});
         }
         const auto ret = fmt::format("[&]() {{ {}return {}; }}()", declarations, generate_expression());
         for(const auto* value: to_evaluate)
@@ -811,8 +1012,25 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto& value = x.left->get_type() == ExpressionType::variantname_expression ? *x.right : *x.left;
             return fmt::format("({}.index() {} {})", generate(value), tokentype_to_string(x.op), test->second);
         }
+        for(const auto& [value, other]: {std::pair{x.left.get(), x.right.get()}, std::pair{x.right.get(), x.left.get()}})
+        {
+            if(other->get_type() == ExpressionType::null_expression && dangling == DanglingPointers::stop && code->expression_types.at(value->uid.value).is_view())
+            {
+                return fmt::format("({}{}::cz_is_null({}))", x.op == TokenType::EQUAL_EQUAL ? "" : "!", namespace_name(name), generate(*value));
+            }
+        }
+        const auto is_view = [this](const Expression& value)
+        {
+            return code->decays.contains(value.uid.value) || code->expression_types.at(value.uid.value).is_view();
+        };
+        const auto is_same_test = dangling == DanglingPointers::stop && (x.op == TokenType::EQUAL_EQUAL || x.op == TokenType::BANG_EQUAL)
+            && is_view(*x.left) && is_view(*x.right);
         return generate_in_order({x.left.get(), x.right.get()}, [&]()
         {
+            if(is_same_test)
+            {
+                return fmt::format("({}{}::cz_is_same({}, {}))", x.op == TokenType::EQUAL_EQUAL ? "" : "!", namespace_name(name), generate(*x.left), generate(*x.right));
+            }
             return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
         });
     }
@@ -869,6 +1087,30 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     }
 
     std::string
+    on_null_expression(const NullExpression& x) override
+    {
+        const auto type = code->expression_types.find(x.uid.value);
+        if(dangling == DanglingPointers::stop && type != code->expression_types.end() && type->second.is_view())
+        {
+            return type_name(type->second) + "{}";
+        }
+        return "nullptr";
+    }
+
+    std::string
+    on_move_expression(const MoveExpression& x) override
+    {
+        const auto value = generate(*x.value);
+        return code->expression_types.at(x.uid.value).is_owner() ? fmt::format("std::move({})", value) : value;
+    }
+
+    std::string
+    on_dereference_expression(const DereferenceExpression& x) override
+    {
+        return generate_pointee(*x.value);
+    }
+
+    std::string
     on_pipeline_expression(const PipelineExpression& x) override
     {
         const auto left = generate(*x.left);
@@ -881,10 +1123,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         can_capture = could_capture;
 
         // The parameter is a copy, so the value stays the same even if the right side changes the variable it came from.
+        // Something that owns can't be copied, but then the checker knows that the variable isn't changed.
+        const auto type = code->expression_types.at(x.left->uid.value);
+        const auto is_borrowing = code->borrowing_pipelines.contains(x.uid.value);
+        const auto is_moved = type.is_owner() && is_borrowing == false;
         return fmt::format
         (
-            "{}(const {} {}) -> {} {{ return {}; }}({})",
-            capture, type_name(code->expression_types.at(x.left->uid.value)), pipeline_name(code->pipelines.at(x.uid.value)),
+            "{}({}{}{} {}) -> {} {{ return {}; }}({})",
+            capture, is_moved ? "" : "const ", type_name(type), is_borrowing ? "&" : "", pipeline_name(code->pipelines.at(x.uid.value)),
             type_name(code->expression_types.at(x.uid.value)), right, left
         );
     }
@@ -899,7 +1145,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_placeholder_expression(const PlaceholderExpression& x) override
     {
-        return pipeline_name(code->pipelines.at(x.uid.value));
+        const auto value = pipeline_name(code->pipelines.at(x.uid.value));
+        return code->moved_placeholders.contains(x.uid.value) ? fmt::format("std::move({})", value) : value;
     }
 
     std::string
@@ -929,12 +1176,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::pair<std::string, const StructInfo*>
     generate_object(const GetPropertyExpression& x)
     {
-        const auto object = generate(*x.object);
+        const auto type = code->expression_types.at(x.object->uid.value);
+        const auto is_pointer = type.kind == TypeKind::pointer;
+        const auto object = is_pointer ? generate_pointee(*x.object) : generate(*x.object);
         if(const auto access = code->variant_accesses.find(x.uid.value); access != code->variant_accesses.end())
         {
             return {fmt::format("std::get<{}>({})", access->second.variant_index, object), access->second.structure};
         }
-        return {object, code->expression_types.at(x.object->uid.value).structure};
+        return {object, is_pointer ? type.pointer->type.structure : type.structure};
     }
 
     static std::string
@@ -1067,7 +1316,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             // the function could be in a extended struct
             const auto& callee = static_cast<const GetPropertyExpression&>(*x.callee);
             const auto [object, structure] = generate_object(callee);
-            arguments.emplace_back(object + generate_path(structure->find_extended_path(function->structure)));
+            const auto value = object + generate_path(structure->find_extended_path(function->structure));
+            const auto is_copied = code->copied_arguments.contains(x.callee->uid.value);
+            arguments.emplace_back(is_copied ? fmt::format("{}({})", type_name(type_from_struct(function->structure)), value) : value);
         }
         for(const auto& argument: x.arguments)
         {
@@ -1086,13 +1337,13 @@ namespace cz
 
 
 std::vector<GeneratedFile>
-generate_cpp(const CheckedProgram& program)
+generate_cpp(const CheckedProgram& program, DanglingPointers dangling)
 {
     std::vector<GeneratedFile> ret;
     for(const auto& module: program.modules)
     {
         const auto is_main = module == program.modules.back();
-        auto generator = ModuleGenerator{*module};
+        auto generator = ModuleGenerator{*module, dangling};
         ret.emplace_back(GeneratedFile{module->module->name + ".hpp", generator.generate_header()});
         ret.emplace_back(GeneratedFile{module->module->name + ".cpp", generator.generate_source(is_main ? &program : nullptr)});
     }

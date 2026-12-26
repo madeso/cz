@@ -347,7 +347,7 @@ TEST_CASE("parser state hints", "[parser]")
         "(module (struct A (imply_var has x==.B) (imply_var no y!=true&&this.z.w!=.C) "
         "(func f (params) (returns bool) (imply_result true has==true) (imply_result false has!=true) (imply_result true a.b==true) ({})) "
         "(func g (params) (imply_require has==true) (imply_after no==true))))"));
-    CHECK(StringEq(parse("func f() #imply_require(a == 1) {}").errors, {"main.cz:1:30 Expected .Variant, true or false but found '1'"}));
+    CHECK(StringEq(parse("func f() #imply_require(a == 1) {}").errors, {"main.cz:1:30 Expected .Variant, true, false or null but found '1'"}));
     CHECK(StringEq(parse("struct A { #imply_var {a: int => b;} }").errors, {"main.cz:1:27 Only bool can be used in #imply_var"}));
 }
 
@@ -361,4 +361,43 @@ TEST_CASE("parser argument names", "[parser]")
 
     CHECK(StringEq(parse("func f(from: int) {}").errors, {"main.cz:1:8 Expected parameter name but found 'from'", "main.cz:1:12 Expected module name after 'from' but found ':'"}));
     CHECK(StringEq(parse("func f(a b c: int) {}").errors, {"main.cz:1:10 Expected ':' after parameter name but found 'b'"}));
+}
+
+
+TEST_CASE("parser pointers", "[parser]")
+{
+    CHECK(StringEq(parse("func f<T>(move a: T*?, move from b: List<int*?>*?, mut c: A.B**?): T*? { return move a; }").errors, {}));
+    const auto parsed = parse("proc f<T>(move a: T*?) #imply_after(return != null && *return == a) { *a.b = null; let move = move a #as B*?; move(move: move, x: *move); }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast,
+        "(module (proc f<T> (params move a:T*?) (imply_after return!=null&&return.*==a) "
+        "({} (= (deref (. (get a) b)) null) (let move (as (move (get a)) B*?)) (expr (call (get move) move:(get move) x:(deref (get move)))))))"
+    ));
+    CHECK(StringEq(parse("struct S { func f<T>(a: T) {} }").errors, {"main.cz:1:19 Functions in a struct can't have type parameters, but the struct can"}));
+}
+
+
+TEST_CASE("parser pointer types", "[parser]")
+{
+    // * after #as is only a pointer if there is nothing to multiply with
+    const auto parsed = parse("func f() { _ = a #as int * b; _ = a #as int * *b; _ = a #as int * -b; _ = g(a #as int*, b: a #as int**?) + (a #as B<int*, C*?>*); let a: A*=b; _ = a < b * c > d; }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast,
+        "(module (func f (params) ({} (= (get _) (* (as (get a) int) (get b))) (= (get _) (* (as (get a) int) (deref (get b)))) (= (get _) (* (as (get a) int) (- (get b)))) "
+        "(= (get _) (+ (call (get g) (as (get a) int*) b:(as (get a) int**?)) (group (as (get a) B<int*, C*?>*)))) "
+        "(let a:A* (get b)) (= (get _) (> (< (get a) (* (get b) (get c))) (get d))))))"
+    ));
+    CHECK(StringEq(parse("func f(a: int?, b: int*??) {}").errors,
+        {"main.cz:1:14 Only pointers can be null, write &? or *? after the type", "main.cz:1:25 There can only be one ? after each & or *"}));
+}
+
+
+TEST_CASE("parser owning pointers", "[parser]")
+{
+    const auto parsed = parse("func f(a: int&, b: B<int&&, int&?>&?, c: int&*?): int&& { _ = a #as int& && b; let d: int&= a; let e = a #as int*&; }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast,
+        "(module (func f (params a:int& b:B<int&&, int&?>&? c:int&*?) (returns int&&) "
+        "({} (= (get _) (&& (as (get a) int&) (get b))) (let d:int& (get a)) (let e (as (get a) int*&)))))"
+    ));
 }

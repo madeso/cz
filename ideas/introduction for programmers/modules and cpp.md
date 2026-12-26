@@ -1,0 +1,57 @@
+---
+title: 'Modules and C++'
+summary: '`import`, `export`, the standard library and attributes'
+weight: 70
+---
+
+## Modules
+
+Each file is a module. Everything is private to the file unless it is marked with `export`:
+
+```c
+// vector.cz
+export struct Vector { x: int; y: int; }
+export func add(a: Vector, _ b: Vector): Vector { return Vector{x: a.x + b.x, y: a.y + b.y}; }
+```
+
+```c
+// geometry.cz
+from vector export Vector, add; // pass them on to those that import geometry
+```
+
+```c
+// main.cz
+from geometry import Vector, add;
+
+proc main()
+{
+    _ = add(Vector{x: 1, y: 2}, Vector{x: 3, y: 4});
+}
+```
+
+- Modules are found next to the file, and then in the standard library.
+- Two modules can't import each other.
+- Private things that never are used are warnings.
+
+There are only three modules in the standard library:
+
+| Module | |
+| --- | --- |
+| `io` | `print` |
+| `convert` | conversions between the built in types, like `string_from_int` and `f64_from_i64` |
+| `memory` | `new`, `free` and `take` |
+
+See {{<link "no include files.md">}}.
+
+## Calling C++
+
+Attributes are written in `[]` before a declaration. With the `cpp` attribute a function is implemented in C++, and this is how the standard library is made:
+
+```c
+[cpp(include: "<cmath>", code: "return std::sqrt(value);")]
+func square_root(value: f64): f64;
+```
+
+The compiler can't see what the C++ code does, so it trusts you that a `func` doesn't have side effects. `name` in the same attribute changes what the function is called in the generated C++. See {{<link "Attributes.md">}}.
+
+Next: {{<link "help from the compiler.md">}}

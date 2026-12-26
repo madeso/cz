@@ -11,22 +11,23 @@ union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
 variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ;
-type           -> IDENTIFIER typeArguments? ( "." IDENTIFIER )? ;
+type           -> IDENTIFIER typeArguments? ( "." IDENTIFIER )? ( ( "&" | "*" ) "?"? )* ;
 typeArguments  -> "<" type ( "," type )* ">" ;
 
 typedef        -> ( "type" | "alias" ) IDENTIFIER "=" ( type | anonymous ) ";" ;
 
-function       -> ( "func" | "proc" ) IDENTIFIER functionRest ;
+function       -> ( "func" | "proc" ) IDENTIFIER typeParameters? functionRest ;
 functionRest   -> "(" parameters? ")" ( ":" newType )? functionHint* ( block | ";" ) ;
 anonymous      -> "struct" "{" ( field ";" )* "}" | "enum" "union" variants ;
 hintVariables  -> "#imply_var" "{" ( IDENTIFIER ":" "bool" "=>" hintCondition ";" )* "}" ;
 functionHint   -> ( "#imply_after" | "#imply_require" ) "(" hintCondition ")"
                 | "#imply_result" "(" "return" ( ( "==" | "!=" ) ( "true" | "false" ) )? "=>" hintCondition ")" ;
 hintCondition  -> hintComparison ( "&&" hintComparison )* ;
-hintComparison -> "!"? "."? IDENTIFIER ( "." IDENTIFIER )* ( ( "==" | "!=" ) ( "." IDENTIFIER | "true" | "false" ) )? ;
+hintComparison -> "!"? ( "return" | "."? IDENTIFIER ) ( "." IDENTIFIER )* ( ( "==" | "!=" ) ( "." IDENTIFIER | "true" | "false" | "null" ) )?
+                | "*" "return" "==" IDENTIFIER ;
 newType        -> type | anonymous | "#auto" ;
 parameters     -> parameter ( "," parameter )* ;
-parameter      -> attributes* "mut"? WORD? IDENTIFIER ":" ( type | anonymous ) ;
+parameter      -> attributes* ( "mut" | "move" )? WORD? IDENTIFIER ":" ( type | anonymous ) ;
 attributes     -> "[" attribute ( "," attribute )* "]" ;
 attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )? ;
 attributeArg   -> IDENTIFIER ":" literal ;
@@ -58,11 +59,11 @@ comparison     -> term ( ( ">" | ">=" | "<" | "<=" ) term )* ;
 term           -> factor ( ( "-" | "+" ) factor )* ;
 factor         -> cast ( ( "/" | "*" | "%" ) cast )* ;
 cast           -> unary ( "#as" ( type | "#base" ) )* ;
-unary          -> ( "!" | "-" ) unary | call ;
+unary          -> ( "!" | "-" | "*" | "move" ) unary | call ;
 call           -> primary ( "(" arguments? ")" | "." IDENTIFIER )* ;
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
-primary        -> literal | structLiteral | variantName | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
+primary        -> literal | "null" | structLiteral | variantName | unnamedCall | IDENTIFIER | "$" | "(" expression ")" ;
 unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
 variantName    -> "." IDENTIFIER ; # only next to == or !=
 structLiteral  -> ( type | "." IDENTIFIER )? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;

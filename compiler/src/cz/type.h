@@ -13,6 +13,7 @@ namespace cz
 struct StructInfo;
 struct UnionInfo;
 struct TypedefInfo;
+struct PointerInfo;
 struct FunctionInfo;
 struct HintVariable;
 struct FunctionDeclaration;
@@ -25,7 +26,8 @@ enum class TypeKind
     boolean,
     string,
     structure,
-    onion // union is a keyword
+    onion, // union is a keyword
+    pointer
 };
 
 struct Type
@@ -34,6 +36,7 @@ struct Type
     const StructInfo* structure = nullptr; // only if kind is structure
     const UnionInfo* onion = nullptr; // only if kind is onion
     const TypedefInfo* strong = nullptr; // set if this is a type declared with `type`, the rest is from what it was declared as
+    const PointerInfo* pointer = nullptr; // only if kind is pointer
 
     bool operator==(const Type&) const = default;
 
@@ -48,11 +51,34 @@ struct Type
     /// Passed by value when used as a argument, other types are passed by reference.
     bool is_passed_by_value() const;
 
+    /// Could a value own something? Then it can't be copied, only moved.
+    bool is_owner() const;
+
+    /// Is it a pointer that could be null?
+    bool is_nullable() const;
+
+    /// Is it a pointer that doesn't own what it points to?
+    bool is_view() const;
+
+    /// Is it a owning pointer, and the other type a pointer to the same thing that doesn't own it?
+    bool can_decay_to(const Type& other) const;
+
+    /// Is it the same type, except for that only one of them could be null?
+    bool is_same_pointer(const Type& other) const;
+
     /// Is this a type that other functions can't write the name of?
     bool is_local() const;
 
     /// The name to use in error messages
     std::string to_string() const;
+};
+
+/// There is only one for each type, so they can be compared with ==
+struct PointerInfo
+{
+    Type type; // of what it points to
+    bool is_owning; // only one owns it, all others are only used to look at it
+    bool is_nullable;
 };
 
 struct FieldInfo
@@ -153,6 +179,7 @@ struct TypedefInfo
 Type type_from_kind(TypeKind kind);
 Type type_from_struct(const StructInfo* structure);
 Type type_from_union(const UnionInfo* onion);
+Type type_from_pointer(const PointerInfo* pointer);
 Type type_from_typedef(const TypedefInfo* info);
 
 /// returns nullopt if it isn't the name of a built in type

@@ -1,0 +1,3 @@
+root/home/documents 2
+inside root: true, inside the copy: false
+C:/home/documents

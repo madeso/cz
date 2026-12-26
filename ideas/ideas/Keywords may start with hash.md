@@ -16,4 +16,9 @@ let #size = 1;
 // error: Unknown keyword '#size', names starting with # are reserved for keywords
 ```
 
-The only one that exists so far is `#auto`, see {{<link "Functions may return anonymous structs.md">}}.
+These exist so far:
+
+- `#auto`, see {{<link "Functions may return anonymous structs.md">}}
+- `#as` and `#base`, see {{<link "Strong typedefs.md">}}
+- `#extend`, see {{<link "extend keyword.md">}}
+- `#imply_var`, `#imply_require`, `#imply_after` and `#imply_result`, see {{<link "state-hints.md">}}

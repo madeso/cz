@@ -24,11 +24,11 @@ namespace
     }
 
     std::vector<cz::GeneratedFile>
-    generate(const Files& files)
+    generate(const Files& files, cz::DanglingPointers dangling = cz::DanglingPointers::stop)
     {
         const auto out = check_files(files);
         REQUIRE(StringEq(out.errors, {}));
-        return cz::generate_cpp(out.checked);
+        return cz::generate_cpp(out.checked, dangling);
     }
 
     /// returns the C++ code for the statements in main
@@ -564,4 +564,125 @@ TEST_CASE("generate more than one main", "[generator]")
     CAPTURE(source);
     CHECK(source.find("return static_cast<int>(cz_main::start());") != std::string::npos);
     CHECK(source.find("return cz_main::main__x(std::int64_t{1});") != std::string::npos);
+}
+
+
+TEST_CASE("generate pointers", "[generator]")
+{
+    const auto files = generate
+    ({
+        {"memory.cz",
+            "[cpp(include: \"<memory>\", code: \"return std::make_unique<T>(std::move(value));\")] export func new<T>(move value: T): T&;"
+            "[cpp(code: \"pointer.reset();\")] export func free<T>(move pointer: T&?);"},
+        {"main.cz",
+            "from memory import new, free; struct N { v: int; next: N&?; } enum union Tree { Leaf {}, Branch { left: Tree&? } } type Meter = int; "
+            "func f(a: int, move b: N&?): N&? { _ = a; return move b; } func g(move a: N&?): int { free(move a); return 1; } "
+            "func main() { let a = new(N{v: 1, next: null}); let b = f(a.v, b: move a); let c = f(g(move b), b: null); free(move c); "
+            "let d = new(1); let e = new(2 #as Meter); _ = *d + *e #as int; free(move d); free(move e); let t: Tree = .Branch{left: null}; }"}
+    }, cz::DanglingPointers::ignore);
+    const auto header = find_file(files, "main.hpp");
+    const auto source = find_file(files, "main.cpp");
+    const auto memory = find_file(files, "memory.hpp") + find_file(files, "memory.cpp");
+    CAPTURE(header, source, memory);
+    const auto in_header = [&header](const std::string& text) { return header.find(text) != std::string::npos; };
+    const auto in_source = [&source](const std::string& text) { return source.find(text) != std::string::npos; };
+
+    CHECK(in_header("#include <memory>\n"));
+    // declared before they are used
+    CHECK(in_header("    struct N;\n    namespace cz_variants_Tree { struct Leaf; }\n    namespace cz_variants_Tree { struct Branch; }\n    using Tree = std::variant\n"));
+    CHECK(in_header("std::unique_ptr<cz_main::N> next;"));
+    CHECK(in_header("std::unique_ptr<cz_main::N> f__b(std::int64_t a, std::unique_ptr<cz_main::N> b);"));
+
+    CHECK(in_source("[[maybe_unused]] std::unique_ptr<cz_main::N> a = cz_main::cz_generic_new__main_N("));
+    CHECK(in_source("return std::move(b);"));
+    CHECK(in_source("[&]() { const auto cz_value_0 = (*a).v; auto cz_value_1 = std::move(a); return cz_main::f__b(cz_value_0, std::move(cz_value_1)); }()"));
+    CHECK(in_source("cz_main::f__b(cz_main::g(std::move(b)), nullptr)"));
+
+    // two types that are the same in C++
+    CHECK(memory.find("cz_generic_new__i64(") != std::string::npos);
+    CHECK(in_header("cz_generic_new__main_Meter("));
+    CHECK(in_source("        using T [[maybe_unused]] = std::int64_t;\n"));
+}
+
+
+TEST_CASE("generate pointers in pipelines", "[generator]")
+{
+    const auto files = generate({{"main.cz",
+        "[cpp(code: \"\")] func make<T>(move value: T): T&; [cpp(code: \"\")] func free<T>([owns_nothing] move p: T&?); func see(a: int&?): bool { return a == null; } "
+        "[cpp(code: \"\")] func a<T>(b: T): int; func main() { let p = make(1); _ = p |> see; move p |> free; make(2) |> free($); "
+        "let q: int&? = null; let r = make(1); _ = a(q) + a(r); free(move q); free(move r); }"
+    }}, cz::DanglingPointers::ignore);
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    // a borrowed value isn't copied
+    CHECK(source.find("(const std::unique_ptr<std::int64_t>& cz_pipe_0)") != std::string::npos);
+    CHECK(source.find("(std::unique_ptr<std::int64_t> cz_pipe_1)") != std::string::npos);
+    CHECK(source.find("cz_generic_free__i64(std::move(cz_pipe_1))") != std::string::npos);
+    CHECK(source.find("cz_generic_free__i64(std::move(cz_pipe_2))") != std::string::npos);
+    // the same type in C++
+    CHECK(source.find("cz_generic_a__nullable_owner_i64(") != std::string::npos);
+    CHECK(source.find("cz_generic_a__owner_i64(") != std::string::npos);
+}
+
+
+TEST_CASE("generate non-owning pointers", "[generator]")
+{
+    const Files code = {{"main.cz",
+        "[cpp(code: \"\")] func make<T>(move value: T): T&; [cpp(code: \"\")] func free<T>([owns_nothing] move p: T&?); struct A { x: string; } "
+        "func look(q: A*?): string { if(q == null) { return \"\"; } return q.x; } proc change(_: A, mut _ o: A&) { o.x = \"\"; } func gone(move o: A&): string { free(move o); return \"\"; } "
+        "func main() { var o = make(A{x: \"\"}); let q: A* = o; _ = look(o) + look(null); change(*q, mut o); _ = q.x + gone(move o); }"
+    }};
+    {
+        const auto files = generate(code);
+        const auto source = find_file(files, "main.cpp");
+        CAPTURE(source);
+        const auto in_source = [&source](const std::string& text) { return source.find(text) != std::string::npos; };
+        CHECK(in_source("std::string look([[maybe_unused]] std::weak_ptr<const cz_main::A> q)"));
+        CHECK(in_source("if((cz_main::cz_is_null(q)))"));
+        CHECK(in_source(": What 'q' points to doesn't exist any more\").x;"));
+        CHECK(in_source("std::weak_ptr<const cz_main::A> q = std::weak_ptr<const cz_main::A>(o);"));
+        CHECK(in_source("cz_main::look(std::weak_ptr<const cz_main::A>{})"));
+        // a copy, since change could change it
+        CHECK(in_source("cz_main::change(cz_main::A(cz_main::cz_use(q, "));
+        // evaluated before o is freed
+        CHECK(in_source("[&]() { const auto cz_value_"));
+    }
+    {
+        const auto files = generate(code, cz::DanglingPointers::ignore);
+        const auto source = find_file(files, "main.cpp");
+        CAPTURE(source);
+        const auto in_source = [&source](const std::string& text) { return source.find(text) != std::string::npos; };
+        CHECK(in_source("std::string look([[maybe_unused]] std::add_pointer_t<const cz_main::A> q)"));
+        CHECK(in_source("if((q == nullptr))"));
+        CHECK(in_source("return (*q).x;"));
+        CHECK(in_source("std::add_pointer_t<const cz_main::A> q = o.get();"));
+        CHECK(in_source("cz_use") == false);
+    }
+}
+
+
+TEST_CASE("generate compare pointers", "[generator]")
+{
+    const Files correct = {{"main.cz",
+        "struct A { x: int; } const nothing: A*? = null; const is_nothing = nothing == nothing; "
+        "export func same(owner: A&, view: A*?): bool { return owner == view && view != owner; } func main() { _ = is_nothing; }"
+    }};
+    {
+        const auto files = generate(correct);
+        const auto header = find_file(files, "main.hpp");
+        const auto source = find_file(files, "main.cpp");
+        CAPTURE(header, source);
+        // the const is in the header, so the function has to be there
+        CHECK(header.find("inline bool cz_is_same(") != std::string::npos);
+        CHECK(source.find("bool cz_is_same(") == std::string::npos);
+        CHECK(source.find("(cz_main::cz_is_same(std::weak_ptr<const cz_main::A>(owner), view))") != std::string::npos);
+        CHECK(source.find("(!cz_main::cz_is_same(view, std::weak_ptr<const cz_main::A>(owner)))") != std::string::npos);
+    }
+    {
+        const auto files = generate(correct, cz::DanglingPointers::ignore);
+        const auto source = find_file(files, "main.cpp");
+        CAPTURE(source);
+        CHECK(source.find("(owner.get() == view)") != std::string::npos);
+        CHECK(source.find("cz_is_same") == std::string::npos);
+    }
 }

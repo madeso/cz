@@ -170,7 +170,9 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
                 path.emplace_back(name.name);
             }
             const auto* variant = std::get_if<std::string>(&comparison.value);
-            const auto value = variant != nullptr ? "." + *variant : std::get<bool>(comparison.value) ? "true" : "false";
+            const auto* boolean = std::get_if<bool>(&comparison.value);
+            const auto* parameter = std::get_if<HintName>(&comparison.value);
+            const auto value = variant != nullptr ? "." + *variant : parameter != nullptr ? parameter->name : boolean == nullptr ? "null" : *boolean ? "true" : "false";
             ret.emplace_back(fmt::format("{}{}{}", fmt::join(path, "."), comparison.is_equal ? "==" : "!=", value));
         }
         return fmt::format("{}", fmt::join(ret, "&&"));
@@ -178,6 +180,18 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
 
     std::string
     type_to_string(const TypeName& type)
+    {
+        auto ret = type_without_pointers(type);
+        for(const auto& pointer: type.pointers)
+        {
+            ret += pointer.is_owning ? "&" : "*";
+            ret += pointer.is_nullable ? "?" : "";
+        }
+        return ret;
+    }
+
+    std::string
+    type_without_pointers(const TypeName& type)
     {
         std::vector<std::string> arguments;
         for(const auto& argument: type.arguments)
@@ -221,7 +235,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_function(const FunctionDeclaration& x)
     {
-        std::vector<std::string> children = {(x.is_this_mutable ? "mut " : "") + x.name};
+        std::vector<std::string> children = {(x.is_this_mutable ? "mut " : "") + x.name + type_parameters_to_string(x.type_parameters)};
 
         std::vector<std::string> parameters;
         for(const auto& parameter: x.parameters)
@@ -230,7 +244,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             const auto name = parameter.argument_name.empty() ? "_" : parameter.argument_name;
             parameters.emplace_back(fmt::format
             (
-                "{}{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mutable ? "mut " : "",
+                "{}{}{}{}:{}", print_attributes(parameter.attributes), parameter.is_mutable ? "mut " : parameter.is_moved ? "move " : "",
                 parameter.argument_name == default_name ? "" : name + " ", parameter.name, type_to_string(parameter.type)
             ));
         }
@@ -414,6 +428,24 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_literal_expression(const LiteralExpression& x) override
     {
         return literal_to_string(x.value);
+    }
+
+    std::string
+    on_null_expression(const NullExpression&) override
+    {
+        return "null";
+    }
+
+    std::string
+    on_move_expression(const MoveExpression& x) override
+    {
+        return parenthesize("move", {x.value->accept(this)});
+    }
+
+    std::string
+    on_dereference_expression(const DereferenceExpression& x) override
+    {
+        return parenthesize("deref", {x.value->accept(this)});
     }
 
     std::string

@@ -1,0 +1,75 @@
+// & owns what it points to and * doesn't, so a child can point to its parent.
+
+from io import print;
+from convert import string_from_int, string_from_bool;
+from memory import new, free, take;
+
+struct Folder
+{
+    name: string;
+    parent: Folder*?;
+    child: Folder&?;
+
+    func path(): string
+    {
+        if(this.parent == null) return this.name;
+        return this.parent.path() + "/" + this.name;
+    }
+}
+
+// both & and * can be used as the argument
+func depth(folder: Folder*): int
+{
+    if(folder.parent == null) return 0;
+    return 1 + depth(folder.parent);
+}
+
+// == is about if it is the same folder, not if they look the same
+func is_inside(folder: Folder*, other: Folder*): bool
+{
+    if(folder == other) return true;
+    if(folder.parent == null) return false;
+    return is_inside(folder.parent, other: other);
+}
+
+func deepest(folder: Folder*): Folder*
+{
+    if(folder.child == null) return folder;
+    return deepest(folder.child);
+}
+
+func free_folder(move folder: Folder&?)
+{
+    if(folder == null) return;
+    free_folder(move folder.child);
+    free(move folder);
+}
+
+proc add(mut folder: Folder&, name: string)
+#imply_after(folder.child != null)
+{
+    free_folder(take(mut folder.child));
+    folder.child = new(Folder{name: name, parent: folder, child: null});
+}
+
+proc main()
+{
+    var root = new(Folder{name: "root", parent: null, child: null});
+    add(mut root, name: "home");
+    add(mut root.child, name: "documents");
+
+    let last = deepest(root);
+    print(last.path() + " " + string_from_int(depth(last)) + "\n");
+
+    let copy = new(Folder{name: "root", parent: null, child: null});
+    print("inside root: " + string_from_bool(is_inside(last, other: root)) + ", inside the copy: " + string_from_bool(is_inside(last, other: copy)) + "\n");
+    free_folder(move copy);
+
+    // it is the same folder, so changes to it can be seen
+    root.name = "C:";
+    print(last.path() + "\n");
+
+    // nothing knows that last still points to one of the folders, but using it stops the program
+    free_folder(move root);
+    print(last.name);
+}

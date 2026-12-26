@@ -293,6 +293,25 @@ write_code
                 }
             },
             {
+                "Null",
+                {
+                }
+            },
+            {
+                // `move variable`, the variable can't be used after it
+                "Move",
+                {
+                    {"Expression", "value"}
+                }
+            },
+            {
+                // `*pointer`
+                "Dereference",
+                {
+                    {"Expression", "value"}
+                }
+            },
+            {
                 "Pipeline",
                 {
                     {"Expression", "left"},

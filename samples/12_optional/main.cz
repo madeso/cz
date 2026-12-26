@@ -1,5 +1,6 @@
 from io import print;
 from convert import string_from_int;
+from memory import new, free;
 from optional import Optional;
 
 struct Pair<A, B>
@@ -50,4 +51,13 @@ proc main()
         last.data.value.second = "changed";
         print(last.get().second + "\n");
     }
+
+    // the optional owns the number, and get is a int* that only looks at it
+    let owner = Optional<int&>{data: .Value{value: new(42)}};
+    if(owner.has_value())
+    {
+        let number = owner.get();
+        print(string_from_int(*number) + "\n");
+    }
+    if(owner.data == .Value) { free(move owner.data.value); }
 }

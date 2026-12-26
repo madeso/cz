@@ -58,6 +58,13 @@ enum class TypeNameKind
 };
 
 /// A type written in the source
+/// `&`, `&?`, `*` or `*?`
+struct PointerName
+{
+    bool is_owning;
+    bool is_nullable;
+};
+
 struct TypeName
 {
     std::string scope; // name of the union for a variant, otherwise empty
@@ -67,6 +74,7 @@ struct TypeName
     std::shared_ptr<const std::vector<FieldDeclaration>> fields = nullptr; // only if anonymous
     std::shared_ptr<const UnionDeclaration> onion = nullptr; // only if anonymous_union
     std::vector<TypeName> arguments = {}; // `name<a, b>`, they belong to the union if there is a scope
+    std::vector<PointerName> pointers = {}; // the & and * after the type
 };
 
 struct FieldDeclaration
@@ -94,9 +102,9 @@ struct HintName
 /// `a.b == .Variant` or `a.b == true`
 struct HintComparison
 {
-    std::vector<HintName> path; // starts with `this`, the name of a parameter, or something in the struct
+    std::vector<HintName> path; // starts with `this`, `return`, the name of a parameter, or something in the struct
     bool is_equal;
-    std::variant<std::string, bool> value; // name of the variant, or the value of a bool
+    std::variant<std::string, bool, std::monostate, HintName> value; // name of the variant, the value of a bool, null, or a parameter that is the same
     Offset offset;
 };
 

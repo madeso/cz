@@ -62,6 +62,34 @@ cpp_name(const std::string& name)
 }
 
 
+/// A name for the type that can be a part of another name
+static std::string
+name_from_type(const Type& type)
+{
+    if(type.strong != nullptr)
+    {
+        // it's the same type as another in C++, and there could be a local type with the same name in another function
+        const auto position = type.strong->is_local ? fmt::format("_{}", type.strong->offset.start) : "";
+        return fmt::format("{}_{}{}", encode_name(type.strong->module_name), encode_name(type.strong->name), position);
+    }
+    switch(type.kind)
+    {
+    case TypeKind::pointer:
+        return std::string(type.is_nullable() ? "nullable_" : "") + (type.is_view() ? "pointer_" : "owner_") + name_from_type(type.pointer->type);
+    case TypeKind::structure:
+        {
+            const auto& x = *type.structure;
+            const auto scope = x.parent != nullptr ? name_from_type(type_from_union(x.parent)) : encode_name(x.module_name);
+            return scope + "_" + encode_name(x.generated_name.empty() ? x.name : x.generated_name);
+        }
+    case TypeKind::onion:
+        return encode_name(type.onion->module_name) + "_" + encode_name(type.onion->generated_name.empty() ? type.onion->name : type.onion->generated_name);
+    default:
+        return encode_name(type.to_string());
+    }
+}
+
+
 std::string
 function_name(const FunctionInfo& x)
 {
@@ -73,6 +101,7 @@ function_name(const FunctionInfo& x)
     const auto& declaration = *x.declaration;
     auto ret = x.structure != nullptr
         ? fmt::format("cz_method_{}_{}", encode_name(x.structure->name), encode_name(declaration.name))
+        : x.type_arguments.empty() == false ? "cz_generic_" + encode_name(declaration.name)
         : cpp_name(declaration.name);
 
     // the first arguments usually have no name, and C++ knows the difference if there is another number of arguments
@@ -83,6 +112,10 @@ function_name(const FunctionInfo& x)
     for(auto parameter = first; parameter != declaration.parameters.end(); ++parameter)
     {
         ret += "__" + encode_name(parameter->argument_name);
+    }
+    for(const auto& type: x.type_arguments)
+    {
+        ret += "__" + name_from_type(type);
     }
     return ret;
 }

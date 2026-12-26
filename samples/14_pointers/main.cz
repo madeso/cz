@@ -1,0 +1,121 @@
+// Pointers own what they point to. They are never null, unless the type ends with ?. Forgetting to free something, or using it after it is moved, is a compile error.
+
+from io import print;
+from convert import string_from_int;
+from memory import new, free, take;
+
+struct Ship
+{
+    fuel: int;
+}
+
+// a argument is only borrowed, so the caller still owns the ship
+func range_of(ship: Ship&): int
+{
+    return ship.fuel * 10;
+}
+
+proc refuel(mut ship: Ship&)
+{
+    ship.fuel += 5;
+}
+
+// the function takes over the ship
+func scrap(move ship: Ship&): int
+{
+    let fuel = ship.fuel;
+    free(move ship);
+    return fuel;
+}
+
+struct Node
+{
+    value: int;
+    next: Node&?;
+}
+
+struct Stack
+{
+    head: Node&?;
+
+    proc mut push(value: int)
+    {
+        this.head = new(Node{value: value, next: take(mut this.head)});
+    }
+
+    proc mut pop(): int
+    #imply_require(head != null)
+    {
+        let first = take(mut this.head);
+        if(first == null) return 0;
+        // the rest of the list has to be moved before the node can be freed
+        this.head = move first.next;
+        let value = first.value;
+        free(move first);
+        return value;
+    }
+}
+
+func sum(node: Node&?): int
+{
+    if(node == null) return 0;
+    return node.value + sum(node.next);
+}
+
+enum union Tree
+{
+    Leaf { value: int },
+    Branch { left: Tree&, right: Tree& }
+}
+
+func leaf(value: int): Tree&
+{
+    return Tree.Leaf{value: value} #as Tree |> new;
+}
+
+func total(tree: Tree&): int
+{
+    if(*tree == .Leaf) return tree.value;
+    return total(tree.left) + total(tree.right);
+}
+
+func free_tree(move tree: Tree&)
+{
+    if(*tree == .Branch)
+    {
+        move tree.left |> free_tree;
+        move tree.right |> free_tree;
+    }
+    free(move tree);
+}
+
+proc main()
+{
+    var ship = new(Ship{fuel: 1});
+    print("range " + string_from_int(range_of(ship)) + "\n");
+    refuel(mut ship);
+    print("scrapped with " + string_from_int(scrap(move ship)) + " fuel\n");
+
+    var stack = Stack{head: null};
+    var i = 1;
+    while(i <= 3)
+    {
+        stack.push(i);
+        i += 1;
+    }
+    print("sum " + string_from_int(sum(stack.head)) + "\n");
+    while(stack.head != null)
+    {
+        print("pop " + string_from_int(stack.pop()) + "\n");
+    }
+
+    let tree = new(Tree.Branch{left: leaf(4), right: leaf(5)} #as Tree);
+    print("total " + string_from_int(total(tree)) + "\n");
+    free_tree(move tree);
+
+    // * is the value that a pointer points to
+    var number = new(41);
+    *number += 1;
+    print("number " + string_from_int(*number) + "\n");
+    free(move number);
+}

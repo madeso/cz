@@ -1,5 +1,6 @@
 #include "cz/type.h"
 
+#include <algorithm>
 #include <cassert>
 #include <unordered_map>
 
@@ -8,12 +9,55 @@ namespace cz
 {
 
 
-Type Type::underlying() const { return {kind, structure, onion, nullptr}; }
+Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer}; }
 bool Type::is_error() const { return kind == TypeKind::error; }
 bool Type::is_int() const { return kind == TypeKind::i32 || kind == TypeKind::i64; }
 bool Type::is_float() const { return kind == TypeKind::f32 || kind == TypeKind::f64; }
 bool Type::is_number() const { return is_int() || is_float(); }
-bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::boolean; }
+bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::boolean || is_view(); }
+
+
+bool
+Type::is_owner() const
+{
+    switch(kind)
+    {
+    case TypeKind::pointer:
+        return pointer->is_owning;
+    case TypeKind::structure:
+        return std::any_of(structure->fields.begin(), structure->fields.end(), [](const FieldInfo& field) { return field.type.is_owner(); });
+    case TypeKind::onion:
+        return std::any_of(onion->variants.begin(), onion->variants.end(), [](const StructInfo* variant) { return type_from_struct(variant).is_owner(); });
+    default:
+        return false;
+    }
+}
+
+
+bool Type::is_nullable() const { return kind == TypeKind::pointer && pointer->is_nullable; }
+
+
+bool Type::is_view() const { return kind == TypeKind::pointer && pointer->is_owning == false; }
+
+
+/// Do they point to the same type?
+static bool
+is_same_pointee(const Type& lhs, const Type& rhs)
+{
+    return lhs.kind == TypeKind::pointer && rhs.kind == TypeKind::pointer
+        && lhs.strong == nullptr && rhs.strong == nullptr
+        && lhs.pointer->type == rhs.pointer->type;
+}
+
+
+bool Type::can_decay_to(const Type& other) const { return is_same_pointee(*this, other) && pointer->is_owning && other.is_view(); }
+
+
+bool
+Type::is_same_pointer(const Type& other) const
+{
+    return is_same_pointee(*this, other) && pointer->is_owning == other.pointer->is_owning;
+}
 
 
 bool
@@ -22,6 +66,10 @@ Type::is_local() const
     if(strong != nullptr)
     {
         return strong->is_local;
+    }
+    if(kind == TypeKind::pointer)
+    {
+        return pointer->type.is_local();
     }
     return (kind == TypeKind::structure && structure->is_local())
         || (kind == TypeKind::onion && onion->is_local());
@@ -102,6 +150,7 @@ Type::to_string() const
             ? (structure->parent->name.empty() ? "" : union_to_string(*structure->parent)) + "." + structure->name
             : structure->name + arguments_to_string(structure->arguments);
     case TypeKind::onion:     return union_to_string(*onion);
+    case TypeKind::pointer:   return pointer->type.to_string() + (pointer->is_owning ? "&" : "*") + (pointer->is_nullable ? "?" : "");
     default:                  assert(false); return "???";
     }
 }
@@ -270,6 +319,7 @@ UnionInfo::find_variant(const StructInfo* structure) const
 Type type_from_kind(TypeKind kind) { return {kind, nullptr, nullptr}; }
 Type type_from_struct(const StructInfo* structure) { return {TypeKind::structure, structure, nullptr}; }
 Type type_from_union(const UnionInfo* onion) { return {TypeKind::onion, nullptr, onion}; }
+Type type_from_pointer(const PointerInfo* pointer) { return {TypeKind::pointer, nullptr, nullptr, nullptr, pointer}; }
 
 
 Type

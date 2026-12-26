@@ -52,6 +52,10 @@ func distance(from start: int, steps: int): int { return start + steps; }
 
 The function is still in the namespace of the module. Using a name that already is used by something else in the module is a error. Functions in generic structs can't have a name, since there is one function for each type.
 
+### Parameters that own nothing
+
+With `[owns_nothing]` before a parameter the argument can't own anything. If it is a pointer then this is about what it points to, so `free` uses it to not lose what is inside of the thing that is freed. See {{<link "Helpful memory management.md">}}.
+
 Design thoughts:
 
 - What does it mean to specify a "json like" when no arguments are defined? Would it be up to the type/arguments

@@ -1,5 +1,6 @@
 #include "cz/parser.h"
 
+#include <algorithm>
 #include <cassert>
 #include <initializer_list>
 
@@ -472,12 +473,37 @@ struct Parser
         auto ret = HintComparison{{}, match({TokenType::BANG}) == false, true, start};
 
         // `.name` is the same as `this.name`
-        match({TokenType::DOT});
-        do
+        if(match({TokenType::STAR}))
+        {
+            // `*return == parameter`, for functions like new
+            const auto star = previous_offset();
+            consume(TokenType::RETURN, "Expected 'return' after '*'");
+            ret.path = {HintName{"return", previous_offset()}, HintName{"*", star}};
+            consume(TokenType::EQUAL_EQUAL, "Expected '=='");
+            const auto& parameter = consume(TokenType::IDENTIFIER, "Expected the name of a parameter");
+            ret.value = HintName{std::string{parameter.lexeme}, parameter.offset};
+            ret.offset = offset_start_end(start, previous_offset());
+            return ret;
+        }
+
+        const auto is_returned = match({TokenType::RETURN});
+        if(is_returned)
+        {
+            ret.path.emplace_back(HintName{"return", previous_offset()});
+        }
+        else
+        {
+            match({TokenType::DOT});
+        }
+        while(is_returned == false || match({TokenType::DOT}))
         {
             const auto& name = consume(TokenType::IDENTIFIER, "Expected a name in the condition");
             ret.path.emplace_back(HintName{std::string{name.lexeme}, name.offset});
-        } while(match({TokenType::DOT}));
+            if(is_returned == false && match({TokenType::DOT}) == false)
+            {
+                break;
+            }
+        }
 
         if(match({TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL}))
         {
@@ -493,9 +519,13 @@ struct Parser
             {
                 ret.value = previous().type == TokenType::TRUE;
             }
+            else if(match({TokenType::NULL_VALUE}))
+            {
+                ret.value = std::monostate{};
+            }
             else
             {
-                throw error(peek().offset, fmt::format("Expected .Variant, true or false but found {}", token_to_string(peek())));
+                throw error(peek().offset, fmt::format("Expected .Variant, true, false or null but found {}", token_to_string(peek())));
             }
         }
         ret.offset = offset_start_end(start, previous_offset());
@@ -554,7 +584,7 @@ struct Parser
             const auto start = previous_offset();
             consume(TokenType::LEFT_BRACE, "Expected '{' after struct");
             auto fields = std::make_shared<std::vector<FieldDeclaration>>(parse_struct_fields());
-            return TypeName{"", "", offset_start_end(start, previous_offset()), TypeNameKind::anonymous, std::move(fields)};
+            return parse_pointers(TypeName{"", "", offset_start_end(start, previous_offset()), TypeNameKind::anonymous, std::move(fields)});
         }
 
         if(match({TokenType::ENUM}))
@@ -566,7 +596,7 @@ struct Parser
             const auto offset = offset_start_end(start, previous_offset());
             auto ret = TypeName{"", "", offset, TypeNameKind::anonymous_union};
             ret.onion = std::make_shared<UnionDeclaration>(UnionDeclaration{{}, false, "", offset, std::move(variants)});
-            return ret;
+            return parse_pointers(std::move(ret));
         }
 
         if(match({TokenType::HASH_AUTO}))
@@ -578,7 +608,71 @@ struct Parser
             return TypeName{"", "", previous_offset(), TypeNameKind::automatic};
         }
 
-        return parse_named_type();
+        return parse_pointers(parse_named_type());
+    }
+
+    /// The & and * after a type, each of them could be followed by a ?
+    TypeName
+    parse_pointers(TypeName type, bool is_cast = false)
+    {
+        while(true)
+        {
+            if(is_cast == false && check(TokenType::STAREQ))
+            {
+                // the = belongs to what is after the type, there was no space between them
+                auto& token = tokens[current];
+                token.type = TokenType::EQUAL;
+                token.lexeme = token.lexeme.substr(1);
+                token.offset.start += 1;
+                type.pointers.emplace_back(PointerName{false, false});
+                return type;
+            }
+            if(is_cast == false && check(TokenType::AND))
+            {
+                // a pointer to a pointer, split it in two
+                auto& token = tokens[current];
+                token.type = TokenType::AMPERSAND;
+                token.lexeme = token.lexeme.substr(1);
+                token.offset.start += 1;
+                type.pointers.emplace_back(PointerName{true, false});
+                continue;
+            }
+            if(check(TokenType::AMPERSAND) || (check(TokenType::STAR) && (is_cast == false || is_pointer_in_cast())))
+            {
+                const auto is_owning = advance().type == TokenType::AMPERSAND;
+                type.pointers.emplace_back(PointerName{is_owning, match({TokenType::QUESTION})});
+            }
+            else if(match({TokenType::QUESTION}))
+            {
+                error
+                (
+                    previous_offset(),
+                    type.pointers.empty() ? "Only pointers can be null, write &? or *? after the type" : "There can only be one ? after each & or *"
+                );
+            }
+            else
+            {
+                return type;
+            }
+            type.offset = offset_start_end(type.offset, previous_offset());
+        }
+    }
+
+    /// `a #as int * b` is a multiplication, unless there is nothing after the * to multiply with.
+    bool
+    is_pointer_in_cast() const
+    {
+        std::size_t index = 0;
+        while(is_type(index, TokenType::STAR))
+        {
+            index += 1;
+        }
+        const TokenType after_type[] =
+        {
+            TokenType::QUESTION, TokenType::AMPERSAND, TokenType::RIGHT_PAREN, TokenType::RIGHT_BRACE, TokenType::COMMA, TokenType::SEMICOLON, TokenType::EOF,
+            TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL, TokenType::PIPE, TokenType::HASH_AS, TokenType::AND, TokenType::OR
+        };
+        return std::any_of(std::begin(after_type), std::end(after_type), [&](TokenType x) { return is_type(index, x); });
     }
 
     /// In a expression the < could also be a operator
@@ -608,7 +702,7 @@ struct Parser
         consume(TokenType::LESS, "Expected '<'");
         do
         {
-            ret.emplace_back(parse_named_type());
+            ret.emplace_back(parse_pointers(parse_named_type()));
         } while(match({TokenType::COMMA}));
 
         if(check(TokenType::GREATER_EQUAL))
@@ -646,6 +740,21 @@ struct Parser
             case TokenType::IDENTIFIER:
             case TokenType::COMMA:
             case TokenType::DOT:
+            case TokenType::QUESTION:
+            case TokenType::AMPERSAND:
+                break;
+            case TokenType::STAR:
+            case TokenType::AND:
+                // otherwise it is a operator
+                if(index + 1 >= tokens.size())
+                {
+                    return std::nullopt;
+                }
+                switch(tokens[index + 1].type)
+                {
+                case TokenType::STAR: case TokenType::AMPERSAND: case TokenType::AND: case TokenType::QUESTION: case TokenType::COMMA: case TokenType::GREATER: break;
+                default: return std::nullopt;
+                }
                 break;
             default:
                 return std::nullopt;
@@ -758,6 +867,12 @@ struct Parser
             is_this_mutable, std::nullopt
         };
 
+        ret.type_parameters = parse_type_parameters();
+        if(is_in_struct && ret.type_parameters.empty() == false)
+        {
+            error(ret.type_parameters[0].offset, "Functions in a struct can't have type parameters, but the struct can");
+        }
+
         consume(TokenType::LEFT_PAREN, fmt::format("Expected '(' after {} name", kind_name));
         if(check(TokenType::RIGHT_PAREN) == false)
         {
@@ -765,6 +880,7 @@ struct Parser
             {
                 auto parameter_attributes = parse_attributes();
                 const auto is_mutable = match({TokenType::MUT});
+                const auto is_moved = is_mutable == false && match_move();
 
                 // the first argument has no name, and for the others it's the same as in the function
                 const auto has_argument_name = is_word(0) && is_word(1) && is_type(2, TokenType::COLON);
@@ -775,7 +891,7 @@ struct Parser
                 consume(TokenType::COLON, "Expected ':' after parameter name");
                 ret.parameters.emplace_back(ParameterDeclaration
                 {
-                    std::move(parameter_attributes), is_mutable, used_name == "_" ? "" : used_name, std::string{parameter.lexeme}, parameter.offset, parse_type(TypeUse::parameter)
+                    std::move(parameter_attributes), is_mutable, used_name == "_" ? "" : used_name, std::string{parameter.lexeme}, parameter.offset, parse_type(TypeUse::parameter), is_moved
                 });
             } while(match({TokenType::COMMA}));
         }
@@ -1290,7 +1406,7 @@ struct Parser
             std::optional<TypeName> type;
             if(match({TokenType::HASH_BASE}) == false)
             {
-                type = parse_named_type(true);
+                type = parse_pointers(parse_named_type(true), true);
             }
             const auto type_offset = type ? type->offset : previous_offset();
             const auto offset = offset_start_end(value->offset, type_offset);
@@ -1309,8 +1425,32 @@ struct Parser
             const auto offset = offset_start_end(op.offset, right->offset);
             return std::make_shared<UnaryExpression>(offset, new_expr(), op.type, std::move(right));
         }
+        if(match({TokenType::STAR}))
+        {
+            const auto start = previous_offset();
+            auto value = parse_unary();
+            return std::make_shared<DereferenceExpression>(offset_start_end(start, value->offset), new_expr(), std::move(value));
+        }
+        if(match_move())
+        {
+            const auto start = previous_offset();
+            auto value = parse_unary();
+            return std::make_shared<MoveExpression>(offset_start_end(start, value->offset), new_expr(), std::move(value));
+        }
 
         return parse_call();
+    }
+
+    /// Move is only a keyword if there is a name, $ or * after it, so functions can still be named move
+    bool
+    match_move()
+    {
+        const auto is_move = check(TokenType::IDENTIFIER) && peek().lexeme == "move" && (is_word(1) || is_type(1, TokenType::DOLLAR) || is_type(1, TokenType::STAR));
+        if(is_move)
+        {
+            advance();
+        }
+        return is_move;
     }
 
     std::shared_ptr<Expression>
@@ -1401,6 +1541,11 @@ struct Parser
         if(auto literal = parse_literal_or_none(); std::holds_alternative<std::monostate>(literal) == false)
         {
             return std::make_shared<LiteralExpression>(previous_offset(), new_expr(), std::move(literal));
+        }
+
+        if(match({TokenType::NULL_VALUE}))
+        {
+            return std::make_shared<NullExpression>(previous_offset(), new_expr());
         }
 
         if(check(TokenType::IDENTIFIER))

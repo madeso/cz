@@ -24,6 +24,8 @@ struct ParameterInfo
     Type type;
     bool is_mutable;
     std::string argument_name; // empty if there is no name
+    bool is_moved = false; // the function takes over the value
+    bool needs_empty = false; // from [owns_nothing], what it points to can't own something
 };
 
 struct CallSite
@@ -74,14 +76,18 @@ struct VariantAccess
     std::size_t variant_index;
 };
 
-/// Something in a argument, that is a union with a variant or a bool with a value.
+/// Used instead of the index of a parameter, for what the function returns
+constexpr std::size_t returned_value = static_cast<std::size_t>(-1);
+
+/// Something in a argument, that is a union with a variant, a bool with a value or a pointer that is null or not.
 struct ResolvedComparison
 {
-    std::size_t parameter; // index
+    std::size_t parameter; // index, or returned_value
     std::vector<std::string> path; // from the parameter
-    std::size_t value; // index of the variant, or 0 for false and 1 for true
+    std::size_t value; // index of the variant, or 0 for false and null and 1 for true and not null
     std::size_t value_count; // how many values there are
     bool is_equal;
+    std::optional<std::size_t> same_as = std::nullopt; // index of a parameter, then it isn't compared with a value
 };
 
 struct ResolvedHint
@@ -109,6 +115,16 @@ struct CheckedCode
     // from both the pipeline and its placeholders, to a id that is unique in the module
     std::unordered_map<u64, std::size_t> pipelines;
 
+    // only for values that could own something
+    std::unordered_set<u64> borrowing_pipelines; // the value still belongs to a variable
+    std::unordered_set<u64> moved_placeholders; // that give the value away
+
+    /// Owning pointers that are used as a pointer that doesn't own anything, with the new type
+    std::unordered_map<u64, Type> decays;
+
+    /// Arguments that need to be copied since the function could change or free them. For `this` it is the id of the callee.
+    std::unordered_set<u64> copied_arguments;
+
     std::unordered_map<u64, Type> variable_types;
     std::unordered_map<u64, SwitchInfo> switches;
 
@@ -120,6 +136,7 @@ struct FunctionInfo
     std::string module_name;
     const FunctionDeclaration* declaration;
     const StructInfo* structure = nullptr; // set if it is declared in a struct, then the first parameter is `this`
+    std::vector<Type> type_arguments = {}; // only if this is made from a generic function
     std::vector<ParameterInfo> parameters;
     Type return_type;
 
@@ -169,6 +186,7 @@ struct CheckedModule
 struct CheckedProgram
 {
     int errors = 0;
+    std::vector<std::unique_ptr<PointerInfo>> pointers; // used by the types in all modules
     std::vector<std::unique_ptr<CheckedModule>> modules; // same order as in the program
     const FunctionInfo* main = nullptr;
     std::string main_error; // if main is null
