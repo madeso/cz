@@ -2425,3 +2425,94 @@ TEST_CASE("checker attributes after", "[checker]")
     CHECK(StringEq(check_errors("func f(); #attribute [unused] func g() { } #attribute [cpp(code: '')]"), {"main.cz:1:6 'f' needs a body, or a cpp attribute with code", "main.cz:1:36 'g' can't have a body, since it is implemented in C++", "main.cz:1:1 There is no 'main' function"}));
     CHECK(StringEq(check_files({{"main.cz", "proc main() { } func f() { } #attribute [unused] func g() { } struct A { } #attribute [unused] const b = 1; #attribute [unused] type C = int;"}}).warnings, {"main.cz:1:55 The func 'g' is never used", "main.cz:1:134 The type 'C' is never used"}));
 }
+
+
+TEST_CASE("checker nullish", "[checker]")
+{
+    const auto check_nullish = [](const std::string& code)
+    {
+        return check_files
+        ({
+            {
+                "main.cz",
+                "from nullish import Nullish; from memory import new, free; func main() {}\n"
+                "struct Car { fuel: int; next: Car&?; func get_fuel(): int { return this.fuel; } func maybe(): Car*? { return this.next; } func fuel_after(f: int): int { return this.fuel - f; } proc mut refuel(f: int) { this.fuel += f; } }\n"
+                "struct Opt<T>: Nullish { data: enum union { None {}, Value { value: T } }; #imply_var { has: bool => .data == .Value; } func has_value(): bool #imply_result(return == true => has == true) { return this.data == .Value; } func get(): #auto #imply_require(has == true) { return this.data.value; } proc mut set(v: T) #imply_after(has == true) { this.data = .Value{value: v}; } }\n"
+                "struct Loose { v: int; func has_value(): bool { return this.v > 0; } func get(): int { return this.v; } } struct Fixed: Nullish { v: int; func has_value(): bool { return this.v > 0; } func get(): int { return this.v; } } struct Ext #extend Fixed { w: int; }\n"
+                + code
+            },
+            {"std/nullish.cz", "export trait Nullish { func has_value(): bool; func get(): #auto; }"},
+            {"std/memory.cz", "export func new<T>(move value: T): T& #imply_after(*return == value); #attribute [cpp(code: 'c')] export func free<T>([owns_nothing] move pointer: T&?); #attribute [cpp(code: 'c')] export proc take<T>(mut pointer: T&?): T&? #imply_after(pointer == null); #attribute [cpp(code: 'c')]"}
+        }).errors;
+    };
+
+    SECTION("pointers")
+    {
+        CHECK(StringEq(check_nullish("func f(c: Car*?): int { return c?.fuel ?? c?.next?.get_fuel() ?? c?.maybe()?.next?.fuel ?? 0; }"), {}));
+        CHECK(StringEq(check_nullish("func f(c: Car*?, d: Car*): Car* { return c ?? d; } func g(c: Car*?): Car*? { return c?.next ?? c; } func h(c: Car*?): Car*? { return c?.next; }"), {}));
+        CHECK(StringEq(check_nullish("func f(c: Car*?): Car* { return c ?? c; } func g(c: Car*?): Car& { return c?.next; }"), {"main.cz:5:33 Expected Car* but this Car*? could be null, store it in a variable and check it first", "main.cz:5:75 Expected Car& but found Car*?"}));
+        CHECK(StringEq(check_nullish("func f(c: Car*, d: Car&): Car* { let x = c?.next; return d ?? c; }"), {"main.cz:5:43 Car* can never be null, so use . instead of ?.", "main.cz:5:60 Car& can never be null, so ?? does nothing"}));
+        CHECK(StringEq(check_nullish("func f(c: Car*?): int { return c?.fuel; } func g(c: Car*?): bool { return c?.fuel == 1; } func h(c: Car*?): int { return c?.fuel ?? true; }"), {"main.cz:5:32 This could be missing and i64 can't be null, write (c?.fuel ?? value) with the value to use then", "main.cz:5:75 This could be missing and i64 can't be null, write (c?.fuel ?? value) with the value to use then", "main.cz:5:133 Expected i64 but found bool"}));
+        CHECK(StringEq(check_nullish("func f(a: int): int { return a ?? 1; } func g(a: string): string { return a?.b ?? a; }"), {"main.cz:5:32 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is i64", "main.cz:5:76 '?.' needs a pointer that can be null or a struct with the trait Nullish, but this is string"}));
+        CHECK(StringEq(check_nullish("const a = 1 ?? 2; func f() { null ?? null; }"), {"main.cz:5:13 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is i64", "main.cz:5:11 ?? and ?. can't be used in a const", "main.cz:5:30 It isn't known what type this null has", "main.cz:5:38 It isn't known what type this null has", "main.cz:5:30 This does nothing, only calls can be used as statements"}));
+    }
+
+    SECTION("ownership")
+    {
+        CHECK(StringEq(check_nullish("func f(move c: Car&?): Car& { return move c ?? new(Car{fuel: 1, next: null}); } func g(move c: Car&?): Car&? { return move c ?? null; }"), {}));
+        CHECK(StringEq(check_nullish("func f(move c: Car&?): Car& { return c ?? new(Car{fuel: 1, next: null}); }"), {"main.cz:5:38 The right side of ?? gives away a pointer, but 'c' would still own the one to the left", "main.cz:5:38 note: write move c to give it away"}));
+        CHECK(StringEq(check_nullish("func f(move c: Car&?, d: Car*): Car* { return move c ?? d; }"), {"main.cz:5:57 Expected Car& but found Car*"}));
+        CHECK(StringEq(check_nullish("func f(move c: Car&?, move d: Car&): Car& { return move c ?? move d; }"), {"main.cz:5:45 'd' isn't always moved, so it could still own something at this return", "main.cz:5:62 note: moved here"}));
+        CHECK(StringEq(check_nullish("func f(move c: Car&?): Car&? { return move c?.next; } func make(): Car&? { return null; } func g(): int { return make()?.fuel ?? 1; }"), {"main.cz:5:39 Something that could be missing can't be moved, check that first and use . instead of ?.", "main.cz:5:114 This Car&? could own something that would be lost, store it in a variable first"}));
+    }
+
+    SECTION("statements")
+    {
+        CHECK(StringEq(check_nullish("proc f(mut c: Car&?) { c?.refuel(1); c?.next?.refuel(2); c?.get_fuel(); (c?.maybe()); }"), {"main.cz:5:73 This does nothing, only calls can be used as statements"}));
+        CHECK(StringEq(check_nullish("proc f(c: Car*?) { c?.fuel; c?.refuel(1); _ = c?.fuel; }"), {"main.cz:5:20 This does nothing, only calls can be used as statements", "main.cz:5:29 Can't modify 'c', the parameter isn't marked with mut", "main.cz:5:47 This could be missing and i64 can't be null, write (c?.fuel ?? value) with the value to use then"}));
+        CHECK(StringEq(check_nullish("proc f(mut c: Car&?) { c?.fuel = 1; c?.fuel += 1; c?.fuel ??= 1; inc(mut c?.fuel); } proc inc(mut a: int) { a += 1; }"), {"main.cz:5:25 There could be nothing to change, check 'c' first and use . instead of ?.", "main.cz:5:38 There could be nothing to change, check 'c' first and use . instead of ?.", "main.cz:5:52 There could be nothing to change, check 'c' first and use . instead of ?.", "main.cz:5:75 There could be nothing to change, check 'c' first and use . instead of ?."}));
+        CHECK(StringEq(check_nullish("proc f(mut c: Car&?): int { c ??= new(Car{fuel: 1, next: null}); return c.fuel; }"), {}));
+        CHECK(StringEq(check_nullish("proc f(mut o: Opt<int>): int { o ??= 1; return o.get(); }"), {}));
+        CHECK(StringEq(check_nullish("proc f(mut o: Opt<int>, mut a: Fixed, mut b: int, c: Car*?) { o ??= true; a ??= 1; b ??= 1; c ??= null; }"), {"main.cz:5:69 Expected i64 but found bool", "main.cz:5:77 To use '??=', Fixed needs to have a proc mut set(_:)", "main.cz:5:86 '??=' needs a pointer that can be null or a struct with the trait Nullish, but this is i64", "main.cz:5:93 Can't change 'c', the parameter isn't marked with mut"}));
+    }
+
+    SECTION("what is known")
+    {
+        CHECK(StringEq(check_nullish("func f(c: Car*?): int { let n = c?.next; if(n != null) { return n.fuel; } return c.fuel; }"), {"main.cz:5:82 'c' could be null, check that c != null first"}));
+        CHECK(StringEq(check_nullish("func f(c: Car*?, d: Car*): int { let n = c ?? d; return n.fuel + c.fuel; }"), {"main.cz:5:66 'c' could be null, check that c != null first"}));
+        CHECK(StringEq(check_nullish("func f(c: Car*?): int { return c?.next?.fuel ?? c.fuel; }"), {"main.cz:5:49 'c' could be null, check that c != null first"}));
+        CHECK(StringEq(check_nullish("func f(o: Opt<int>): int { return (o ?? 1) + o.get(); }"), {"main.cz:5:46 'get' can only be called when it is known that has == true", "main.cz:3:239 note: required here", "main.cz:3:126 note: call 'has_value' first and check that it returns true"}));
+        CHECK(StringEq(check_nullish("proc clear(mut c: Car*?): int { c = null; return 1; } proc f(mut c: Car*?): int { return c?.fuel_after(clear(mut c)) ?? 1; }"), {}));
+        CHECK(StringEq(check_nullish("func f(c: Car*?): Car*? { var x = c; while(x != null) { x = x?.next ?? c; } return x; }"), {}));
+    }
+
+    SECTION("structs")
+    {
+        CHECK(StringEq(check_nullish("func f(o: Opt<int>, e: Ext, a: Fixed): int { return o ?? e ?? a ?? 1; } func g(o: Opt<Car&>): int { return o?.next?.fuel ?? o?.get_fuel() ?? 1; } func h(o: Opt<Car&>, c: Car*): Car* { return o ?? c; }"), {}));
+        CHECK(StringEq(check_nullish("func f(a: Loose): int { return a ?? 1; } func g(a: Loose): int { return a?.v ?? 1; }"), {"main.cz:5:34 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:4:8 note: add : Nullish after the name, it is in the nullish module", "main.cz:5:74 '?.' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:4:8 note: add : Nullish after the name, it is in the nullish module"}));
+        CHECK(StringEq(check_nullish("func f(a: Fixed): int { return a ?? 'a'; } func g(a: Fixed): Fixed { return a ?? a; }"), {"main.cz:5:37 Expected i64 but found string", "main.cz:5:82 Expected i64 but found Fixed", "main.cz:5:77 Expected Fixed but found i64"}));
+        CHECK(StringEq(check_nullish("func f(o: Opt<Car*?>): int { return o?.fuel ?? 1; } func g(o: Opt<Car*?>): Car*? { return o ?? null; }"), {"main.cz:5:37 get() returns a pointer that could be null too, write (o ?? null) to handle both"}));
+        CHECK(StringEq(check_nullish("func make(): Opt<int> { return Opt<int>{data: .None{}}; } func f(): int { return make() ?? 1; }"), {}));
+        CHECK(StringEq(check_nullish("struct A: Nullish { a: int; func has_value(): int { return 1; } proc get() { } }"), {"main.cz:5:11 A doesn't satisfy Nullish", "main.cz:5:34 note: 'has_value()' needs to return bool, but it returns i64", "main.cz:5:70 note: 'get()' needs to be a func", "main.cz:5:70 note: 'get()' needs to return something"}));
+        CHECK(StringEq(check_nullish("func f<T: Nullish>(a: T): bool { _ = a ?? 1; return a.has_value(); } func g(a: Fixed): bool { return f(a); } func h(a: Loose): bool { return f(a); }"), {"main.cz:5:40 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:5:142 note: in 'f<Loose>' that is used here", "main.cz:4:8 note: add : Nullish after the name, it is in the nullish module"}));
+    }
+
+    // it has to be the one from the module
+    CHECK(StringEq(check_errors("trait Nullish { func has_value(): bool; func get(): int; } struct A: Nullish { a: int; func has_value(): bool { return true; } func get(): int { return this.a; } } func f(a: A): int { return a ?? 1; } func main() {}"), {"main.cz:1:194 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is A", "main.cz:1:67 note: add : Nullish after the name, it is in the nullish module"}));
+}
+
+
+TEST_CASE("checker type as mut argument", "[checker]")
+{
+    CHECK(StringEq(check_errors("struct A { a: int; } proc f(mut a: int) { a = 1; } proc main() { f(mut A.a); f(A.a); }"), {"main.cz:1:72 'A' is a type, so it has no value", "main.cz:1:80 'f' modifies 'a', add mut before the argument", "main.cz:1:80 'A' is a type, so it has no value"}));
+    CHECK(StringEq(check_errors("struct A { a: int; } proc f<T>(mut a: T) { _ = a; } proc main() { f(mut A.a); f(A.a); }"), {"main.cz:1:73 'A' is a type, so it has no value", "main.cz:1:81 'A' is a type, so it has no value"}));
+}
+
+
+TEST_CASE("checker traits with auto", "[checker]")
+{
+    const std::string trait = "func main() {} trait A { func get(): #auto; }\n";
+    CHECK(StringEq(check_errors(trait + "struct B: A { b: int; func get(): int { return this.b; } } struct C: A { c: int; func get(): #auto { return this; } }"), {}));
+    CHECK(StringEq(check_errors(trait + "struct B: A { b: int; proc get() { } } struct C: A { c: int; func get() { } }"), {"main.cz:2:11 B doesn't satisfy A", "main.cz:2:28 note: 'get()' needs to be a func", "main.cz:2:28 note: 'get()' needs to return something", "main.cz:2:50 C doesn't satisfy A", "main.cz:2:67 note: 'get()' needs to return something"}));
+    CHECK(StringEq(check_errors(trait + "func f<T: A>(t: T): int { let x = t.get(); return x + 1; } struct B { b: string; func get(): string { return this.b; } } func g(b: B): int { return f(b); }"), {"main.cz:2:53 '+' needs the same type on both sides, but found string and i64", "main.cz:2:149 note: in 'f<B>' that is used here"}));
+}

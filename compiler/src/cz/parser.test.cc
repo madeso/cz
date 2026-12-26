@@ -388,7 +388,7 @@ TEST_CASE("parser pointer types", "[parser]")
         "(let a:A* (get b)) (= (get _) (> (< (get a) (* (get b) (get c))) (get d))))))"
     ));
     CHECK(StringEq(parse("func f(a: int?, b: int*??) {}").errors,
-        {"main.cz:1:14 Only pointers can be null, write &? or *? after the type", "main.cz:1:25 There can only be one ? after each & or *"}));
+        {"main.cz:1:14 Only pointers can be null, write &? or *? after the type", "main.cz:1:24 There can only be one ? after each & or *"}));
 }
 
 
@@ -463,7 +463,7 @@ TEST_CASE("parser for traits", "[parser]")
     CHECK(StringEq(parsed.ast, "(module (struct B<T: A<int> + C, U> (traits A<T> C) (extend D)) (union E<T: C> (X)) (export (trait A<T> (func get (params i:int) (returns T)) (proc static b (params)) (proc mut c (params mut x:Self)))) (func f<T: C> (params) ({})))"));
 
     CHECK(StringEq(parse("trait A { x: int; }").errors, {"main.cz:1:11 Expected func or proc in the trait but found 'x'"}));
-    CHECK(StringEq(parse("trait A { func f() {} func g(): #auto; func h([unused] a: int); func i(): bool #imply_after(return == true); }").errors, {"main.cz:1:16 'f' is in a trait, so it can't have a body", "main.cz:1:33 The types in a trait need to have a name", "main.cz:1:48 Attributes can't be used in a trait", "main.cz:1:80 State hints can't be used in a trait"}));
+    CHECK(StringEq(parse("trait A { func f() {} func g(): struct { x: int; }; func h([unused] a: int); func i(): bool #imply_after(return == true); }").errors, {"main.cz:1:16 'f' is in a trait, so it can't have a body", "main.cz:1:33 The types in a trait need to have a name", "main.cz:1:61 Attributes can't be used in a trait", "main.cz:1:93 State hints can't be used in a trait"}));
     CHECK(StringEq(parse("trait A<T: B> {}").errors, {"main.cz:1:12 The type parameters of a trait can't have traits"}));
     CHECK(StringEq(parse("struct A: B.C {}").errors, {"main.cz:1:11 Expected the name of a trait"}));
     CHECK(StringEq(parse("func f() { trait A {} }").errors, {"main.cz:1:12 Expected '}' after block but found 'trait'", "main.cz:1:23 Expected a declaration but found '}'"}));
@@ -521,4 +521,20 @@ TEST_CASE("parser errors in structs", "[parser]")
     CHECK(StringEq(parse("struct { func a(); func b(); export func c( { }").errors, {"main.cz:1:8 Expected struct name but found '{'", "main.cz:1:45 Expected parameter name but found '{'"}));
     CHECK(StringEq(parse("func f() { struct { func a(); } func c( { }").errors, {"main.cz:1:19 Expected struct name but found '{'", "main.cz:1:33 Expected '}' after block but found 'func'", "main.cz:1:41 Expected parameter name but found '{'"}));
     CHECK(StringEq(parse("struct A; func c( { }").errors, {"main.cz:1:9 Expected '{' or #extend after struct name but found ';'", "main.cz:1:19 Expected parameter name but found '{'"}));
+}
+
+
+TEST_CASE("parser nullish", "[parser]")
+{
+    CHECK(StringEq(parse_body("return a ?? b ?? c;"), "(return (?? (get a) (?? (get b) (get c))))"));
+    CHECK(StringEq(parse_body("return a + 1 ?? b == c |> $ ?? d;"), "(return (|> (?? (+ (get a) 1) (== (get b) (get c))) (?? $ (get d))))"));
+    CHECK(StringEq(parse_body("return a?.b.c(1)[2]?.d(3).e ?? 4;"), "(return (?? (?. (get a) (?. ([] (call (. (. ? b) c) 1) 2) (. (call (. ? d) 3) e))) 4))"));
+    CHECK(StringEq(parse_body("a?.b(); (a?.b).c(); a.b ??= c ?? d;"), "(expr (?. (get a) (call (. ? b)))) (expr (call (. (group (?. (get a) (. ? b))) c))) (??= (. (get a) b) (?? (get c) (get d)))"));
+    CHECK(StringEq(parse_body("return !a?.b ?? -c?.d;"), "(return (?? (! (?. (get a) (. ? b))) (- (?. (get c) (. ? d)))))"));
+    CHECK(StringEq(parse("func f() { let a: A*?=null; let b: A&?=null; }").errors, {}));
+
+    CHECK(StringEq(parse("func f() { return a && b ?? c; }").errors, {"main.cz:1:19 Add () around this, since it isn't clear if ?? or && is first"}));
+    CHECK(StringEq(parse("func f() { return a ?? b || c; }").errors, {"main.cz:1:24 Add () around this, since it isn't clear if ?? or || is first"}));
+    CHECK(StringEq(parse("func f() { return (a && b) ?? (b || c); }").errors, {}));
+    CHECK(StringEq(parse("func f() { return a?.; } func g() { return a?.[1]; } func h() { return a ?? ; } func i() { a ??= ; }").errors, {"main.cz:1:22 Expected field name after '?.' but found ';'", "main.cz:1:47 Expected field name after '?.' but found '['", "main.cz:1:77 Expected expression but found ';'", "main.cz:1:98 Expected expression but found ';'"}));
 }

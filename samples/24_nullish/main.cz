@@ -1,0 +1,107 @@
+from io import print;
+from memory import new, free, take;
+from nullish import Nullish;
+
+struct Engine { power: int; }
+
+struct Car
+{
+    name: string;
+    fuel: int;
+    engine: Engine&?;
+    towing: Car*?;
+
+    func range(from start: int): int { return start + this.fuel * 10; }
+    proc mut refuel(amount: int) { this.fuel += amount; }
+}
+
+// Both of these are easy to write without the operators, but the longer the chain is the more there is to check
+func power_of(car: Car*?): int
+{
+    return car?.towing?.engine?.power ?? car?.engine?.power ?? 0;
+}
+
+func last_of(car: Car*): Car*
+{
+    return car.towing ?? car;
+}
+
+proc ask(question: string): int
+{
+    print(question + " ");
+    return 100;
+}
+
+// A struct where some value means that there is nothing
+struct Setting: Nullish
+{
+    text: string;
+
+    func has_value(): bool { return this.text != ""; }
+    func get(): string { return this.text; }
+    proc mut set(value: string) { this.text = value; }
+}
+
+// Only needs what is in the trait
+func is_same<T: Nullish>(a: T, _ b: T): bool
+{
+    return a.has_value() == b.has_value();
+}
+
+func find_car(is_wanted: bool): Car&?
+{
+    if(is_wanted) { return new(Car{name: "found", fuel: 3, engine: null, towing: null}); }
+    return null;
+}
+
+proc pointers()
+{
+    var trailer = new(Car{name: "trailer", fuel: 0, engine: null, towing: null});
+    var truck = new(Car{name: "truck", fuel: 5, engine: new(Engine{power: 400}), towing: trailer});
+    let missing: Car*? = null;
+
+    print(f"power {power_of(truck)} {power_of(trailer)} {power_of(missing)}\n");
+    print(f"last {last_of(truck).name} {last_of(trailer).name} {(missing ?? truck).name}\n");
+
+    // the argument isn't evaluated if there is no car, and the right side isn't if there is one
+    let first = missing?.range(from: ask("never asked")) ?? ask("no car");
+    let second = truck.towing?.range(from: ask("start")) ?? ask("never asked");
+    print(f"\nrange {first} {second}\n");
+
+    // a statement does nothing if something is missing
+    var maybe: Car&? = null;
+    maybe?.refuel(1);
+    maybe ??= new(Car{name: "new", fuel: 1, engine: null, towing: null});
+    maybe?.refuel(1);
+    print(f"{maybe.name} {maybe.fuel}\n"); // it is known that it isn't null after ??=
+
+    // both sides give away a new value
+    var found = find_car(false) ?? find_car(true) ?? new(Car{name: "never used", fuel: 0, engine: null, towing: null});
+    print(f"{found.name}\n");
+
+    free(take(mut truck.engine));
+    print(f"power {power_of(truck)}\n");
+
+    free(move truck);
+    free(move trailer);
+    free(take(mut maybe.engine));
+    free(move maybe);
+    free(take(mut found.engine));
+    free(move found);
+}
+
+proc structs()
+{
+    var name = Setting{text: ""};
+    let color = Setting{text: "red"};
+    print(f"{name ?? color ?? "none"} {name ?? "none"} {is_same(name, color)}\n");
+    name ??= "volvo";
+    name ??= "saab";
+    print(f"{name ?? "none"}\n");
+}
+
+proc main()
+{
+    pointers();
+    structs();
+}

@@ -45,6 +45,7 @@ All of this works in the proof of concept compiler:
 
 - The functions need to have the same names, argument names and types, and the same `mut` and `move`. A `proc` in the trait can be a `func` in the struct, but not the other way around. The functions can also be `static`.
 - `Self` is the type that has the trait, as in `func copied(): Self;`.
+- A function in a trait that returns `#auto` can return anything, but it has to return something. Generic code can't know more about it, so what it does with the value is checked for each type.
 - `T: A + B` needs both traits.
 - The types in a trait are also used to find out what the other types are. In `last(Array ["a"])` it is `get` that says that `T` is `string`.
 - Unlike the rest of the {{<link "generic types.md">}}, code that uses a type parameter with a trait is checked even if nothing calls it, and it can only use the functions in the traits. A type parameter without a trait can still be used for anything, and is checked for each type.

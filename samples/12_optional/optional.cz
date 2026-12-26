@@ -1,5 +1,7 @@
+from nullish import Nullish;
+
 // The compiler knows nothing about this type, everything is described with state hints.
-export struct Optional<T>
+export struct Optional<T>: Nullish
 {
     data: enum union { None {}, Value { value: T } };
 

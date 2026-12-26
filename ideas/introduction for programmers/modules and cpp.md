@@ -33,7 +33,7 @@ proc main()
 - Two modules can't import each other.
 - Private things that never are used are warnings.
 
-There are only five modules in the standard library:
+There are only a few modules in the standard library:
 
 | Module | |
 | --- | --- |
@@ -42,6 +42,7 @@ There are only five modules in the standard library:
 | `memory` | `new`, `free` and `take` |
 | `array` | `Array` |
 | `dictionary` | `Dictionary` |
+| `nullish` | `Nullish`, the trait for `??` and `?.` |
 
 See {{<link "no include files.md">}}.
 

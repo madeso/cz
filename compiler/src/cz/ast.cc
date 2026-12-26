@@ -526,6 +526,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_nullishassign_statement(const NullishAssignStatement& x) override
+    {
+        return parenthesize("??=", {x.target->accept(this), x.value->accept(this)});
+    }
+
+    std::string
     on_assign_statement(const AssignStatement& x) override
     {
         return parenthesize(tokentype_to_string(x.op), {x.target->accept(this), x.value->accept(this)});
@@ -606,6 +612,21 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         return parenthesize("|>", {x.left->accept(this), x.right->accept(this)});
     }
+
+    std::string
+    on_nullish_expression(const NullishExpression& x) override
+    {
+        return parenthesize("??", {x.left->accept(this), x.right->accept(this)});
+    }
+
+    std::string
+    on_safeaccess_expression(const SafeAccessExpression& x) override
+    {
+        return parenthesize("?.", {x.object->accept(this), x.rest->accept(this)});
+    }
+
+    std::string on_nullishvalue_expression(const NullishValueExpression&) override { return "?"; }
+    std::string on_present_expression(const PresentExpression&) override { return "?"; }
 
     std::string
     on_variantname_expression(const VariantNameExpression& x) override
@@ -854,6 +875,49 @@ skip_grouping(const Expression& expression)
         ret = static_cast<const GroupingExpression*>(ret)->expression.get();
     }
     return *ret;
+}
+
+
+const Expression&
+skip_to_rest(const Expression& expression)
+{
+    const auto* ret = &skip_grouping(expression);
+    while(ret->get_type() == ExpressionType::safeaccess_expression)
+    {
+        ret = &skip_grouping(*static_cast<const SafeAccessExpression*>(ret)->rest);
+    }
+    return *ret;
+}
+
+
+std::shared_ptr<Statement>
+make_nullish_assign
+(
+    const Offset& offset, std::shared_ptr<Expression> target, const Offset& op_offset, std::shared_ptr<Expression> value,
+    const std::function<ExpressionId()>& new_expr, const std::function<StatementId()>& new_stmt
+)
+{
+    const auto make_call = [&](const std::string& function, std::vector<Argument> arguments) -> std::shared_ptr<Expression>
+    {
+        auto callee = std::make_shared<GetPropertyExpression>(target->offset, new_expr(), std::shared_ptr{target}, function, op_offset);
+        return std::make_shared<CallExpression>(offset, new_expr(), std::move(callee), std::move(arguments));
+    };
+    const auto make_if = [&](std::shared_ptr<Expression> left, std::shared_ptr<Expression> right, std::shared_ptr<Statement> then_branch) -> std::shared_ptr<Statement>
+    {
+        auto condition = std::make_shared<BinaryExpression>(target->offset, new_expr(), std::move(left), TokenType::EQUAL_EQUAL, op_offset, std::move(right));
+        return std::make_shared<IfStatement>(offset, new_stmt(), std::move(condition), std::move(then_branch), nullptr);
+    };
+
+    auto assign = std::make_shared<AssignStatement>(offset, new_stmt(), std::shared_ptr{target}, TokenType::EQUAL, std::shared_ptr{value}, nullptr);
+    auto for_pointer = make_if(std::shared_ptr{target}, std::make_shared<NullExpression>(op_offset, new_expr()), std::move(assign));
+
+    auto set = std::make_shared<ExpressionStatement>(offset, new_stmt(), make_call("set", {Argument{std::nullopt, std::nullopt, value}}));
+    auto for_struct = make_if(make_call("has_value", {}), std::make_shared<LiteralExpression>(op_offset, new_expr(), Literal{false}), std::move(set));
+
+    return std::make_shared<NullishAssignStatement>
+    (
+        offset, new_stmt(), std::move(target), op_offset, std::move(value), std::move(for_pointer), std::move(for_struct)
+    );
 }
 
 

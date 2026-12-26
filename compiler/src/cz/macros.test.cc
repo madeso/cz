@@ -264,3 +264,13 @@ TEST_CASE("macros are allowed to have errors", "[macros]")
     CHECK(count("#define @a(): Body { #emit { let x = ; } } func main() { @a; @a; }") == 1);
     CHECK(count("func main() { @a(; let x = @b; }") == 2);
 }
+
+
+TEST_CASE("macros with nullish", "[macros]")
+{
+    const std::string code =
+        "struct A { a: int; next: A*?; func f(b: int): int { return this.a + b; } }\n"
+        "#define @or(a: Expression, b: Expression<int>): Body { #emit { let x = #(a) ?? #(b); _ = x; } }\n";
+    CHECK(StringEq(check_errors(code + "func main() { let a: A*? = null; @or(a?.next?.f(1), a?.f(2) ?? 3); }"), {}));
+    CHECK(StringEq(check_errors(code + "func main() { let a: A*? = null; var b: A*? = a; b ??= a; @or(a?.g, 1); @both(a?.a ?? 1); } #define @both(x: Expression<int>): Body { #emit { let y = #(x) + #(x); _ = y; } }"), {"main.cz:3:158 'x' could be evaluated more than once", "main.cz:3:73 note: in '@both' that is used here", "main.cz:3:107 note: write #many before 'x' if that is ok", "main.cz:3:66 There is no field named 'g' in A"}));
+}

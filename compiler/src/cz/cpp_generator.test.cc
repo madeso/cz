@@ -851,3 +851,23 @@ TEST_CASE("cpp generator multiline code", "[cpp_generator]")
     CHECK(code.find("    {\n        if(true)\n        {\n\n            return;\n        }\n    }\n") != std::string::npos);
     CHECK(code.find("\n    R\"(\n    )\";\n") != std::string::npos);
 }
+
+
+TEST_CASE("cpp generator nullish", "[cpp_generator]")
+{
+    const Files files =
+    {
+        {"main.cz", "struct A { a: int; next: A*?; } func f(a: A*?): int { return a?.next?.a ?? 1; } proc g(mut a: A*?, b: A*) { a ??= b; } func main() {}"}
+    };
+    const auto checked = check_files(files);
+    CHECK(StringEq(checked.errors, {}));
+
+    // everything is only evaluated once, and a missing value goes to the end
+    const auto code = cz::generate_cpp(checked.checked, cz::DanglingPointers::ignore).back().content;
+    CHECK(code.find("[&]() -> std::int64_t { const auto cz_nullish_0 = a; if(cz_nullish_0 != nullptr) { const auto cz_nullish_7 = (*cz_nullish_0).next; if(cz_nullish_7 != nullptr) { auto&& cz_nullish_16 = (*cz_nullish_7).a; return cz_nullish_16; } } return std::int64_t{1}; }()") != std::string::npos);
+    CHECK(code.find("if((a == nullptr))") != std::string::npos);
+
+    // something that is freed isn't null
+    const auto safe = cz::generate_cpp(checked.checked).back().content;
+    CHECK(safe.find("cz_is_null(") != std::string::npos);
+}

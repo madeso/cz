@@ -839,6 +839,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::shared_ptr<const Local> local = nullptr; // only if the value could own something, then it is tracked like a variable
     };
     std::vector<Pipeline> pipelines; // the innermost is last
+
+    // for ?? and ?.
+    std::unordered_map<u64, Type> nullish_types; // from the object, the type when there is a value
+    std::map<std::string, Local> nullish_locals; // the structs that aren't in a variable
+    std::unordered_map<u64, Outcome> safe_outcomes; // from `a?.b`, true is when nothing is missing
+    std::unordered_set<const Expression*> changed_nullish; // a `a?.b` that should be changed, but there might be nothing to change
+    const Expression* missing_allowed = nullptr; // a `a?.b` that can have any type, since it is known what to do if it is missing
+
     std::size_t next_pipeline_id = 0;
 
     UnnamedCallsInModule unnamed;
@@ -1675,6 +1683,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 info->arguments = arguments;
                 info->hint_variables = &declaration.hint_variables;
                 info->kind = declaration.kind;
+                info->is_nullish = is_declared_as_nullish(declaration);
                 for(const auto& function: declaration.functions)
                 {
                     info->functions.emplace_back(MemberFunction{function.name, &function, nullptr, function.offset});
@@ -2203,6 +2212,31 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return ret;
     }
 
+    /// The trait that structs need to be used with `??` and `?.`
+    static bool
+    is_nullish_trait(const TraitInfo& info)
+    {
+        return info.checker->module.name == nullish_module_name && info.name == nullish_trait_name;
+    }
+
+    /// Is the trait written after the name of the struct?
+    bool
+    is_declared_as_nullish(const StructDeclaration& declaration)
+    {
+        return std::any_of(declaration.traits.begin(), declaration.traits.end(), [this](const TypeName& name)
+        {
+            const auto* info = find_symbol<TraitInfo>(name.name);
+            return info != nullptr && is_nullish_trait(*info);
+        });
+    }
+
+    static bool
+    is_nullish(const StructInfo& structure)
+    {
+        const auto* embedded = structure.find_embedded();
+        return structure.is_nullish || (embedded != nullptr && embedded->type.structure != nullptr && is_nullish(*embedded->type.structure));
+    }
+
     /// The function with the same name and argument names as in the trait
     FoundFunction
     find_same_function(const StructInfo& structure, const FunctionDeclaration& declaration) const
@@ -2364,8 +2398,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 }
             }
 
-            const auto return_type = expected.return_type ? resolve(*expected.return_type) : type_from_kind(TypeKind::nothing);
             const auto actual_return_type = find_return_type(function, offset);
+            if(is_returning_auto(expected))
+            {
+                if(actual_return_type.kind == TypeKind::nothing) { add(actual.offset, "needs to return something"); }
+                continue;
+            }
+            const auto return_type = expected.return_type ? resolve(*expected.return_type) : type_from_kind(TypeKind::nothing);
             if(is_same(return_type, actual_return_type) == false)
             {
                 const auto describe = [](const Type& x) { return x.kind == TypeKind::nothing ? std::string{"nothing"} : x.to_string(); };
@@ -2562,6 +2601,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     used.emplace_back(*trait);
                 }
             }
+            structure->is_nullish = std::any_of(used.begin(), used.end(), [](const UsedTrait& x) { return is_nullish_trait(*x.info); });
             add_trait_functions(structure, used);
         }
 
@@ -3310,6 +3350,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_constant(*static_cast<const LogicalExpression&>(expression).left);
             check_constant(*static_cast<const LogicalExpression&>(expression).right);
             break;
+        case ExpressionType::nullish_expression:
+        case ExpressionType::safeaccess_expression:
+        case ExpressionType::nullishvalue_expression:
+        case ExpressionType::present_expression:
+            reporter->error(expression.offset, "?? and ?. can't be used in a const");
+            break;
         case ExpressionType::pipeline_expression:
             check_constant(*static_cast<const PipelineExpression&>(expression).left);
             check_constant(*static_cast<const PipelineExpression&>(expression).right);
@@ -3522,6 +3568,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     declare_struct_functions(StructInfo* structure, const StructDeclaration& declaration, bool is_exported)
     {
+        structure->is_nullish = is_declared_as_nullish(declaration);
         for(const auto& x: declaration.functions)
         {
             auto* info = add_function(x, structure);
@@ -3630,7 +3677,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         info->type_arguments = std::move(arguments);
         info->error = x.syntax_error;
         auto* const old_failure = std::exchange(reporter->failure, &info->error);
-        info->return_type = resolve_return_type(x, structure != nullptr || info->type_arguments.empty() == false);
+        info->return_type = resolve_return_type(x, structure != nullptr || info->type_arguments.empty() == false, structure != nullptr && structure->is_placeholder);
 
         const auto check_is_proc = [&](const Offset& offset)
         {
@@ -4321,10 +4368,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         while(x->get_type() == ExpressionType::getproperty_expression || x->get_type() == ExpressionType::dereference_expression)
         {
-            const auto& object = x->get_type() == ExpressionType::getproperty_expression
+            const auto& object = skip_present(x->get_type() == ExpressionType::getproperty_expression
                 ? *static_cast<const GetPropertyExpression*>(x)->object
-                : *static_cast<const DereferenceExpression*>(x)->value;
-            const auto type = code->expression_types.at(object.uid.value);
+                : *static_cast<const DereferenceExpression*>(x)->value);
+            const auto known_type = code->expression_types.find(object.uid.value);
+            if(known_type == code->expression_types.end())
+            {
+                // the name of a type, that error is already reported
+                return;
+            }
+            const auto type = known_type->second;
             if(type.kind == TypeKind::pointer && is_not_null(object) == false && is_moved(object) == false)
             {
                 if(reporter->failure != nullptr && reporter->failure->has_value())
@@ -4660,6 +4713,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             forget_written(*static_cast<const AssignStatement&>(statement).target);
             if(const auto& set = static_cast<const AssignStatement&>(statement).set) { forget_changes(*set); }
             break;
+        case StatementType::nullishassign_statement:
+            // the one for structs changes the same things
+            forget_changes(*static_cast<const NullishAssignStatement&>(statement).for_pointer);
+            break;
         case StatementType::switch_statement:
             forget_changes(*static_cast<const SwitchStatement&>(statement).subject);
             for(const auto& c: static_cast<const SwitchStatement&>(statement).cases) { forget_changes_in(c.body); }
@@ -4686,6 +4743,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::variable_expression:
         case ExpressionType::type_expression:
         case ExpressionType::variantname_expression:
+        case ExpressionType::nullishvalue_expression:
+        case ExpressionType::present_expression:
+            break;
+        case ExpressionType::nullish_expression:
+            forget_changes(*static_cast<const NullishExpression&>(expression).left);
+            forget_changes(*static_cast<const NullishExpression&>(expression).right);
+            break;
+        case ExpressionType::safeaccess_expression:
+            forget_changes(*static_cast<const SafeAccessExpression&>(expression).object);
+            forget_changes(*static_cast<const SafeAccessExpression&>(expression).rest);
             break;
         case ExpressionType::placeholder_expression:
             if(code->moved_placeholders.contains(expression.uid.value)) { forget_written(expression); }
@@ -4793,6 +4860,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 path.insert(path.begin(), pointee_step);
                 x = &skip_grouping(*static_cast<const DereferenceExpression&>(*x).value);
+            }
+            else if(x->get_type() == ExpressionType::present_expression)
+            {
+                x = static_cast<const PresentExpression&>(*x).value.get();
+            }
+            else if(x->get_type() == ExpressionType::nullishvalue_expression)
+            {
+                x = &skip_to_rest(*static_cast<const NullishValueExpression&>(*x).object);
             }
             else
             {
@@ -4937,7 +5012,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     Type
-    resolve_return_type(const FunctionDeclaration& x, bool is_in_struct)
+    resolve_return_type(const FunctionDeclaration& x, bool is_in_struct, bool is_in_trait)
     {
         if(x.return_type.has_value() == false)
         {
@@ -4945,6 +5020,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         if(is_returning_auto(x))
         {
+            if(is_in_trait)
+            {
+                // it could be anything
+                return {};
+            }
             // decided when the body is checked
             if(x.body.has_value() == false && x.syntax_error.has_value() == false)
             {
@@ -5103,6 +5183,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto old_auto_return = std::exchange(auto_return, AutoReturn{});
         std::vector<std::map<std::string, Local>> old_scopes;
         std::vector<Pipeline> old_pipelines;
+        std::map<std::string, Local> old_nullish_locals;
+        auto old_nullish_types = std::exchange(nullish_types, {});
+        const auto* const old_missing_allowed = std::exchange(missing_allowed, nullptr);
         std::map<std::string, LocalType> old_local_types;
         const auto old_first_visible_scope = std::exchange(first_visible_scope, 0);
         const auto old_loops = std::exchange(loops, {});
@@ -5110,6 +5193,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         // swap, since there could be pointers to the locals
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
+        nullish_locals.swap(old_nullish_locals);
         local_types.swap(old_local_types);
 
         if(const auto found = local_types_from_member.find(info); found != local_types_from_member.end())
@@ -5191,6 +5275,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         switches = old_switches;
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
+        nullish_locals.swap(old_nullish_locals);
+        nullish_types = std::move(old_nullish_types);
+        missing_allowed = old_missing_allowed;
         local_types.swap(old_local_types);
         auto_return = old_auto_return;
         unused_value = old_unused_value;
@@ -5205,7 +5292,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     find_return_type(const FunctionInfo* function, const Offset& call)
     {
-        if(is_returning_auto(*function->declaration) == false)
+        const auto is_in_trait = function->structure != nullptr && function->structure->is_placeholder;
+        if(is_returning_auto(*function->declaration) == false || is_in_trait)
         {
             return function->return_type;
         }
@@ -5274,6 +5362,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     const Local*
     find_local_from(std::size_t first_scope, const std::string& name) const
     {
+        if(const auto nullish = nullish_locals.find(name); nullish != nullish_locals.end())
+        {
+            return &nullish->second;
+        }
         if(name.starts_with('$'))
         {
             const auto found = std::find_if(pipelines.begin(), pipelines.end(), [&name](const Pipeline& x) { return pipeline_state_name(x.id) == name; });
@@ -5383,6 +5475,32 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return type->second.kind == TypeKind::pointer ? type->second.pointer->type.structure : type->second.structure;
     }
 
+    /// The value that is used with `??` or `?.`, for the ones that aren't in a variable
+    static std::string
+    nullish_state_name(const Expression& object, bool is_from_get = false)
+    {
+        return fmt::format("$?{}{}", object.uid.value, is_from_get ? ".get()" : "");
+    }
+
+    bool
+    is_present_from_struct(const PresentExpression& x) const
+    {
+        const auto found = code->nullish_tests.find(static_cast<const NullishValueExpression&>(*x.value).object->uid.value);
+        return found != code->nullish_tests.end() && found->second == NullishTest::structure;
+    }
+
+    /// In `a?.b` this goes from the a that isn't null to the a that could be. Also goes through parentheses.
+    const Expression&
+    skip_present(const Expression& expression) const
+    {
+        const auto* x = &skip_grouping(expression);
+        while(x->get_type() == ExpressionType::present_expression && is_present_from_struct(static_cast<const PresentExpression&>(*x)) == false)
+        {
+            x = &skip_to_rest(*static_cast<const NullishValueExpression&>(*static_cast<const PresentExpression&>(*x).value).object);
+        }
+        return *x;
+    }
+
     std::optional<Place>
     find_place(const Expression& any_expression) const
     {
@@ -5441,6 +5559,24 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             return place;
         }
+        else if(expression.get_type() == ExpressionType::nullishvalue_expression)
+        {
+            const auto& object = *static_cast<const NullishValueExpression&>(expression).object;
+            const auto name = nullish_state_name(object);
+            const auto local = nullish_locals.find(name);
+            return local != nullish_locals.end() ? std::optional{Place{&local->second, name, {}}} : find_place(skip_to_rest(object));
+        }
+        else if(expression.get_type() == ExpressionType::present_expression)
+        {
+            const auto& present = static_cast<const PresentExpression&>(expression);
+            if(is_present_from_struct(present) == false)
+            {
+                return find_place(*present.value);
+            }
+            const auto name = nullish_state_name(*static_cast<const NullishValueExpression&>(*present.value).object, true);
+            const auto local = nullish_locals.find(name);
+            return local != nullish_locals.end() ? std::optional{Place{&local->second, name, {}}} : find_place(*present.get);
+        }
         else if(expression.get_type() == ExpressionType::index_expression)
         {
             const auto& get = static_cast<const IndexExpression&>(expression).get;
@@ -5479,7 +5615,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     const FieldInfo*
     find_let_in_place(const Expression& any_expression) const
     {
-        const auto& expression = skip_grouping(any_expression);
+        const auto& expression = skip_present(any_expression);
         if(expression.get_type() == ExpressionType::dereference_expression)
         {
             return find_let_in_place(*static_cast<const DereferenceExpression&>(expression).value);
@@ -5513,6 +5649,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         switch(expression.get_type())
         {
+        case ExpressionType::present_expression: return find_read_only_in_macro(*static_cast<const PresentExpression&>(expression).value);
+        case ExpressionType::nullishvalue_expression: return find_read_only_in_macro(skip_to_rest(*static_cast<const NullishValueExpression&>(expression).object));
         case ExpressionType::grouping_expression: return find_read_only_in_macro(*static_cast<const GroupingExpression&>(expression).expression);
         case ExpressionType::dereference_expression: return find_read_only_in_macro(*static_cast<const DereferenceExpression&>(expression).value);
         case ExpressionType::getproperty_expression: return find_read_only_in_macro(*static_cast<const GetPropertyExpression&>(expression).object);
@@ -5765,6 +5903,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error
             (
                 expression.offset,
+                skip_grouping(expression).get_type() == ExpressionType::present_expression
+                    ? fmt::format("get() returns a pointer that could be null too, write ({} ?? null) to handle both", source) :
                 place && is_in_collection(place->path)
                     ? fmt::format("'{}' could be null, store it in a variable and check that first", source)
                     : fmt::format("'{}' could be null, check that {} != null first", source, source)
@@ -6065,7 +6205,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_convertible(const Expression& expression, const Type& expected)
     {
-        const auto type = check(expression, expected);
+        convert(expression, check(expression, expected), expected);
+    }
+
+    /// The second part of check_convertible, when the type already is known
+    void
+    convert(const Expression& expression, const Type& type, const Type& expected)
+    {
         if(expected.is_error())
         {
             mark_as_dependent(expression);
@@ -6504,8 +6650,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto place = find_place(*x.value);
         if(place.has_value() == false)
         {
-            const auto is_const = skip_grouping(*x.value).get_type() == ExpressionType::variable_expression;
-            reporter->error(x.offset, is_const ? "A const can't be moved" : "Only variables can be moved, a new value doesn't need move");
+            const auto value_type = skip_grouping(*x.value).get_type();
+            reporter->error
+            (
+                x.offset,
+                value_type == ExpressionType::variable_expression ? "A const can't be moved" :
+                value_type == ExpressionType::safeaccess_expression ? "Something that could be missing can't be moved, check that first and use . instead of ?." :
+                "Only variables can be moved, a new value doesn't need move"
+            );
             return {};
         }
 
@@ -6683,6 +6835,312 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         state.forget({name});
         state.forget_moved({name});
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // ?? and ?.
+
+    /// Can the value be missing? Reports a error and returns nullopt if it can't.
+    std::optional<NullishTest>
+    find_nullish_test(const Expression& expression, const Type& type, const Offset& op_offset, std::string_view op)
+    {
+        if(type.is_nullable())
+        {
+            return NullishTest::pointer;
+        }
+        if(type.kind == TypeKind::structure && is_nullish(*type.structure))
+        {
+            return NullishTest::structure;
+        }
+        if(type.kind == TypeKind::nothing)
+        {
+            reporter->error(expression.offset, "This doesn't return a value");
+        }
+        else if(type.kind == TypeKind::pointer)
+        {
+            reporter->error(op_offset, fmt::format("{} can never be null, so {}", type.to_string(), op == "?." ? "use . instead of ?." : fmt::format("{} does nothing", op)));
+        }
+        else
+        {
+            reporter->error(op_offset, fmt::format("'{}' needs a pointer that can be null or a struct with the trait {}, but this is {}", op, nullish_trait_name, type.to_string()));
+            if(type.kind == TypeKind::structure && find_methods(*type.structure, "has_value").empty() == false)
+            {
+                reporter->note(type.structure->offset, fmt::format("add : {} after the name, it is in the {} module", nullish_trait_name, nullish_module_name));
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// Called when the object is checked, and before what uses the nullish value is. The states are for if there is a value or not.
+    /// If it isn't whole, then something before the last ?. in the object could also be what is missing.
+    std::optional<Outcome>
+    open_nullish(const Expression& object, const Type& type, NullishTest test, const Expression& has, bool is_whole, bool is_object)
+    {
+        const auto id = object.uid.value;
+        code->nullish_tests.insert_or_assign(id, test);
+        nullish_locals.erase(nullish_state_name(object));
+        const auto& value = skip_to_rest(object);
+        auto place = find_place(value);
+        const auto add_name = [&](const Type& local_type)
+        {
+            const auto name = nullish_state_name(object);
+            const auto local = nullish_locals.insert_or_assign(name, Local{LocalKind::pipeline_value, local_type, object.offset, false, std::nullopt, std::nullopt}).first;
+            assign_state({name}, &value);
+            place = Place{&local->second, name, {}};
+        };
+
+        if(test == NullishTest::pointer)
+        {
+            nullish_types[id] = make_pointer(type.pointer->type, type.pointer->is_owning, false);
+            if(place.has_value() == false && (is_object || type.is_view()))
+            {
+                // something else owns what it points to, or it is already a error, so it is fine to only look at things in it
+                add_name(nullish_types[id]);
+            }
+            auto ret = Outcome{state, state};
+            if(place)
+            {
+                const auto path = to_state_path(*place);
+                ret.when_true.learn(path, null_value, pointer_value_count, false);
+                if(is_whole) { ret.when_false.learn(path, null_value, pointer_value_count, true); }
+            }
+            return ret;
+        }
+
+        nullish_types[id] = type;
+        if(test == NullishTest::none)
+        {
+            return Outcome{state, state};
+        }
+
+        check_not_lost(value);
+        if(place.has_value() == false)
+        {
+            // it needs a name, or what has_value says would be forgotten
+            add_name(type);
+        }
+        const auto errors = reporter->errors;
+        const auto has_type = check(has, type_from_kind(TypeKind::boolean));
+        if(has_type.kind != TypeKind::boolean)
+        {
+            if(reporter->errors == errors && has_type.is_error() == false)
+            {
+                report_wrong_type(has, has_type, "bool from has_value()");
+            }
+            return std::nullopt;
+        }
+        return find_outcome(has);
+    }
+
+    /// The value isn't used any more
+    void
+    close_nullish(const Expression& object)
+    {
+        for(const auto& name: {nullish_state_name(object), nullish_state_name(object, true)})
+        {
+            state.forget({name});
+            state.forget_moved({name});
+        }
+    }
+
+    void
+    add_changed(const Expression& expression)
+    {
+        if(const auto& x = skip_grouping(expression); x.get_type() == ExpressionType::safeaccess_expression)
+        {
+            changed_nullish.insert(&x);
+        }
+    }
+
+    void
+    add_changed(const std::vector<Argument>& arguments)
+    {
+        for(const auto& argument: arguments)
+        {
+            if(argument.mut) { add_changed(*argument.value); }
+        }
+    }
+
+    Type
+    on_nullishvalue_expression(const NullishValueExpression& x) override
+    {
+        return nullish_types[x.object->uid.value];
+    }
+
+    Type
+    on_present_expression(const PresentExpression& x) override
+    {
+        const auto type = check_object(*x.value);
+        if(type.is_error() || is_present_from_struct(x) == false)
+        {
+            return type;
+        }
+        const auto ret = check(*x.get, std::nullopt);
+        if(ret.kind == TypeKind::nothing)
+        {
+            reporter->error(x.offset, "get() doesn't return a value");
+            return {};
+        }
+        const auto name = nullish_state_name(*static_cast<const NullishValueExpression&>(*x.value).object, true);
+        nullish_locals.erase(name);
+        if(ret.is_view() && find_place(*x.get).has_value() == false)
+        {
+            // the struct still owns what it points to, so it is fine to only look at things in it
+            nullish_locals.insert({name, Local{LocalKind::pipeline_value, ret, x.offset, false, std::nullopt, std::nullopt}});
+            assign_state({name}, x.get.get());
+        }
+        return ret;
+    }
+
+    Type
+    on_safeaccess_expression(const SafeAccessExpression& x) override
+    {
+        const auto is_missing_allowed = std::exchange(missing_allowed, nullptr) == &x;
+        if(changed_nullish.contains(&x))
+        {
+            reporter->error(x.op_offset, fmt::format("There could be nothing to change, check '{}' first and use . instead of ?.", source_of(*x.object)));
+            check(*x.object, std::nullopt);
+            return {};
+        }
+        const auto type = check_object(*x.object);
+        const auto test = type.is_error() ? std::nullopt : find_nullish_test(*x.object, type, x.op_offset, "?.");
+        if(test == NullishTest::pointer)
+        {
+            check_not_lost(*x.object);
+        }
+        const auto outcome = test ? open_nullish(*x.object, type, *test, *x.has, skip_grouping(*x.object).get_type() != ExpressionType::safeaccess_expression, true) : std::nullopt;
+        if(outcome.has_value() == false)
+        {
+            // still check the arguments
+            code->nullish_tests.erase(x.object->uid.value);
+            nullish_types[x.object->uid.value] = {};
+            check(*x.rest, std::nullopt);
+            return {};
+        }
+
+        state = outcome->when_true;
+        const auto is_nested = is_missing_allowed && x.rest->get_type() == ExpressionType::safeaccess_expression;
+        missing_allowed = is_nested ? x.rest.get() : nullptr;
+        const auto rest = check(*x.rest, std::nullopt);
+        missing_allowed = nullptr;
+        auto when_present = state;
+        auto when_missing = outcome->when_false;
+        if(const auto inner = is_nested ? safe_outcomes.find(x.rest->uid.value) : safe_outcomes.end(); inner != safe_outcomes.end())
+        {
+            when_present = inner->second.when_true;
+            when_missing = join_states(when_missing, inner->second.when_false);
+        }
+
+        auto ret = rest;
+        if(is_missing_allowed == false && rest.kind == TypeKind::pointer)
+        {
+            const auto is_new = rest.is_owner() && find_place(skip_casts(*x.rest)).has_value() == false;
+            ret = make_pointer(rest.pointer->type, is_new, true);
+            convert(*x.rest, rest, ret);
+        }
+        else if(is_missing_allowed == false && rest.is_error() == false && rest.kind != TypeKind::nothing)
+        {
+            reporter->error(x.offset, fmt::format("This could be missing and {} can't be null, write ({} ?? value) with the value to use then", rest.to_string(), source_of(x)));
+            ret = {};
+        }
+
+        state = join_states(when_present, when_missing);
+        safe_outcomes.insert_or_assign(x.uid.value, Outcome{std::move(when_present), std::move(when_missing)});
+        close_nullish(*x.object);
+        return ret;
+    }
+
+    Type
+    on_nullish_expression(const NullishExpression& x) override
+    {
+        const auto& left = skip_grouping(*x.left);
+        const auto is_safe = left.get_type() == ExpressionType::safeaccess_expression;
+        missing_allowed = is_safe ? &left : nullptr;
+        const auto type = check(*x.left, std::nullopt);
+        missing_allowed = nullptr;
+
+        auto when_present = state;
+        auto when_missing = state;
+        if(const auto safe = is_safe ? safe_outcomes.find(left.uid.value) : safe_outcomes.end(); safe != safe_outcomes.end())
+        {
+            when_present = safe->second.when_true;
+            when_missing = safe->second.when_false;
+        }
+
+        // `a?.b ?? c` is c both if a is missing and if b is
+        const auto is_always = is_safe && type.is_nullable() == false && type.kind != TypeKind::nothing && (type.kind != TypeKind::structure || is_nullish(*type.structure) == false);
+        const auto test =
+            type.is_error() ? std::nullopt :
+            is_always ? std::optional{NullishTest::none} :
+            find_nullish_test(*x.left, type, x.op_offset, "??");
+        state = when_present;
+        const auto outcome = test ? open_nullish(*x.left, type, *test, *x.has, true, false) : std::nullopt;
+        if(outcome.has_value() == false)
+        {
+            check(*x.right, std::nullopt);
+            return {};
+        }
+        when_missing = test == NullishTest::none ? when_missing : is_safe ? join_states(when_missing, outcome->when_false) : outcome->when_false;
+
+        state = outcome->when_true;
+        const auto ret = check_nullish_values(x, when_missing);
+        close_nullish(*x.left);
+        return ret;
+    }
+
+    /// Both sides need to have the same type, but if one of them is a pointer that could be null then so is the result.
+    Type
+    check_nullish_values(const NullishExpression& x, const State& when_missing)
+    {
+        const auto type = check(*x.present, std::nullopt);
+        if(type.is_error())
+        {
+            const auto when_present = std::exchange(state, when_missing);
+            check(*x.right, std::nullopt);
+            state = join_states(when_present, state);
+            return {};
+        }
+
+        const auto& value = *static_cast<const PresentExpression&>(*x.present).value;
+        const auto is_new = type.is_owner() && find_place(*x.present).has_value() == false;
+        if(is_new && is_present_from_struct(static_cast<const PresentExpression&>(*x.present)) == false)
+        {
+            code->moved_nullish.insert(value.uid.value);
+        }
+
+        if(type.kind != TypeKind::pointer)
+        {
+            check_not_copied(*x.present);
+            const auto when_present = std::exchange(state, when_missing);
+            check_stored(*x.right, type);
+            state = join_states(when_present, state);
+            return type;
+        }
+
+        const auto when_present = std::exchange(state, when_missing);
+        const auto right = check(*x.right, make_pointer(type.pointer->type, is_new, true));
+        if(right.is_error())
+        {
+            state = join_states(when_present, state);
+            return {};
+        }
+        if(is_new == false && type.is_owner() && right.is_owner() && find_place(skip_casts(*x.right)).has_value() == false && skip_grouping(*x.right).get_type() != ExpressionType::null_expression)
+        {
+            const auto source = source_of(*x.left);
+            reporter->error(x.left->offset, fmt::format("The right side of ?? gives away a pointer, but '{}' would still own the one to the left", source));
+            reporter->note(x.left->offset, fmt::format("write move {} to give it away", source));
+            state = join_states(when_present, state);
+            return {};
+        }
+        const auto is_nullable = type.is_nullable() || (right.is_nullable() && is_not_null(*x.right) == false);
+        const auto ret = make_pointer(type.pointer->type, is_new, is_nullable);
+        const auto errors = reporter->errors;
+        convert(*x.right, right, ret);
+        check_not_copied(*x.right);
+        const auto after_right = std::exchange(state, when_present);
+        convert(*x.present, type, ret);
+        state = join_states(state, after_right);
+        return reporter->errors > errors ? Type{} : ret;
     }
 
     Type
@@ -7770,6 +8228,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_call_expression(const CallExpression& x) override
     {
+        add_changed(x.arguments);
         const auto expected = expected_type;
         const auto* property = x.callee->get_type() == ExpressionType::getproperty_expression
             ? static_cast<const GetPropertyExpression*>(x.callee.get())
@@ -8163,6 +8622,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_unnamedcall_expression(const UnnamedCallExpression& x) override
     {
+        add_changed(x.arguments);
         reporter->mark_as_failed(describe_error(x.offset, "The function to call isn't decided"));
 
         const auto is_expected_known = expected_type && expected_type->is_error() == false;
@@ -8649,8 +9109,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             last = static_cast<const PipelineExpression*>(last)->right.get();
         }
 
+        if(last->get_type() == ExpressionType::safeaccess_expression)
+        {
+            // the value isn't used, so it doesn't matter if it is missing
+            missing_allowed = last == x.expression.get() ? last : nullptr;
+            last = &skip_to_rest(*last);
+        }
+
         unused_value = last;
         check(*x.expression, std::nullopt);
+        missing_allowed = nullptr;
         check_not_lost(*x.expression);
         unused_value = nullptr;
 
@@ -9135,6 +9603,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return;
         }
 
+        add_changed(*x.target);
+
         // assigning to a local variable isn't a use, but a mut parameter is visible to the caller
         const auto place = find_place(*x.target);
         const auto usage = place && place->root->kind != LocalKind::parameter ? place->root->usage : std::nullopt;
@@ -9198,6 +9668,50 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             check(*x.value, std::nullopt);
         }
+    }
+
+    void
+    on_nullishassign_statement(const NullishAssignStatement& x) override
+    {
+        const auto errors = reporter->errors;
+        const auto* root = &skip_grouping(*x.target);
+        while(root->get_type() == ExpressionType::getproperty_expression || root->get_type() == ExpressionType::dereference_expression)
+        {
+            root = &skip_grouping(root->get_type() == ExpressionType::getproperty_expression
+                ? *static_cast<const GetPropertyExpression*>(root)->object
+                : *static_cast<const DereferenceExpression*>(root)->value);
+        }
+        if(root->get_type() == ExpressionType::index_expression)
+        {
+            // the target is used twice, and the index could change something
+            reporter->error(x.op_offset, "'??=' can't be used with [], check the value and then set it");
+        }
+        add_changed(*x.target);
+        const auto type = check(*x.target, std::nullopt);
+        const auto kind = type.is_error() || reporter->errors > errors ? std::nullopt : find_nullish_test(*x.target, type, x.op_offset, "??=");
+        const auto has_set = [&]()
+        {
+            const auto found = find_methods(*type.structure, "set");
+            return std::any_of(found.begin(), found.end(), [](const FoundFunction& function)
+            {
+                const auto& parameters = function.member->declaration->parameters;
+                return parameters.size() == 1 && parameters[0].argument_name.empty();
+            });
+        };
+        if(kind == NullishTest::structure && has_set() == false)
+        {
+            reporter->error(x.op_offset, fmt::format("To use '??=', {} needs to have a proc mut set(_:)", type.to_string()));
+        }
+        if(kind.has_value() == false || reporter->errors > errors)
+        {
+            check(*x.value, std::nullopt);
+            return;
+        }
+        if(kind == NullishTest::structure)
+        {
+            code->struct_assigns.insert(x.uid.value);
+        }
+        check_statement(kind == NullishTest::structure ? *x.for_struct : *x.for_pointer);
     }
 
     void

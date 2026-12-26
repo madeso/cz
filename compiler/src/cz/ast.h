@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 
 #include "cz/program.h"
@@ -23,5 +24,17 @@ is_ignored(const AssignStatement& statement);
 /// Removes any parentheses around the expression.
 const Expression&
 skip_grouping(const Expression& expression);
+
+/// The last part of `a?.b?.c`, that is the value if nothing is missing. Other expressions are returned as they are.
+const Expression&
+skip_to_rest(const Expression& expression);
+
+/// `target ??= value`
+std::shared_ptr<Statement>
+make_nullish_assign
+(
+    const Offset& offset, std::shared_ptr<Expression> target, const Offset& op_offset, std::shared_ptr<Expression> value,
+    const std::function<ExpressionId()>& new_expr, const std::function<StatementId()>& new_stmt
+);
 
 }

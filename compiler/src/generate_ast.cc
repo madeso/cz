@@ -325,6 +325,42 @@ write_code
                 }
             },
             {
+                // `left ?? right`, the right side is only evaluated if there is nothing in the left
+                "Nullish",
+                {
+                    {"Expression", "left"},
+                    {"Offset", "op_offset"},
+                    {"Expression", "has"}, // `left.has_value()`, only used for structs
+                    {"Expression", "present"}, // the value if there is one
+                    {"Expression", "right"}
+                }
+            },
+            {
+                // `object?.rest`, nothing in the rest is evaluated if there is nothing in the object
+                "SafeAccess",
+                {
+                    {"Expression", "object"},
+                    {"Offset", "op_offset"},
+                    {"Expression", "has"}, // `object.has_value()`, only used for structs
+                    {"Expression", "rest"} // everything after the ?. where the object is a present expression
+                }
+            },
+            {
+                // The object in one of the two above, that already is evaluated. The object is shared with it.
+                "NullishValue",
+                {
+                    {"Expression", "object"}
+                }
+            },
+            {
+                // What is in a nullish value, when it is known that there is something. It is the same value for a pointer.
+                "Present",
+                {
+                    {"Expression", "value"}, // always a nullish value
+                    {"Expression", "get"} // `value.get()`, only used for structs
+                }
+            },
+            {
                 // `.name`, a variant to compare with
                 "VariantName",
                 {
@@ -529,6 +565,17 @@ write_code
                     {"TokenType", "op"},
                     {"Expression", "value"},
                     {"Expression", "set"} // null, or `object.set(index, value: value)` if the target is `object[index]`
+                }
+            },
+            {
+                // `target ??= value`, only one of the statements is used depending on the type
+                "NullishAssign",
+                {
+                    {"Expression", "target"},
+                    {"Offset", "op_offset"},
+                    {"Expression", "value"},
+                    {"Statement", "for_pointer"}, // `if(target == null) target = value;`
+                    {"Statement", "for_struct"} // `if(target.has_value() == false) target.set(value);`
                 }
             },
             {

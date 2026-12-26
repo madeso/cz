@@ -148,3 +148,9 @@ TEST_CASE("scanner raw strings", "[scanner]")
     CHECK(StringEq(scan("r\"\\\"").errors, {"main.cz:1:1 Unterminated string"}));
     CHECK(StringEq(scan("a r\"\"\"b\n\\\"\"\"").errors, {"main.cz:1:3 Unterminated string, there is no \"\"\" that ends it"}));
 }
+
+
+TEST_CASE("scanner nullish", "[scanner]")
+{
+    CHECK(StringEq(scan("a?.b ?? c ??= d *?= ???=").tokens, {"identifier \"a\"", "?. \"?.\"", "identifier \"b\"", "?? \"??\"", "identifier \"c\"", "??= \"??=\"", "identifier \"d\"", "* \"*\"", "? \"?\"", "= \"=\"", "?? \"??\"", "? \"?\"", "= \"=\"", "end of file \"\""}));
+}

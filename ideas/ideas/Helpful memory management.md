@@ -102,4 +102,4 @@ A `T*` can still be there after what it points to is freed, and this isn't found
 
 - Something that owns can't be given a name with `case X(name)`, use `case X:`.
 - A `T*` can only point to all of something on the heap, not to a field in it or to a local variable.
-- Values that could be missing without being on the heap still need something like `Optional<T>`. `int?` is a error, so `?` isn't the same as in C#, like in {{<link "Nullish coalescing operators.md">}}.
+- Values that could be missing without being on the heap still need something like `Optional<T>`. `int?` is a error, so `?` isn't the same as in C#. But `??` and `?.` can be used with both, see {{<link "Nullish coalescing operators.md">}}.

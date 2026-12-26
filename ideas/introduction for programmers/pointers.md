@@ -63,6 +63,53 @@ func first_value(node: Node*?): int
 
 `free` doesn't free what is inside of the thing that is freed, so forgetting to move `next` is a error. `take(mut node.next)`, also from `memory`, moves the pointer and leaves `null`.
 
+There are operators for when something could be missing:
+
+```c
+struct Train { cars: int; pulling: Train*?; proc mut add(count: int) { this.cars += count; } }
+
+func cars(train: Train*?): int
+{
+    let next = train?.pulling;       // null if there is no train, so this is a Train*?
+    _ = train?.cars;                 // error: a int can't be null
+    return next?.cars ?? train?.cars ?? 0;
+}
+
+proc trains()
+{
+    var train: Train&? = null;
+    train?.add(1);                   // does nothing
+    train ??= new(Train{cars: 1, pulling: null});
+    train.add(cars(train));          // it can't be null after ??=
+    free(move train);
+}
+```
+
+`a?.b.c()` skips everything after the `?.` if `a` is null, and the right side of `??` is only evaluated if it is needed. They also work with your own structs, if they follow the `Nullish` trait:
+
+```c
+from io import print;
+from nullish import Nullish;
+
+struct Setting: Nullish
+{
+    text: string;
+
+    func has_value(): bool { return this.text != ""; }
+    func get(): string { return this.text; }
+    proc mut set(value: string) { this.text = value; } // only needed for ??=
+}
+
+proc settings()
+{
+    var name = Setting{text: ""};
+    print(name ?? "none");
+    name ??= "cz";
+}
+```
+
+See {{<link "Nullish coalescing operators.md">}}.
+
 ## Pointers that don't own
 
 A `T&` can be used where a `T*` is needed. A `T*` can be copied and stored, so this is how something points to its parent:

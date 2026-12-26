@@ -65,11 +65,12 @@ forEachStmt    -> "for" "(" expression "each" IDENTIFIER ( "," IDENTIFIER )* ")"
 switchStmt     -> "switch" "(" expression ")" "{" case* "}" ;
 case           -> "case" IDENTIFIER ( "(" attributes* IDENTIFIER ")" )? ":" blockItem* ;
 returnStmt     -> "return" expression? ";" ;
-assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expression ";" ;
+assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "??=" ) expression ";" ;
 exprStmt       -> expression ";" ;
 
 expression     -> pipeline ;
-pipeline       -> logic_or ( "|>" logic_or )* ;
+pipeline       -> nullish ( "|>" nullish )* ;
+nullish        -> logic_or ( "??" nullish )? ; # && and || on either side needs ()
 logic_or       -> logic_and ( "||" logic_and )* ;
 logic_and      -> equality ( "&&" equality )* ;
 equality       -> comparison ( ( "!=" | "==" ) comparison )* ;
@@ -78,7 +79,7 @@ term           -> factor ( ( "-" | "+" ) factor )* ;
 factor         -> cast ( ( "/" | "*" | "%" ) cast )* ;
 cast           -> unary ( "#as" ( type | "#base" ) )* ;
 unary          -> ( "!" | "-" | "*" | "move" ) unary | call ;
-call           -> primary ( "(" arguments? ")" | "." IDENTIFIER | index )* ;
+call           -> primary ( "(" arguments? ")" | ( "." | "?." ) IDENTIFIER | index )* ;
 index          -> "[" ( expression ( "," expression )* ","? )? "]" ; # more or less than one value is only allowed after a #array type
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword

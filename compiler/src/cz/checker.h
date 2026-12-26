@@ -109,6 +109,14 @@ struct ResolvedHint
     const FunctionHint* declaration;
 };
 
+/// How to know if there is something in a value that is used with `??` or `?.`
+enum class NullishTest
+{
+    pointer, // it isn't null
+    structure, // `has_value()` returns true
+    none // it is after a `?.`, and there always is a value if that isn't missing
+};
+
 /// What the checker learned about a function, or all consts in a module. The maps are from the id of a expression/statement.
 struct CheckedCode
 {
@@ -131,6 +139,10 @@ struct CheckedCode
     // only for values that could own something
     std::unordered_set<u64> borrowing_pipelines; // the value still belongs to a variable
     std::unordered_set<u64> moved_placeholders; // that give the value away
+
+    std::unordered_map<u64, NullishTest> nullish_tests; // from the object in a nullish value
+    std::unordered_set<u64> moved_nullish; // the nullish values that are given away
+    std::unordered_set<u64> struct_assigns; // the `??=` that are for a struct
 
     /// Owning pointers that are used as a pointer that doesn't own anything, with the new type
     std::unordered_map<u64, Type> decays;

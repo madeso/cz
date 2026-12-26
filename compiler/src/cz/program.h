@@ -19,6 +19,10 @@ namespace cz
 /// Has the types for t-strings
 constexpr std::string_view template_module_name = "template";
 
+/// What has to be implemented to use `??` and `?.`
+constexpr std::string_view nullish_module_name = "nullish";
+constexpr std::string_view nullish_trait_name = "Nullish";
+
 struct ImportedName
 {
     std::vector<Attribute> attributes;

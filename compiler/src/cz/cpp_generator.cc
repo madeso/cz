@@ -123,6 +123,7 @@ add_includes(std::string* text, std::size_t position)
 
 std::string narrow_name(std::size_t id) { return fmt::format("cz_case_{}", id); }
 std::string pipeline_name(std::size_t id) { return fmt::format("cz_pipe_{}", id); }
+std::string nullish_name(const Expression& object) { return fmt::format("cz_nullish_{}", object.uid.value); }
 std::string subject_name(std::size_t id) { return fmt::format("cz_subject_{}", id); }
 std::string spread_name(std::size_t id) { return fmt::format("cz_spread_{}", id); }
 std::string value_name(std::size_t id) { return fmt::format("cz_value_{}", id); }
@@ -864,6 +865,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_expression_statement(const ExpressionStatement& x) override
     {
+        if(x.expression->get_type() == ExpressionType::safeaccess_expression)
+        {
+            out.line(fmt::format("{{ {} }}", generate_if_present(*x.expression, [this](const Expression& value) { return generate(value) + ";"; })));
+            return;
+        }
         out.line(generate(*x.expression) + ";");
     }
 
@@ -1064,6 +1070,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     }
 
     void
+    on_nullishassign_statement(const NullishAssignStatement& x) override
+    {
+        generate_statement(code->struct_assigns.contains(x.uid.value) ? *x.for_struct : *x.for_pointer);
+    }
+
+    void
     on_switch_statement(const SwitchStatement& x) override
     {
         const auto& info = code->switches.at(x.uid.value);
@@ -1242,6 +1254,20 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 const auto& x = static_cast<const PipelineExpression&>(expression);
                 return has_effect(*x.left) || has_effect(*x.right);
             }
+        case ExpressionType::nullish_expression:
+            {
+                const auto& x = static_cast<const NullishExpression&>(expression);
+                return has_effect(*x.left) || has_effect(*x.right);
+            }
+        case ExpressionType::safeaccess_expression:
+            {
+                const auto& x = static_cast<const SafeAccessExpression&>(expression);
+                return has_effect(*x.object) || has_effect(*x.rest);
+            }
+        case ExpressionType::nullishvalue_expression:
+            return code->moved_nullish.contains(expression.uid.value);
+        case ExpressionType::present_expression:
+            return has_effect(find_present(static_cast<const PresentExpression&>(expression)));
         case ExpressionType::structliteral_expression:
             {
                 const auto& x = static_cast<const StructLiteralExpression&>(expression);
@@ -1278,6 +1304,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             case ExpressionType::variable_expression:
             case ExpressionType::placeholder_expression:
                 return code->moved_placeholders.contains(x->uid.value) == false && code->changed_after.contains(expression.uid.value) == false;
+            case ExpressionType::nullishvalue_expression:
+                return code->moved_nullish.contains(x->uid.value) == false && code->changed_after.contains(expression.uid.value) == false;
+            case ExpressionType::present_expression:
+                x = &find_present(*static_cast<const PresentExpression*>(x));
+                break;
             case ExpressionType::grouping_expression:
                 x = static_cast<const GroupingExpression*>(x)->expression.get();
                 break;
@@ -1314,6 +1345,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 if(code->collections.contains(x->uid.value)) { return false; }
                 x = static_cast<const IndexExpression*>(x)->get.get();
                 break;
+            case ExpressionType::nullishvalue_expression: x = &skip_to_rest(*static_cast<const NullishValueExpression*>(x)->object); break;
+            case ExpressionType::present_expression: x = &find_present(*static_cast<const PresentExpression*>(x)); break;
             case ExpressionType::call_expression: return code->calls.at(x->uid.value)->is_returning_reference();
             default: return false;
             }
@@ -1490,6 +1523,84 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             capture, is_moved ? "" : "const ", type_name(type), is_borrowing ? "&" : "", pipeline_name(code->pipelines.at(x.uid.value)),
             type_name(code->expression_types.at(x.uid.value)), right, left
         );
+    }
+
+    /// The value, or for a struct the call to get
+    const Expression&
+    find_present(const PresentExpression& x) const
+    {
+        const auto& object = *static_cast<const NullishValueExpression&>(*x.value).object;
+        return code->nullish_tests.at(object.uid.value) == NullishTest::structure ? *x.get : *x.value;
+    }
+
+    /// Evaluates the value once, and runs the code if there is something in it
+    std::string
+    generate_if_not_missing(const Expression& object, const Expression& value, const Expression& has, const std::string& inside)
+    {
+        const auto variable = nullish_name(object);
+        const auto type = code->expression_types.at(value.uid.value);
+        // something that owns can't be copied, and a function in a struct doesn't change it
+        const auto* const keyword = type.is_view() ? "const auto" : "auto&&";
+        auto ret = fmt::format("{} {} = {}; ", keyword, variable, generate(value));
+        switch(code->nullish_tests.at(object.uid.value))
+        {
+        case NullishTest::none: return ret + inside;
+        case NullishTest::structure: return ret + fmt::format("if({}) {{ {} }}", generate(has), inside);
+        case NullishTest::pointer:
+            {
+                const auto is_using_function = dangling == DanglingPointers::stop && type.is_view();
+                const auto test = is_using_function ? fmt::format("!{}::cz_is_null({})", namespace_name(name), variable) : fmt::format("{} != nullptr", variable);
+                return ret + fmt::format("if({}) {{ {} }}", test, inside);
+            }
+        }
+        assert(false && "unhandled test");
+        return ret;
+    }
+
+    /// In `a?.b?.c` the code is for c, and it only runs if nothing is missing before it
+    std::string
+    generate_if_present(const Expression& expression, const std::function<std::string(const Expression&)>& generate_inside)
+    {
+        const auto& value = skip_grouping(expression);
+        if(value.get_type() != ExpressionType::safeaccess_expression)
+        {
+            return generate_inside(expression);
+        }
+        const auto& x = static_cast<const SafeAccessExpression&>(value);
+        return generate_if_not_missing(*x.object, *x.object, *x.has, generate_if_present(*x.rest, generate_inside));
+    }
+
+    std::string
+    on_nullish_expression(const NullishExpression& x) override
+    {
+        const auto code_if_present = generate_if_present(*x.left, [&](const Expression& value)
+        {
+            return generate_if_not_missing(*x.left, value, *x.has, fmt::format("return {};", generate(*x.present)));
+        });
+        return fmt::format("[&]() -> {} {{ {} return {}; }}()", type_name(code->expression_types.at(x.uid.value)), code_if_present, generate(*x.right));
+    }
+
+    std::string
+    on_safeaccess_expression(const SafeAccessExpression& x) override
+    {
+        const auto type = code->expression_types.at(x.uid.value);
+        const auto rest = generate(*x.rest);
+        const auto is_returning = type.kind != TypeKind::nothing;
+        const auto code_if_present = generate_if_not_missing(*x.object, *x.object, *x.has, fmt::format("{}{};", is_returning ? "return " : "", rest));
+        return fmt::format("[&]() -> {} {{ {}{} }}()", type_name(type), code_if_present, is_returning ? " return {};" : "");
+    }
+
+    std::string
+    on_nullishvalue_expression(const NullishValueExpression& x) override
+    {
+        const auto variable = nullish_name(*x.object);
+        return code->moved_nullish.contains(x.uid.value) ? fmt::format("std::move({})", variable) : variable;
+    }
+
+    std::string
+    on_present_expression(const PresentExpression& x) override
+    {
+        return generate(find_present(x));
     }
 
     std::string

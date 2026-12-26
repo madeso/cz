@@ -8,6 +8,7 @@
 
 #include <fmt/format.h>
 
+#include "cz/ast.h"
 #include "cz/errorhandler.h"
 #include "cz/format.h"
 #include "cz/printhandler.h"
@@ -422,7 +423,8 @@ struct Parser
         }
         if(x.return_type)
         {
-            check_type(*x.return_type);
+            // #auto only means that something is returned
+            if(x.return_type->kind != TypeNameKind::automatic) { check_type(*x.return_type); }
         }
         return is_ok;
     }
@@ -865,7 +867,7 @@ struct Parser
                 const auto is_owning = advance().type == TokenType::AMPERSAND;
                 type.pointers.emplace_back(PointerName{is_owning, match({TokenType::QUESTION})});
             }
-            else if(match({TokenType::QUESTION}))
+            else if(match({TokenType::QUESTION, TokenType::QUESTION_QUESTION}))
             {
                 error
                 (
@@ -2089,6 +2091,18 @@ struct Parser
             );
         }
 
+        if(match({TokenType::QUESTION_QUESTION_EQUAL}))
+        {
+            const auto op_offset = previous_offset();
+            auto value = parse_expression();
+            if(has_semicolon) { consume_semicolon("assignment"); }
+            return make_nullish_assign
+            (
+                offset_start_end(start, previous_offset()), std::move(expression), op_offset, std::move(value),
+                [this]() { return new_expr(); }, [this]() { return new_stmt(); }
+            );
+        }
+
         if(has_semicolon) { consume_semicolon("expression"); }
         return std::make_shared<ExpressionStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(expression));
     }
@@ -2106,11 +2120,11 @@ struct Parser
     std::shared_ptr<Expression>
     parse_pipeline()
     {
-        auto left = parse_or();
+        auto left = parse_nullish();
 
         while(match({TokenType::PIPE}))
         {
-            auto right = parse_or();
+            auto right = parse_nullish();
             const auto offset = offset_start_end(left->offset, right->offset);
 
             // `a |> f` is the same as `a |> f($)`
@@ -2160,6 +2174,50 @@ struct Parser
         }
 
         return left;
+    }
+
+    /// `a ?? b ?? c` is `a ?? (b ?? c)`
+    std::shared_ptr<Expression>
+    parse_nullish()
+    {
+        auto left = parse_or();
+        if(match({TokenType::QUESTION_QUESTION}) == false)
+        {
+            return left;
+        }
+        const auto op_offset = previous_offset();
+        auto right = parse_nullish();
+        for(const auto& side: {left, right})
+        {
+            if(side->get_type() == ExpressionType::logical_expression)
+            {
+                const auto op = tokentype_to_string(static_cast<const LogicalExpression&>(*side).op);
+                throw error(side->offset, fmt::format("Add () around this, since it isn't clear if ?? or {} is first", op));
+            }
+        }
+
+        const auto offset = offset_start_end(left->offset, right->offset);
+        auto [value, has] = make_nullish_value(left, op_offset);
+        auto present = make_present(std::move(value), op_offset);
+        return std::make_shared<NullishExpression>(offset, new_expr(), std::move(left), op_offset, std::move(has), std::move(present), std::move(right));
+    }
+
+    /// The value after it is evaluated, and the call that knows if there is something in it
+    std::pair<std::shared_ptr<Expression>, std::shared_ptr<Expression>>
+    make_nullish_value(const std::shared_ptr<Expression>& object, const Offset& op_offset)
+    {
+        const auto offset = object->offset;
+        std::shared_ptr<Expression> value = std::make_shared<NullishValueExpression>(offset, new_expr(), std::shared_ptr{object});
+        auto has = make_index_call("has_value", value, {}, op_offset, offset);
+        return {std::move(value), std::move(has)};
+    }
+
+    std::shared_ptr<Expression>
+    make_present(std::shared_ptr<Expression> value, const Offset& op_offset)
+    {
+        const auto offset = value->offset;
+        auto get = make_index_call("get", value, {}, op_offset, offset);
+        return std::make_shared<PresentExpression>(offset, new_expr(), std::move(value), std::move(get));
     }
 
     std::shared_ptr<Expression>
@@ -2261,8 +2319,13 @@ struct Parser
     std::shared_ptr<Expression>
     parse_call()
     {
-        auto expr = parse_primary();
+        return parse_after_value(parse_primary());
+    }
 
+    /// Everything that could be after a value, like the fields and calls in `value.field.call()`
+    std::shared_ptr<Expression>
+    parse_after_value(std::shared_ptr<Expression> expr)
+    {
         while(true)
         {
             if(match({TokenType::LEFT_PAREN}))
@@ -2282,6 +2345,18 @@ struct Parser
                 const auto name = is_keyword ? consume_word() : consume_name("Expected field name after '.'");
                 const auto offset = offset_start_end(expr->offset, name.offset);
                 expr = std::make_shared<GetPropertyExpression>(offset, new_expr(), std::move(expr), name.name, name.offset);
+            }
+            else if(match({TokenType::QUESTION_DOT}))
+            {
+                // all of the rest is skipped if there is nothing in it
+                const auto op_offset = previous_offset();
+                const auto name = consume_name("Expected field name after '?.'");
+                auto [value, has] = make_nullish_value(expr, op_offset);
+                auto present = make_present(std::move(value), op_offset);
+                const auto offset = offset_start_end(expr->offset, name.offset);
+                auto rest = parse_after_value(std::make_shared<GetPropertyExpression>(offset, new_expr(), std::move(present), name.name, name.offset));
+                const auto all = offset_start_end(expr->offset, previous_offset());
+                return std::make_shared<SafeAccessExpression>(all, new_expr(), std::move(expr), op_offset, std::move(has), std::move(rest));
             }
             else
             {

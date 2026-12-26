@@ -13,6 +13,7 @@
 
 #include <fmt/format.h>
 
+#include "cz/ast.h"
 #include "cz/errorhandler.h"
 #include "cz/printhandler.h"
 
@@ -106,6 +107,23 @@ for_each_child(const Expression& expression, const std::function<void(const std:
     case ExpressionType::pipeline_expression:
         add(static_cast<const PipelineExpression&>(expression).left);
         add(static_cast<const PipelineExpression&>(expression).right);
+        break;
+    case ExpressionType::nullish_expression:
+        {
+            const auto& x = static_cast<const NullishExpression&>(expression);
+            for(const auto& child: {x.left, x.has, x.present, x.right}) { add(child); }
+            break;
+        }
+    case ExpressionType::safeaccess_expression:
+        {
+            const auto& x = static_cast<const SafeAccessExpression&>(expression);
+            for(const auto& child: {x.object, x.has, x.rest}) { add(child); }
+            break;
+        }
+    case ExpressionType::nullishvalue_expression: add(static_cast<const NullishValueExpression&>(expression).object); break;
+    case ExpressionType::present_expression:
+        add(static_cast<const PresentExpression&>(expression).value);
+        add(static_cast<const PresentExpression&>(expression).get);
         break;
     case ExpressionType::grouping_expression: add(static_cast<const GroupingExpression&>(expression).expression); break;
     case ExpressionType::insert_expression: add(static_cast<const InsertExpression&>(expression).value); break;
@@ -219,6 +237,11 @@ find_children(const Statement& statement)
             add_expression(x.set);
             break;
         }
+    case StatementType::nullishassign_statement:
+        // the other statements only use these
+        add_expression(static_cast<const NullishAssignStatement&>(statement).target);
+        add_expression(static_cast<const NullishAssignStatement&>(statement).value);
+        break;
     case StatementType::switch_statement:
         add_expression(static_cast<const SwitchStatement&>(statement).subject);
         for(const auto& c: static_cast<const SwitchStatement&>(statement).cases) { add_all(c.body); }
@@ -1233,6 +1256,28 @@ struct Expander
             }
         case ExpressionType::insert_expression: return insert_expression(static_cast<const InsertExpression&>(*expression), environment);
         case ExpressionType::variable_expression: return new_expression<VariableExpression>(offset, find_name(static_cast<const VariableExpression&>(*expression).name, environment));
+        case ExpressionType::nullish_expression:
+            {
+                const auto& x = static_cast<const NullishExpression&>(*expression);
+                auto left = copy_child(x.left);
+                auto has = copy_child(x.has);
+                auto present = copy_child(x.present);
+                return new_expression<NullishExpression>(offset, std::move(left), find_offset(x.op_offset, environment), std::move(has), std::move(present), copy_child(x.right));
+            }
+        case ExpressionType::safeaccess_expression:
+            {
+                const auto& x = static_cast<const SafeAccessExpression&>(*expression);
+                auto object = copy_child(x.object);
+                auto has = copy_child(x.has);
+                return new_expression<SafeAccessExpression>(offset, std::move(object), find_offset(x.op_offset, environment), std::move(has), copy_child(x.rest));
+            }
+        case ExpressionType::nullishvalue_expression: return new_expression<NullishValueExpression>(offset, copy_child(static_cast<const NullishValueExpression&>(*expression).object));
+        case ExpressionType::present_expression:
+            {
+                const auto& x = static_cast<const PresentExpression&>(*expression);
+                auto value = copy_child(x.value);
+                return new_expression<PresentExpression>(offset, std::move(value), copy_child(x.get));
+            }
         case ExpressionType::type_expression: return new_expression<TypeExpression>(offset, copy_type(static_cast<const TypeExpression&>(*expression).type, environment));
         case ExpressionType::index_expression:
             {
@@ -1731,6 +1776,18 @@ struct Expander
                 auto target = copy_expression(x.target);
                 auto value = copy_expression(x.value);
                 add(new_statement<AssignStatement>(offset, std::move(target), x.op, std::move(value), copy_expression(x.set)));
+                break;
+            }
+        case StatementType::nullishassign_statement:
+            {
+                const auto& x = static_cast<const NullishAssignStatement&>(statement);
+                auto target = copy_expression(x.target);
+                auto value = copy_expression(x.value);
+                add(make_nullish_assign
+                (
+                    offset, std::move(target), find_offset(x.op_offset, environment), std::move(value),
+                    [this]() { return ExpressionId{module->module->next_expression_uid++}; }, [this]() { return StatementId{module->module->next_statement_uid++}; }
+                ));
                 break;
             }
         case StatementType::switch_statement:

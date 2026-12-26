@@ -1,0 +1,9 @@
+/// Something that could be missing. Structs with this can be used with `value ?? other` and `value?.field`, and with
+/// `value ??= other;` if there also is a `proc mut set(_:)`.
+export trait Nullish
+{
+    func has_value(): bool;
+
+    /// Only called if there is a value. This could be the value or a pointer to it.
+    func get(): #auto;
+}

@@ -195,7 +195,11 @@ struct Scanner
         case ';': add_token(TokenType::SEMICOLON);     break;
         case ':': add_token(TokenType::COLON);         break;
         case '$': add_token(TokenType::DOLLAR);        break;
-        case '?': add_token(TokenType::QUESTION);      break;
+        case '?':
+            if(match('.')) { add_token(TokenType::QUESTION_DOT); }
+            else if(match('?')) { add_token(match('=') ? TokenType::QUESTION_QUESTION_EQUAL : TokenType::QUESTION_QUESTION); }
+            else { add_token(TokenType::QUESTION); }
+            break;
 
         // always a keyword, so new ones can be added without breaking existing code
         case '#':
