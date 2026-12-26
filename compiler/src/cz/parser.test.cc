@@ -203,7 +203,7 @@ TEST_CASE("parser structs in functions", "[parser]")
         "(module (func f (params) (struct A x:int) (struct [(unused)] B) ({} (expr (call (get a))) (if (get b) ({})))) (func g (params) ({})))"));
     CHECK(StringEq(parse("func f() { enum union U { A, B { x: int } } [unused] enum union V { A } }").ast,
         "(module (func f (params) (union U A (B x:int)) (union [(unused)] V A) ({})))"));
-    CHECK(StringEq(parse("func f() { struct 1 {}").errors,
+    CHECK(StringEq(parse("func f() { struct 1 {} }").errors,
         {"main.cz:1:19 Expected struct name but found '1'"}));
     CHECK(StringEq(parse("func f() { export struct A {} }").errors,
         {"main.cz:1:12 Expected '}' after block but found 'export'", "main.cz:1:31 Expected a declaration but found '}'"}));
@@ -504,8 +504,21 @@ TEST_CASE("parser attributes after", "[parser]")
     CHECK(StringEq(parse("func f() { a = 1; #attribute [unused] b = ; #attribute [unused] c = ; }").errors, {"main.cz:1:19 #attribute has to be directly after a declaration that can have attributes", "main.cz:1:43 Expected expression but found ';'", "main.cz:1:69 Expected expression but found ';'"}));
     CHECK(StringEq(parse("func f(: int; #attribute [cpp(type: 1)] func g(): int { return ; } #attribute [a] func h( { }").errors, {"main.cz:1:8 Expected parameter name but found ':'", "main.cz:1:91 Expected parameter name but found '{'"}));
     CHECK(StringEq(parse("func f(); #attribute a func g(); #attribute [1] func h(); #attribute [cpp(type: a)] func i(").errors, {"main.cz:1:22 Expected '[' after #attribute but found 'a'", "main.cz:1:46 Expected attribute name but found '1'", "main.cz:1:81 Expected a string, number or bool but found 'a'", "main.cz:1:92 Expected parameter name but found end of file"}));
-    CHECK(StringEq(parse("struct A { func f(: int; #attribute [a] func g(); #attribute [1, b] func h(; } #attribute [b] func i(").errors, {"main.cz:1:19 Expected parameter name but found ':'", "main.cz:1:63 Expected attribute name but found '1'", "main.cz:1:76 Expected parameter name but found ';'", "main.cz:1:102 Expected parameter name but found end of file"}));
+    CHECK(StringEq(parse("struct A { func f(: int; #attribute [a] func g(); #attribute [1, b] func h(; } #attribute [b] func i(").errors, {"main.cz:1:19 Expected parameter name but found ':'", "main.cz:1:102 Expected parameter name but found end of file"}));
     CHECK(StringEq(parse("struct A { #attribute [a] x: int; }").errors, {"main.cz:1:12 Expected field name but found '#attribute'"}));
     CHECK(StringEq(parse("struct A { x: int; #attribute [a] }").errors, {"main.cz:1:20 Expected field name but found '#attribute'"}));
     CHECK(StringEq(parse("trait A { func f(); #attribute [a] func g(); }").errors, {"main.cz:1:33 Attributes can't be used in a trait"}));
+}
+
+TEST_CASE("parser errors in structs", "[parser]")
+{
+    // the functions in it aren't regular functions
+    CHECK(StringEq(parse("struct #array { [cpp(code: \"\")] func a(): int; proc b() { } } #attribute [a] func c( { }").errors, {"main.cz:1:15 Expected struct name but found '{'", "main.cz:1:86 Expected parameter name but found '{'"}));
+    CHECK(StringEq(parse("struct A { x int; func a() { } static func b() { } } func c( { }").errors, {"main.cz:1:14 Expected ':' after field name but found 'int'", "main.cz:1:62 Expected parameter name but found '{'"}));
+    CHECK(StringEq(parse("trait { func a(); } func c( { }").errors, {"main.cz:1:7 Expected trait name but found '{'", "main.cz:1:29 Expected parameter name but found '{'"}));
+    CHECK(StringEq(parse("func f() { struct { func a() { } } #attribute [a] let b = ; } func c( { }").errors, {"main.cz:1:19 Expected struct name but found '{'", "main.cz:1:59 Expected expression but found ';'", "main.cz:1:71 Expected parameter name but found '{'"}));
+    // no }
+    CHECK(StringEq(parse("struct { func a(); func b(); export func c( { }").errors, {"main.cz:1:8 Expected struct name but found '{'", "main.cz:1:45 Expected parameter name but found '{'"}));
+    CHECK(StringEq(parse("func f() { struct { func a(); } func c( { }").errors, {"main.cz:1:19 Expected struct name but found '{'", "main.cz:1:33 Expected '}' after block but found 'func'", "main.cz:1:41 Expected parameter name but found '{'"}));
+    CHECK(StringEq(parse("struct A; func c( { }").errors, {"main.cz:1:9 Expected '{' or #extend after struct name but found ';'", "main.cz:1:19 Expected parameter name but found '{'"}));
 }

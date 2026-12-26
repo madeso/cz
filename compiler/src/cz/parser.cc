@@ -135,7 +135,15 @@ struct Parser
         }
         else if(match({TokenType::STRUCT}))
         {
-            add_if_ok(&module->structs, parse_struct(std::move(attributes), is_exported));
+            const auto start = current;
+            try
+            {
+                add_if_ok(&module->structs, parse_struct(std::move(attributes), is_exported));
+            }
+            catch(const ParseError&)
+            {
+                if(skip_struct(start) == false) { throw; }
+            }
         }
         else if(match({TokenType::ENUM}))
         {
@@ -147,7 +155,15 @@ struct Parser
         }
         else if(match({TokenType::TRAIT}))
         {
-            add_if_ok(&module->traits, parse_trait(std::move(attributes), is_exported));
+            const auto start = current;
+            try
+            {
+                add_if_ok(&module->traits, parse_trait(std::move(attributes), is_exported));
+            }
+            catch(const ParseError&)
+            {
+                if(skip_struct(start) == false) { throw; }
+            }
         }
         else if(match({TokenType::HASH_DEFINE}))
         {
@@ -454,6 +470,36 @@ struct Parser
         }
         scan_errors.insert(scan_errors.begin(), field_errors.begin(), field_errors.end());
         return ret;
+    }
+
+    /// Continue after a struct or trait with a error, or the functions in it would look like regular functions.
+    /// Returns false if the end is missing, then it is only moved past those functions.
+    bool
+    skip_struct(std::size_t start)
+    {
+        // a missing ) is no reason to skip more
+        std::size_t braces = 0;
+        for(auto index = start; index < tokens.size(); index += 1)
+        {
+            const auto type = tokens[index].type;
+            if(type == TokenType::LEFT_BRACE) { braces += 1; }
+            if(type == TokenType::RIGHT_BRACE)
+            {
+                if(braces == 0) { break; }
+                braces -= 1;
+            }
+            if(braces == 0 && (type == TokenType::RIGHT_BRACE || type == TokenType::SEMICOLON))
+            {
+                current = index + 1;
+                skip_attributes_after();
+                return true;
+            }
+        }
+        while(is_at_declaration_or_end() == false || check(TokenType::FUNC) || check(TokenType::PROC))
+        {
+            advance();
+        }
+        return false;
     }
 
     /// Find the first token after the body, or after the ; if there is no body. Returns nullopt if a brace is missing.
@@ -1642,7 +1688,17 @@ struct Parser
         }
         if(match({TokenType::STRUCT}))
         {
-            return add_local_type(&local_structs, parse_struct(std::move(attributes), false));
+            const auto start = current;
+            try
+            {
+                return add_local_type(&local_structs, parse_struct(std::move(attributes), false));
+            }
+            catch(const ParseError&)
+            {
+                const auto message = last_error;
+                if(skip_struct(start) == false) { throw; }
+                return make_error_statement(message);
+            }
         }
         if(match({TokenType::ENUM}))
         {
