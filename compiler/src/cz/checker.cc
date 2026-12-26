@@ -84,7 +84,7 @@ struct TraitInfo
 /// Functions with the same name, but with different argument names
 using FunctionSymbols = std::vector<FunctionSymbol>;
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*, const MacroDeclaration*>;
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const EnumInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*, const MacroDeclaration*>;
 
 struct SymbolEntry
 {
@@ -415,6 +415,7 @@ struct Local
     std::optional<std::size_t> listed_usage = std::nullopt; // for the name in the innermost use section
     bool is_read_only_in_use = false; // it could be mutable outside of the use section
     bool is_moved_here = false; // is it a parameter that belongs to the function, or a value that belongs to the pipeline?
+    std::optional<ConstantValue> value = std::nullopt; // only for a const
 
     /// Is it a reference to something in the function that called this one?
     bool is_mutable_argument() const { return is_mutable && (kind == LocalKind::parameter || kind == LocalKind::this_parameter); }
@@ -450,6 +451,14 @@ is_overlapping(const Place& lhs, const Place& rhs)
 }
 
 
+/// The operators that can be used with a bitset
+bool
+is_bit_operator(TokenType op)
+{
+    return op == TokenType::BAR || op == TokenType::AMPERSAND || op == TokenType::CARET;
+}
+
+
 /// Can the expression be used as a strong string or bool?
 bool
 is_string_or_bool_literal(const Expression& expression)
@@ -466,6 +475,28 @@ is_string_or_bool_literal(const Expression& expression)
     }
     const auto& value = static_cast<const LiteralExpression&>(x).value;
     return std::holds_alternative<bool>(value) || std::holds_alternative<std::string>(value);
+}
+
+
+/// Is it a value like `.Name`, or a calculation with only those? Then the enum has to be known from somewhere else.
+bool
+needs_enum(const Expression& expression)
+{
+    const auto& x = skip_grouping(expression);
+    switch(x.get_type())
+    {
+    case ExpressionType::variantname_expression:
+        return true;
+    case ExpressionType::unary_expression:
+        return static_cast<const UnaryExpression&>(x).op == TokenType::TILDE && needs_enum(*static_cast<const UnaryExpression&>(x).right);
+    case ExpressionType::binary_expression:
+        {
+            const auto& binary = static_cast<const BinaryExpression&>(x);
+            return is_bit_operator(binary.op) && needs_enum(*binary.left) && needs_enum(*binary.right);
+        }
+    default:
+        return false;
+    }
 }
 
 
@@ -657,13 +688,24 @@ struct State
 };
 
 
-/// A loop around the current statement
+/// What #values needs to know about a switch
+struct SwitchValues
+{
+    Type type; // of the subject
+    bool is_default; // is this in the default case?
+    bool has_condition; // is there a #case?
+    const std::vector<ConstantValue>* tested;
+};
+
+
+/// A loop or switch around the current statement
 struct Loop
 {
     std::size_t first_scope; // the first scope that ends when the body does
     std::optional<Offset> owning; // the container, if the loop owns the values in it
     State after_break;
-    State after_continue;
+    State after_continue; // never used for a switch
+    std::optional<SwitchValues> switch_values = std::nullopt; // only for a switch
 };
 
 
@@ -806,7 +848,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::optional<u64> current_statement;
     std::optional<Type> expected_type; // input to the expression visitors
     std::vector<Loop> loops; // the loops around the current statement
-    std::size_t switches = 0; // the number of them around the current statement
 
     State state; // what is known now
     std::vector<StatePath>* written_paths = nullptr; // if set, forget_changes only finds what is changed
@@ -1325,6 +1366,146 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return result->unions.back().get();
     }
 
+    // --------------------------------------------------------------------------------------------
+    // enums
+
+    EnumInfo*
+    add_enum(const EnumDeclaration& x, std::string generated_name = "")
+    {
+        result->enums.emplace_back(std::make_unique<EnumInfo>(EnumInfo{result->module->name, x.name, x.offset, std::move(generated_name), x.is_bitset}));
+        auto* info = result->enums.back().get();
+
+        if(x.size)
+        {
+            const auto size = find_builtin_type(x.size->name);
+            if(size && size->is_int()) { info->size = size->kind; }
+            else { reporter->error(x.size->offset, fmt::format("The values in a enum can only be i32 or i64, not {}", x.size->name)); }
+        }
+        if(x.values.empty())
+        {
+            reporter->error(x.offset, "A enum needs to have at least one value");
+        }
+
+        for(const auto& value: x.values)
+        {
+            if(const auto* other = info->find_value(value.name))
+            {
+                reporter->error(value.offset, fmt::format("There is already a value named '{}'", value.name));
+                reporter->note(other->offset, "declared here");
+                continue;
+            }
+            // something that is wrong still has to be possible to use
+            info->values.emplace_back(EnumValueInfo{value.name, value.offset, find_enum_value(value, *info).value_or(0)});
+        }
+        return info;
+    }
+
+    /// Reports the error if there is one
+    std::optional<i64>
+    find_enum_value(const EnumValueDeclaration& x, const EnumInfo& info)
+    {
+        const auto& offset = x.value != nullptr ? x.value->offset : x.offset;
+        const auto ret = x.value != nullptr ? evaluate_enum_value(*x.value, info) : count_enum_value(info);
+        if(ret.has_value() == false)
+        {
+            if(x.value == nullptr) { reporter->error(offset, fmt::format("There is no value after the one before it that fits in {}", type_from_kind(info.size).to_string())); }
+            return std::nullopt;
+        }
+        if(is_in_range(*ret, info.size) == false)
+        {
+            reporter->error(offset, fmt::format("{} doesn't fit in {}", *ret, type_from_kind(info.size).to_string()));
+            return std::nullopt;
+        }
+        if(info.is_bitset && *ret < 0)
+        {
+            reporter->error(offset, "The values in a bitset can't be negative");
+            return std::nullopt;
+        }
+        return ret;
+    }
+
+    static bool
+    is_in_range(i64 value, TypeKind size)
+    {
+        return size != TypeKind::i32 || (value >= std::numeric_limits<std::int32_t>::min() && value <= std::numeric_limits<std::int32_t>::max());
+    }
+
+    /// One more than the last value, or the first bit after all bits that are used so far.
+    static std::optional<i64>
+    count_enum_value(const EnumInfo& info)
+    {
+        if(info.is_bitset == false)
+        {
+            return info.values.empty() ? 0 : calculate(TokenType::PLUS, info.values.back().value, 1);
+        }
+        i64 steps = 0;
+        for(auto rest = info.mask(); rest > 0; rest >>= 1)
+        {
+            steps += 1;
+        }
+        const auto ret = calculate(TokenType::SHIFT_LEFT, 1, steps);
+        return ret && is_in_range(*ret, info.size) ? ret : std::nullopt;
+    }
+
+    std::optional<i64>
+    evaluate_enum_value(const Expression& expression, const EnumInfo& info)
+    {
+        switch(expression.get_type())
+        {
+        case ExpressionType::grouping_expression:
+            return evaluate_enum_value(*static_cast<const GroupingExpression&>(expression).expression, info);
+        case ExpressionType::literal_expression:
+            if(const auto* value = std::get_if<u64>(&static_cast<const LiteralExpression&>(expression).value))
+            {
+                if(*value <= static_cast<u64>(std::numeric_limits<i64>::max())) { return static_cast<i64>(*value); }
+                reporter->error(expression.offset, fmt::format("{} doesn't fit in i64", *value));
+                return std::nullopt;
+            }
+            break;
+        case ExpressionType::variable_expression:
+            {
+                const auto& name = static_cast<const VariableExpression&>(expression).name;
+                if(const auto* value = info.find_value(name)) { return value->value; }
+                reporter->error(expression.offset, fmt::format("There is no value named '{}' before this in '{}'", name, info.name));
+                return std::nullopt;
+            }
+        case ExpressionType::unary_expression:
+            {
+                const auto& x = static_cast<const UnaryExpression&>(expression);
+                if(x.op == TokenType::BANG) { break; }
+                const auto value = evaluate_enum_value(*x.right, info);
+                if(value.has_value() == false) { return std::nullopt; }
+                // the bits that aren't in the value are the same as the ones in -1 without them
+                return x.op == TokenType::MINUS ? calculate_enum_value(TokenType::MINUS, 0, *value, x.offset) : *value ^ -1;
+            }
+        case ExpressionType::binary_expression:
+            {
+                const auto& x = static_cast<const BinaryExpression&>(expression);
+                const auto left = evaluate_enum_value(*x.left, info);
+                const auto right = left ? evaluate_enum_value(*x.right, info) : std::nullopt;
+                return right ? calculate_enum_value(x.op, *left, *right, x.op_offset) : std::nullopt;
+            }
+        default:
+            break;
+        }
+        reporter->error(expression.offset, "Only ints and the names of values before this can be used here");
+        return std::nullopt;
+    }
+
+    std::optional<i64>
+    calculate_enum_value(TokenType op, i64 left, i64 right, const Offset& offset)
+    {
+        const auto ret = calculate(op, left, right);
+        if(ret.has_value() == false)
+        {
+            const auto is_comparison = op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL || op == TokenType::LESS
+                || op == TokenType::LESS_EQUAL || op == TokenType::GREATER || op == TokenType::GREATER_EQUAL;
+            const auto name = tokentype_to_string(op);
+            reporter->error(offset, is_comparison ? fmt::format("'{}' doesn't return a int", name) : fmt::format("The result of '{}' isn't a int that fits in i64", name));
+        }
+        return ret;
+    }
+
     // the infos that belong to the declarations in the module
     std::vector<std::pair<StructInfo*, const StructDeclaration*>> declared_structs;
     std::vector<std::pair<UnionInfo*, const UnionDeclaration*>> declared_unions;
@@ -1435,6 +1616,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             declare_type(typedef_kind(x), x.name, x.offset, add_typedef(x, false), x.is_exported, check_attributes(x.attributes));
         }
 
+        for(const auto& x: module.enums)
+        {
+            auto* info = add_enum(x);
+            if(declare_type("enum", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes)) == false)
+            {
+                info->generated_name = new_type_name("enum", x.name);
+            }
+        }
+
         for(const auto& x: module.traits)
         {
             traits.emplace_back(std::make_unique<TraitInfo>(TraitInfo{x.name, x.offset, this, &x}));
@@ -1522,6 +1712,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(type.strong != nullptr) { add(type.strong->module_name); }
         if(type.structure != nullptr) { add(type.structure->module_name); }
         if(type.onion != nullptr) { add(type.onion->module_name); }
+        if(type.enumeration != nullptr) { add(type.enumeration->module_name); }
         return type.pointer != nullptr ? std::max(ret, find_order(type.pointer->type)) : ret;
     }
 
@@ -2913,9 +3104,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(declaration.kind == StructKind::dictionary)
             {
                 collection.key = key;
-                if(key.is_error() == false && key.is_number() == false && key.kind != TypeKind::string && key.kind != TypeKind::boolean)
+                if(key.is_error() == false && key.is_number() == false && key.kind != TypeKind::string && key.kind != TypeKind::boolean && key.kind != TypeKind::enumeration)
                 {
-                    reporter->error(declaration.offset, fmt::format("Only numbers, strings and bools can be keys, not {}", key.to_string()));
+                    reporter->error(declaration.offset, fmt::format("Only numbers, strings, bools and enums can be keys, not {}", key.to_string()));
                 }
             }
             else if(key.is_error() == false && key != type_from_kind(TypeKind::i64))
@@ -3053,6 +3244,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(const auto builtin = find_builtin_type(type.name)) { return *builtin; }
         if(const auto* structure = find_symbol<StructInfo>(type.name)) { return type_from_struct(structure); }
         if(const auto* onion = find_symbol<UnionInfo>(type.name)) { return type_from_union(onion); }
+        if(const auto* enumeration = find_symbol<EnumInfo>(type.name)) { return type_from_enum(enumeration); }
         if(const auto* info = find_symbol<TypedefInfo>(type.name)) { return resolve_typedef(info, type.offset); }
 
         if(find_symbol<TraitInfo>(type.name) != nullptr)
@@ -3110,6 +3302,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(can_declare_local_type(x.name, x.offset))
             {
                 add_local_type(typedef_kind(x), x.name, x.offset, add_typedef(x, true), check_attributes(x.attributes));
+            }
+        }
+
+        for(const auto& x: function.enums)
+        {
+            if(can_declare_local_type(x.name, x.offset))
+            {
+                add_local_type("enum", x.name, x.offset, add_enum(x, new_type_name("enum", x.name)), check_attributes(x.attributes));
             }
         }
 
@@ -3279,10 +3479,108 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             result->consts.emplace_back(std::make_unique<ConstInfo>(ConstInfo{result->module->name, &x, type, std::move(error)}));
             auto* info = result->consts.back().get();
+            info->value = evaluate_constant(*x.initializer);
             info->is_duplicate = declare_symbol
             (
                 "const", x.name, x.name_offset, info, declaration.is_exported, check_attributes(x.attributes)
             ) == false;
+        }
+    }
+
+    /// The value of a expression that already is checked, or nullopt if it isn't known while compiling.
+    std::optional<ConstantValue>
+    evaluate_constant(const Expression& expression)
+    {
+        const auto found_type = code->expression_types.find(expression.uid.value);
+        const auto type = found_type != code->expression_types.end() ? found_type->second : Type{};
+        const auto to_value = [&type](const std::optional<i64>& value) -> std::optional<ConstantValue>
+        {
+            const auto size = type.kind == TypeKind::enumeration ? type.enumeration->size : type.kind;
+            const auto is_ok = value && (type.is_int() || type.kind == TypeKind::enumeration) && is_in_range(*value, size);
+            return is_ok ? std::optional<ConstantValue>{*value} : std::nullopt;
+        };
+        switch(expression.get_type())
+        {
+        case ExpressionType::grouping_expression:
+            return evaluate_constant(*static_cast<const GroupingExpression&>(expression).expression);
+        case ExpressionType::as_expression:
+            return evaluate_constant(*static_cast<const AsExpression&>(expression).value);
+        case ExpressionType::literal_expression:
+            {
+                const auto& value = static_cast<const LiteralExpression&>(expression).value;
+                if(const auto* boolean = std::get_if<bool>(&value)) { return *boolean; }
+                if(const auto* text = std::get_if<std::string>(&value)) { return *text; }
+                const auto* number = std::get_if<u64>(&value);
+                return number != nullptr && *number <= static_cast<u64>(std::numeric_limits<i64>::max()) ? to_value(static_cast<i64>(*number)) : std::nullopt;
+            }
+        case ExpressionType::variantname_expression:
+        case ExpressionType::getproperty_expression:
+            {
+                const auto found = code->enum_values.find(expression.uid.value);
+                return found != code->enum_values.end() ? std::optional<ConstantValue>{found->second} : std::nullopt;
+            }
+        case ExpressionType::variable_expression:
+            {
+                const auto& name = static_cast<const VariableExpression&>(expression).name;
+                if(const auto* local = find_local(name)) { return local->value; }
+                const auto* constant = find_symbol<ConstInfo>(name);
+                return constant != nullptr ? constant->value : std::nullopt;
+            }
+        case ExpressionType::unary_expression:
+            {
+                const auto& x = static_cast<const UnaryExpression&>(expression);
+                if(x.op == TokenType::MINUS && x.right->get_type() == ExpressionType::literal_expression)
+                {
+                    // the smallest int doesn't fit without the minus
+                    const auto* number = std::get_if<u64>(&static_cast<const LiteralExpression&>(*x.right).value);
+                    const auto is_smallest = number != nullptr && *number == static_cast<u64>(std::numeric_limits<i64>::max()) + 1;
+                    if(is_smallest) { return to_value(std::numeric_limits<i64>::min()); }
+                }
+                const auto value = evaluate_constant(*x.right);
+                const auto* boolean = value ? std::get_if<bool>(&*value) : nullptr;
+                const auto* number = value ? std::get_if<i64>(&*value) : nullptr;
+                if(x.op == TokenType::BANG && boolean != nullptr) { return *boolean == false; }
+                if(x.op == TokenType::MINUS && number != nullptr) { return to_value(calculate(TokenType::MINUS, 0, *number)); }
+                if(x.op == TokenType::TILDE && number != nullptr && type.is_bitset()) { return to_value(type.enumeration->mask() & ~*number); }
+                return std::nullopt;
+            }
+        case ExpressionType::binary_expression:
+            {
+                const auto& x = static_cast<const BinaryExpression&>(expression);
+                const auto left = evaluate_constant(*x.left);
+                const auto right = left ? evaluate_constant(*x.right) : std::nullopt;
+                if(right.has_value() == false) { return std::nullopt; }
+                if(x.op == TokenType::EQUAL_EQUAL) { return *left == *right; }
+                if(x.op == TokenType::BANG_EQUAL) { return *left != *right; }
+                if(const auto* text = std::get_if<std::string>(&*left); text != nullptr && x.op == TokenType::PLUS && std::holds_alternative<std::string>(*right))
+                {
+                    return *text + std::get<std::string>(*right);
+                }
+                if(std::holds_alternative<i64>(*left) && std::holds_alternative<i64>(*right))
+                {
+                    const auto lhs = std::get<i64>(*left);
+                    const auto rhs = std::get<i64>(*right);
+                    switch(x.op)
+                    {
+                    case TokenType::LESS: return lhs < rhs;
+                    case TokenType::LESS_EQUAL: return lhs <= rhs;
+                    case TokenType::GREATER: return lhs > rhs;
+                    case TokenType::GREATER_EQUAL: return lhs >= rhs;
+                    default: return to_value(calculate(x.op, lhs, rhs));
+                    }
+                }
+                return std::nullopt;
+            }
+        case ExpressionType::logical_expression:
+            {
+                const auto& x = static_cast<const LogicalExpression&>(expression);
+                const auto left = evaluate_constant(*x.left);
+                const auto right = left ? evaluate_constant(*x.right) : std::nullopt;
+                if(right.has_value() == false || std::holds_alternative<bool>(*left) == false || std::holds_alternative<bool>(*right) == false) { return std::nullopt; }
+                return x.op == TokenType::AND ? std::get<bool>(*left) && std::get<bool>(*right) : std::get<bool>(*left) || std::get<bool>(*right);
+            }
+        default:
+            return std::nullopt;
         }
     }
 
@@ -3362,6 +3660,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             break;
         case ExpressionType::variantname_expression:
         case ExpressionType::type_expression:
+        case ExpressionType::values_expression:
             break;
         case ExpressionType::index_expression:
             if(code->collections.contains(expression.uid.value) == false)
@@ -3492,6 +3791,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(x->parent == nullptr && x->generated_name.empty()) { add_other(x->name, x->offset); }
         }
         for(const auto& x: result->unions)
+        {
+            if(x->generated_name.empty()) { add_other(x->name, x->offset); }
+        }
+        for(const auto& x: result->enums)
         {
             if(x->generated_name.empty()) { add_other(x->name, x->offset); }
         }
@@ -4719,7 +5022,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             break;
         case StatementType::switch_statement:
             forget_changes(*static_cast<const SwitchStatement&>(statement).subject);
-            for(const auto& c: static_cast<const SwitchStatement&>(statement).cases) { forget_changes_in(c.body); }
+            for(const auto& c: static_cast<const SwitchStatement&>(statement).cases)
+            {
+                for(const auto& label: c.labels)
+                {
+                    // the value of a case can't change anything, and could be the name of a variant
+                    if(label.kind == SwitchLabelKind::condition) { forget_changes(*label.value); }
+                }
+                forget_changes_in(c.body);
+            }
             break;
         }
     }
@@ -4743,6 +5054,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::variable_expression:
         case ExpressionType::type_expression:
         case ExpressionType::variantname_expression:
+        case ExpressionType::values_expression:
         case ExpressionType::nullishvalue_expression:
         case ExpressionType::present_expression:
             break;
@@ -5189,7 +5501,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::map<std::string, LocalType> old_local_types;
         const auto old_first_visible_scope = std::exchange(first_visible_scope, 0);
         const auto old_loops = std::exchange(loops, {});
-        const auto old_switches = std::exchange(switches, 0);
         // swap, since there could be pointers to the locals
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
@@ -5272,7 +5583,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         errors_before = old_errors_before + (reporter->errors - errors_before);
         first_visible_scope = old_first_visible_scope;
         loops = old_loops;
-        switches = old_switches;
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
         nullish_locals.swap(old_nullish_locals);
@@ -6328,6 +6638,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(x.strong != nullptr) { return &x.strong->offset; }
             if(x.kind == TypeKind::structure) { return &x.structure->offset; }
             if(x.kind == TypeKind::onion) { return &x.onion->offset; }
+            if(x.kind == TypeKind::enumeration) { return &x.enumeration->offset; }
             return nullptr;
         };
 
@@ -6360,7 +6671,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto left_literal = find_literal_number(left);
         const auto right_literal = find_literal_number(right);
         const auto is_strong_string = expected && expected->strong != nullptr && expected->kind == TypeKind::string;
-        auto hint = expected && (expected->is_number() || is_strong_string) ? expected : std::nullopt;
+        auto hint = expected && (expected->is_number() || is_strong_string || expected->kind == TypeKind::enumeration) ? expected : std::nullopt;
 
         auto left_type = Type{};
         auto right_type = Type{};
@@ -6373,7 +6684,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             left_type = check(left, hint);
             right_type = check(right, hint);
         }
-        else if(left_literal != LiteralNumber::none || (is_string_or_bool_literal(left) && is_string_or_bool_literal(right) == false))
+        else if(left_literal != LiteralNumber::none || (is_string_or_bool_literal(left) && is_string_or_bool_literal(right) == false)
+            || (needs_enum(left) && needs_enum(right) == false))
         {
             right_type = check(right, hint);
             left_type = check(left, right_type);
@@ -6496,6 +6808,23 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         add_outcome(x, is_equal ? when_same : when_different, is_equal ? when_different : when_same);
     }
 
+    void
+    explain_bit_operator(TokenType op, const Offset& offset, const Type& type)
+    {
+        if(op == TokenType::SHIFT_LEFT)
+        {
+            reporter->note(offset, "it can only be used for the values in a enum");
+        }
+        else if((is_bit_operator(op) || op == TokenType::TILDE) && type.kind == TypeKind::enumeration)
+        {
+            reporter->note(type.enumeration->offset, fmt::format("write enum #bitset {} to use the values as bits", type.enumeration->name));
+        }
+        else if(is_bit_operator(op) || op == TokenType::TILDE)
+        {
+            reporter->note(offset, "it can only be used with a enum #bitset");
+        }
+    }
+
     /// Returns the result of the operator, or a error
     Type
     check_operator(TokenType op, const Offset& op_offset, const Type& type)
@@ -6519,7 +6848,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             case TokenType::LESS: case TokenType::LESS_EQUAL: case TokenType::GREATER: case TokenType::GREATER_EQUAL:
                 return {type.is_number(), boolean};
             case TokenType::EQUAL_EQUAL: case TokenType::BANG_EQUAL:
-                return {type.is_number() || type.kind == TypeKind::string || type.kind == TypeKind::boolean, boolean};
+                return {type.is_number() || type.kind == TypeKind::string || type.kind == TypeKind::boolean || type.kind == TypeKind::enumeration, boolean};
+            case TokenType::BAR: case TokenType::AMPERSAND: case TokenType::CARET:
+                return {type.is_bitset(), type};
+            case TokenType::SHIFT_LEFT:
+                return {false, type};
             default:
                 assert(false && "unhandled operator");
                 return {false, {}};
@@ -6529,6 +6862,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(is_ok == false)
         {
             reporter->error(op_offset, fmt::format("'{}' can't be used with {}", tokentype_to_string(op), type.to_string()));
+            explain_bit_operator(op, op_offset, type);
             return {};
         }
 
@@ -6582,6 +6916,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return use_expected(TypeKind::boolean);
         }
         if(std::holds_alternative<std::string>(x.value)) { return use_expected(TypeKind::string); }
+        if(expected_type && expected_type->is_bitset() && x.value == Literal{u64{0}})
+        {
+            // a bitset without any of the values
+            return *expected_type;
+        }
         if(const auto* i = std::get_if<u64>(&x.value)) { return check_int_literal(x.offset, *i, false, expected_type); }
 
         const auto type = expected_type && expected_type->is_float() ? *expected_type : type_from_kind(TypeKind::f32);
@@ -6732,10 +7071,23 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return target;
         }
 
+        if(type.kind == TypeKind::enumeration && target.kind == type.enumeration->size)
+        {
+            return target;
+        }
+
         reporter->error(x.offset, fmt::format("Can't use {} as {}, #as needs types that are declared from the same type", type.to_string(), target.to_string()));
         if(type.is_number() && target.is_number())
         {
             reporter->note(x.offset, "the functions in the convert module can change the value to another type of number");
+        }
+        if(type.kind == TypeKind::enumeration && target.is_number())
+        {
+            reporter->note(x.offset, fmt::format("the values are {}", type_from_kind(type.enumeration->size).to_string()));
+        }
+        if(type.is_int() && target.kind == TypeKind::enumeration)
+        {
+            reporter->note(x.offset, "a int could be something else than the values in the enum, use a switch to find the right one");
         }
         return target;
     }
@@ -7146,8 +7498,42 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_variantname_expression(const VariantNameExpression& x) override
     {
-        reporter->error(x.offset, fmt::format("'.{}' can only be compared with a union, add {{}} after it to create a value", x.name));
+        if(expected_type && expected_type->kind == TypeKind::enumeration)
+        {
+            return check_enum_value(x, *expected_type, x.name, x.offset);
+        }
+        if(expected_type && expected_type->is_error() == false && expected_type->kind != TypeKind::onion)
+        {
+            reporter->error(x.offset, fmt::format("'.{}' needs to be a value in a enum, but {} was expected", x.name, expected_type->to_string()));
+            return {};
+        }
+        if(expected_type && expected_type->is_error())
+        {
+            mark_as_dependent(x);
+            return {};
+        }
+        if(expected_type)
+        {
+            reporter->error(x.offset, fmt::format("'.{}' can only be compared with a union, add {{}} after it to create a value", x.name));
+            return {};
+        }
+        reporter->error(x.offset, fmt::format("It isn't known what enum '.{}' is in, write the name of the enum before it", x.name));
+        reporter->note(x.offset, "for a variant in a union, add {} after it to create a value");
         return {};
+    }
+
+    /// `Type.Name`, or `.Name` when the type is known
+    Type
+    check_enum_value(const Expression& x, const Type& type, const std::string& name, const Offset& name_offset)
+    {
+        const auto* value = type.enumeration->find_value(name);
+        if(value == nullptr)
+        {
+            reporter->error(name_offset, fmt::format("There is no value named '{}' in {}", name, type.to_string()));
+            return {};
+        }
+        code->enum_values.insert_or_assign(x.uid.value, value->value);
+        return type;
     }
 
     Type
@@ -7155,7 +7541,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         if(pipelines.empty())
         {
-            reporter->error(x.offset, "$ can only be used on the right side of |>");
+            reporter->error(x.offset, "$ can only be used on the right side of |> and in a #case");
             return {};
         }
 
@@ -7223,6 +7609,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return type_from_kind(TypeKind::boolean);
         }
 
+        if(x.op == TokenType::TILDE)
+        {
+            const auto type = check(*x.right, expected_type);
+            if(type.is_error() || type.is_bitset())
+            {
+                return type;
+            }
+            reporter->error(x.offset, fmt::format("'~' can't be used with {}", type.to_string()));
+            explain_bit_operator(x.op, x.offset, type);
+            return {};
+        }
+
         assert(x.op == TokenType::MINUS);
 
         // the smallest int doesn't fit without the minus
@@ -7251,7 +7649,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto is_calculation =
                x.op == TokenType::PLUS || x.op == TokenType::MINUS
-            || x.op == TokenType::STAR || x.op == TokenType::SLASH || x.op == TokenType::PERCENT;
+            || x.op == TokenType::STAR || x.op == TokenType::SLASH || x.op == TokenType::PERCENT || is_bit_operator(x.op);
         const auto hint = is_calculation ? expected_type : std::nullopt;
         const auto is_equality = x.op == TokenType::EQUAL_EQUAL || x.op == TokenType::BANG_EQUAL;
         if(is_equality && x.right->get_type() == ExpressionType::variantname_expression)
@@ -7337,9 +7735,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return {};
         }
+        if(type.kind == TypeKind::enumeration)
+        {
+            const auto is_ok = check(name, type).is_error() == false;
+            find_changed_values({{x.left.get(), false}, {x.right.get(), false}});
+            return is_ok ? type_from_kind(TypeKind::boolean) : Type{};
+        }
         if(type.kind != TypeKind::onion)
         {
-            reporter->error(name.offset, fmt::format("Only unions have variants, but this is compared with {}", type.to_string()));
+            reporter->error(name.offset, fmt::format("Only enums and unions have something named like this, but it is compared with {}", type.to_string()));
             return {};
         }
         const auto variant = type.onion->find_variant(name.name);
@@ -7612,6 +8016,72 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
         return find_or_make_type(&generic, std::move(*types), x.offset);
+    }
+
+    /// The switch has the values, and here is the type of the array
+    Type
+    on_values_expression(const ValuesExpression& x) override
+    {
+        auto* const generic = find_generic_before_dot(*x.object);
+        const auto known_type = generic == nullptr ? find_type_before_dot(*x.object) : std::nullopt;
+        if(generic == nullptr && known_type.has_value() == false)
+        {
+            check(*x.object, std::nullopt);
+            reporter->error(x.object->offset, "Expected the name of a #array before #values");
+            return {};
+        }
+
+        const auto found = std::find_if(loops.rbegin(), loops.rend(), [](const Loop& loop) { return loop.switch_values.has_value(); });
+        if(found == loops.rend() || found->switch_values->is_default == false)
+        {
+            reporter->error(x.offset, "#values can only be used in the default case of a switch");
+            return {};
+        }
+        const auto& values = *found->switch_values;
+        if(values.has_condition)
+        {
+            reporter->error(x.offset, "#values can't be used in a switch with #case, since there could be any number of values");
+            return {};
+        }
+        if(values.type.is_error() || (known_type && known_type->is_error()))
+        {
+            mark_as_dependent(x);
+            return {};
+        }
+        if(values.type.kind == TypeKind::onion)
+        {
+            reporter->error(x.offset, "#values can't be used for a union, since the cases only have the names of variants");
+            return {};
+        }
+
+        auto type = known_type.value_or(Type{});
+        if(generic != nullptr)
+        {
+            const auto* const structure = find_generic_structure(*generic);
+            if(structure != nullptr && structure->kind == StructKind::array && generic->parameters().size() == 1)
+            {
+                type = find_or_make_type(generic, {values.type}, x.offset);
+                if(type.is_error()) { return {}; }
+            }
+        }
+        if(type.kind != TypeKind::structure || type.structure->kind != StructKind::array)
+        {
+            reporter->error(x.object->offset, fmt::format("{} isn't a #array", source_of(*x.object)));
+            return {};
+        }
+        const auto& collection = *type.structure->collection;
+        if(collection.error)
+        {
+            mark_as_dependent(x);
+        }
+        else if(collection.value != values.type)
+        {
+            reporter->error(x.object->offset, fmt::format("The values in the switch are {}, but this is a array of {}", values.type.to_string(), collection.value.to_string()));
+            return {};
+        }
+        code->collections.insert({x.uid.value, type.structure});
+        code->tested_values.insert_or_assign(x.uid.value, *values.tested);
+        return type;
     }
 
     Type
@@ -7966,6 +8436,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             else if(before->structure != nullptr && before->structure->find_function(x.name).member != nullptr)
             {
                 reporter->error(x.name_offset, fmt::format("'{}' is a function, add () after it to call it", x.name));
+            }
+            else if(before->kind == TypeKind::enumeration)
+            {
+                return check_enum_value(x, *before, x.name, x.name_offset);
             }
             else
             {
@@ -9436,7 +9910,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_break_statement(const BreakStatement& x) override
     {
-        if(is_in_loop(x, "break"))
+        if(loops.empty())
+        {
+            reporter->error(x.offset, "There is no loop or switch to break out of");
+        }
+        else
         {
             auto& loop = loops.back();
             check_nothing_is_lost(loop.first_scope, &x);
@@ -9449,28 +9927,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_continue_statement(const ContinueStatement& x) override
     {
-        if(is_in_loop(x, "continue"))
+        const auto loop = std::find_if(loops.rbegin(), loops.rend(), [](const Loop& other) { return other.switch_values.has_value() == false; });
+        if(loop == loops.rend())
         {
-            auto& loop = loops.back();
-            check_nothing_is_lost(loop.first_scope, &x);
-            loop.after_continue = join_states(loop.after_continue, state);
+            reporter->error(x.offset, "There is no loop to continue");
+        }
+        else
+        {
+            check_nothing_is_lost(loop->first_scope, &x);
+            loop->after_continue = join_states(loop->after_continue, state);
         }
         state.is_unreachable = true;
-    }
-
-    bool
-    is_in_loop(const Statement& x, const std::string& name)
-    {
-        if(loops.empty())
-        {
-            reporter->error(x.offset, fmt::format("There is no loop to {}", name == "break" ? "break out of" : "continue"));
-            if(name == "break" && switches > 0)
-            {
-                reporter->note(x.offset, "a case never continues in the next one, so it doesn't need a break");
-            }
-            return false;
-        }
-        return true;
     }
 
     /// Checks the body with the current state. After it, the state is the one at the end of the body or at a continue,
@@ -9580,7 +10047,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             LocalKind::const_variable;
 
         code->variable_types.insert({x.uid.value, type});
-        declare_local(x.name, Local{kind, type, x.name_offset, kind == LocalKind::var_variable, std::nullopt, std::nullopt}, check_attributes(x.attributes));
+        auto local = Local{kind, type, x.name_offset, kind == LocalKind::var_variable, std::nullopt, std::nullopt};
+        if(kind == LocalKind::const_variable)
+        {
+            local.value = evaluate_constant(*x.initializer);
+        }
+        declare_local(x.name, local, check_attributes(x.attributes));
         assign_state({x.name}, x.initializer.get());
     }
 
@@ -9656,6 +10128,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             case TokenType::STAREQ: return TokenType::STAR;
             case TokenType::SLASHEQ: return TokenType::SLASH;
             case TokenType::PERCENTEQ: return TokenType::PERCENT;
+            case TokenType::BAREQ: return TokenType::BAR;
+            case TokenType::AMPERSANDEQ: return TokenType::AMPERSAND;
+            case TokenType::CARETEQ: return TokenType::CARET;
             default: assert(false && "unhandled assignment"); return TokenType::PLUS;
             }
         }();
@@ -9666,7 +10141,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         else
         {
-            check(*x.value, std::nullopt);
+            check(*x.value, type.is_error() ? std::nullopt : std::optional{type});
         }
     }
 
@@ -9714,29 +10189,225 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         check_statement(kind == NullishTest::structure ? *x.for_struct : *x.for_pointer);
     }
 
+    /// The name in a case that is only a name, without what is added to it in a macro. It could be a variant or a enum value.
+    static std::optional<std::string>
+    find_name_in_case(const Expression& expression)
+    {
+        const auto& x = skip_grouping(expression);
+        if(x.get_type() == ExpressionType::variantname_expression) { return static_cast<const VariantNameExpression&>(x).name; }
+        if(x.get_type() != ExpressionType::variable_expression) { return std::nullopt; }
+        const auto& name = static_cast<const VariableExpression&>(x).name;
+        return name.substr(0, name.find(macro_name_separator));
+    }
+
+    /// Returns the index of the variant
+    std::optional<std::size_t>
+    check_variant_in_case(const SwitchLabel& label, const Type& type)
+    {
+        auto name = find_name_in_case(*label.value);
+        if(const auto& x = skip_grouping(*label.value); x.get_type() == ExpressionType::getproperty_expression)
+        {
+            const auto& property = static_cast<const GetPropertyExpression&>(x);
+            const auto* const generic = find_generic_before_dot(*property.object);
+            const auto scope = generic == nullptr ? find_type_before_dot(*property.object) : std::nullopt;
+            if(scope && scope->is_error())
+            {
+                mark_as_dependent(x);
+                return std::nullopt;
+            }
+            if(scope && scope->underlying() != type.underlying())
+            {
+                reporter->error(property.object->offset, fmt::format("This is a switch over {}, not {}", type.to_string(), scope->to_string()));
+                return std::nullopt;
+            }
+            if(scope || generic != nullptr) { name = property.name; }
+        }
+        if(name.has_value() == false)
+        {
+            reporter->error(label.offset, fmt::format("Expected the name of a variant in {}, use #case for a condition", type.to_string()));
+            return std::nullopt;
+        }
+        const auto variant = type.onion->find_variant(*name);
+        if(variant.has_value() == false)
+        {
+            reporter->error(label.offset, fmt::format("There is no variant named '{}' in '{}'", *name, type.onion->name));
+        }
+        return variant;
+    }
+
+    /// The value of `A | B`, or nullopt if it isn't only names of values in the bitset.
+    static std::optional<i64>
+    find_bits(const Expression& expression, const EnumInfo& bitset)
+    {
+        const auto& x = skip_grouping(expression);
+        if(const auto name = find_name_in_case(x))
+        {
+            const auto* value = bitset.find_value(*name);
+            return value != nullptr ? std::optional{value->value} : std::nullopt;
+        }
+        if(x.get_type() != ExpressionType::binary_expression)
+        {
+            return std::nullopt;
+        }
+        const auto& binary = static_cast<const BinaryExpression&>(x);
+        const auto left = is_bit_operator(binary.op) ? find_bits(*binary.left, bitset) : std::nullopt;
+        const auto right = left ? find_bits(*binary.right, bitset) : std::nullopt;
+        return right ? calculate(binary.op, *left, *right) : std::nullopt;
+    }
+
+    std::optional<ConstantValue>
+    check_value_in_case(const SwitchLabel& label, const Type& type)
+    {
+        if(type.is_bitset())
+        {
+            if(const auto bits = find_bits(*label.value, *type.enumeration)) { return *bits; }
+        }
+        const auto& value = skip_grouping(*label.value);
+        const auto name = find_name_in_case(value);
+        if(type.kind == TypeKind::enumeration && name)
+        {
+            if(const auto* found = type.enumeration->find_value(*name))
+            {
+                return found->value;
+            }
+            // it could also be a const
+            if(value.get_type() == ExpressionType::variantname_expression || find_value_type(static_cast<const VariableExpression&>(value).name).has_value() == false)
+            {
+                reporter->error(label.offset, fmt::format("There is no value named '{}' in {}", *name, type.to_string()));
+                return std::nullopt;
+            }
+        }
+
+        const auto errors = reporter->errors;
+        check_convertible(*label.value, type);
+        if(reporter->errors > errors || code->expression_types.at(label.value->uid.value).is_error())
+        {
+            return std::nullopt;
+        }
+        auto ret = evaluate_constant(*label.value);
+        if(ret.has_value() == false)
+        {
+            reporter->error(label.offset, fmt::format("The value of a case needs to be known while compiling, use #case $ == {} instead", source_of(*label.value)));
+        }
+        return ret;
+    }
+
+    /// The type of a variable or const, or nullopt if there is none with the name.
+    std::optional<Type>
+    find_value_type(const std::string& name)
+    {
+        if(const auto* local = find_local(name)) { return local->type; }
+        const auto* constant = find_symbol<ConstInfo>(name);
+        return constant != nullptr ? std::optional{constant->type} : std::nullopt;
+    }
+
+    /// Returns false if only conditions can be used with the type
+    static bool
+    can_have_cases(const Type& type)
+    {
+        return type.is_error() || type.kind == TypeKind::onion || type.kind == TypeKind::enumeration || type.kind == TypeKind::boolean
+            || type.is_int() || type.kind == TypeKind::string;
+    }
+
+    /// Returns false if there can't be a case for the type
+    bool
+    check_switch_subject(const SwitchStatement& x, const Type& type, bool has_condition, bool has_value)
+    {
+        const auto& subject = *x.subject;
+        if(type.kind == TypeKind::nothing)
+        {
+            reporter->error(subject.offset, "This doesn't return a value");
+            return false;
+        }
+        if(has_value && can_have_cases(type) == false)
+        {
+            report_wrong_type(subject, type, "a union, enum, bool, int or string");
+            if(type.kind == TypeKind::pointer && can_have_cases(type.pointer->type))
+            {
+                reporter->note(subject.offset, fmt::format("write *{} to use what it points to", source_of(subject)));
+            }
+            else
+            {
+                reporter->note(subject.offset, "other types can only be used with #case, like in #case $ == value:");
+            }
+        }
+        if(has_condition && type.is_owner())
+        {
+            reporter->error(subject.offset, fmt::format("A switch with #case makes a copy of the value, but {} could own something", type.to_string()));
+        }
+        check_not_lost(subject);
+        if(type.kind == TypeKind::onion && type.onion->variants.empty())
+        {
+            mark_as_dependent(subject);
+        }
+        return has_value == false || can_have_cases(type);
+    }
+
+    /// Reports the values that there is no case for
+    void
+    check_all_values(const SwitchStatement& x, const Type& type, const std::set<std::size_t>& variants, const std::vector<ConstantValue>& tested, bool has_condition)
+    {
+        const auto report = [&](const std::string& name)
+        {
+            reporter->error(x.offset, fmt::format("The switch has no case for '{}'", name));
+        };
+        const auto is_tested = [&tested](const ConstantValue& value) { return std::find(tested.begin(), tested.end(), value) != tested.end(); };
+
+        if(type.is_error())
+        {
+            return;
+        }
+        if(type.kind == TypeKind::onion)
+        {
+            for(std::size_t index = 0; index < type.onion->variants.size(); index += 1)
+            {
+                if(variants.contains(index) == false) { report(type.onion->variants[index]->name); }
+            }
+        }
+        else if(type.kind == TypeKind::boolean)
+        {
+            for(const auto value: {true, false})
+            {
+                if(is_tested(value) == false) { report(value ? "true" : "false"); }
+            }
+        }
+        else if(type.kind == TypeKind::enumeration && type.is_bitset() == false)
+        {
+            for(const auto& value: type.enumeration->values)
+            {
+                if(is_tested(value.value) == false && type.enumeration->find_first(value.value) == &value) { report(value.name); }
+            }
+        }
+        else
+        {
+            reporter->error
+            (
+                x.offset,
+                has_condition ? "A switch with #case needs a default, since it isn't known if one of the conditions always is true" :
+                fmt::format("A switch over {} needs a default, since there could be other values", type.to_string())
+            );
+        }
+    }
+
     void
     on_switch_statement(const SwitchStatement& x) override
     {
-        const auto type = check(*x.subject, std::nullopt);
-        const auto* onion = type.kind == TypeKind::onion ? type.onion : nullptr;
-        if(onion == nullptr && type.is_error() == false)
+        const auto has_label = [&x](SwitchLabelKind kind)
         {
-            report_wrong_type(*x.subject, type, "a union");
-            if(type.kind == TypeKind::pointer && type.pointer->type.kind == TypeKind::onion)
-            {
-                reporter->note(x.subject->offset, fmt::format("write *{} to use what it points to", source_of(*x.subject)));
-            }
-        }
-        check_not_lost(*x.subject);
-        if(onion != nullptr && onion->variants.empty())
-        {
-            mark_as_dependent(*x.subject);
-        }
+            return std::any_of(x.cases.begin(), x.cases.end(), [kind](const SwitchCase& c) { return c.has_label(kind); });
+        };
+        const auto has_condition = has_label(SwitchLabelKind::condition);
+        const auto has_default = has_label(SwitchLabelKind::fallback);
 
-        // the subject can be narrowed if it is a variable, otherwise a case needs a binding to use the value
+        const auto type = check(*x.subject, std::nullopt);
+        const auto is_ok = check_switch_subject(x, type, has_condition, has_label(SwitchLabelKind::value));
+        const auto subject_outcome = type.kind == TypeKind::boolean ? std::optional{find_outcome(*x.subject)} : std::nullopt;
+
+        // The subject can be narrowed if it is a variable, otherwise a case needs a binding to use the value.
+        // A condition could change the variable, and then it isn't the value that the cases are about.
         std::optional<Local> subject;
         std::string subject_name;
-        if(x.subject->get_type() == ExpressionType::variable_expression)
+        if(x.subject->get_type() == ExpressionType::variable_expression && has_condition == false && (type.kind == TypeKind::onion || type.is_error()))
         {
             subject_name = static_cast<const VariableExpression&>(*x.subject).name;
             if(const auto* local = find_local(subject_name))
@@ -9748,52 +10419,125 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 subject = Local{LocalKind::const_variable, type, x.subject->offset, false, std::nullopt, std::nullopt};
             }
         }
+        const auto subject_place = type.kind == TypeKind::onion && has_condition == false ? find_place(*x.subject) : std::nullopt;
 
-        auto info = SwitchInfo{next_switch_id++, {}};
-        std::unordered_set<std::string> handled;
+        auto info = SwitchInfo{next_switch_id++, next_pipeline_id++, {}};
+        std::set<std::size_t> variants;
+        std::vector<ConstantValue> tested;
 
-        const auto subject_place = onion != nullptr ? find_place(*x.subject) : std::nullopt;
-        const auto before = state;
-        auto after = state;
-        after.is_unreachable = true;
+        State never;
+        never.is_unreachable = true;
+        auto after = never;
+        auto not_handled = state; // when none of the cases so far were used
 
         for(const auto& c: x.cases)
         {
-            state = before;
-            const auto variant = onion != nullptr ? onion->find_variant(c.variant) : std::nullopt;
-            if(onion != nullptr && variant.has_value() == false)
-            {
-                reporter->error(c.variant_offset, fmt::format("There is no variant named '{}' in '{}'", c.variant, onion->name));
-            }
-            if(handled.insert(c.variant).second == false)
-            {
-                reporter->error(c.variant_offset, fmt::format("There is already a case for '{}'", c.variant));
-            }
+            auto case_info = SwitchCaseInfo{{}, std::nullopt};
+            auto at_start = never;
+            auto variant_type = Type{};
+            const auto is_last = &c == &x.cases.back();
 
-            const auto variant_type = variant ? type_from_struct(onion->variants[*variant]) : Type{};
-            auto case_info = SwitchCaseInfo{variant.value_or(0), std::nullopt};
-
-            if(variant && subject_place)
+            for(const auto& label: c.labels)
             {
-                state.learn(to_state_path(*subject_place), *variant, onion->variants.size(), true);
-            }
-
-            scopes.emplace_back();
-            if(c.binding)
-            {
-                if(c.binding->name != ignored_name && variant_type.is_owner())
+                auto label_info = SwitchLabelInfo{};
+                state = not_handled;
+                if(label.kind == SwitchLabelKind::fallback)
                 {
-                    reporter->error(c.binding->offset, fmt::format("'{}' would be a copy, but {} could own something", c.binding->name, variant_type.to_string()));
-                    reporter->note(c.binding->offset, fmt::format("write only case {}: and use the value in the switch", c.variant));
+                    if(is_last == false || &label != &c.labels.back())
+                    {
+                        reporter->error(label.offset, "default needs to be last in the switch");
+                    }
+                    else if(c.has_label(SwitchLabelKind::condition))
+                    {
+                        reporter->error(label.offset, "default can't be together with a #case, the condition would make no difference");
+                    }
+                    at_start = join_states(at_start, state);
                 }
-                declare_local
+                else if(label.kind == SwitchLabelKind::condition)
+                {
+                    pipelines.emplace_back(Pipeline{info.pipeline_id, type.kind == TypeKind::nothing ? Type{} : type, false, std::nullopt});
+                    check_convertible(*label.value, type_from_kind(TypeKind::boolean));
+                    pipelines.pop_back();
+                    auto outcome = find_outcome(*label.value);
+                    at_start = join_states(at_start, outcome.when_true);
+                    not_handled = std::move(outcome.when_false);
+                }
+                else if(type.kind == TypeKind::onion)
+                {
+                    const auto variant = check_variant_in_case(label, type);
+                    if(variant && variants.insert(*variant).second == false)
+                    {
+                        reporter->error(label.offset, fmt::format("There is already a case for '{}'", type.onion->variants[*variant]->name));
+                    }
+                    if(variant)
+                    {
+                        label_info.variant_index = *variant;
+                        if(c.labels.size() == 1) { variant_type = type_from_struct(type.onion->variants[*variant]); }
+                    }
+                    if(variant && subject_place)
+                    {
+                        const auto path = to_state_path(*subject_place);
+                        state.learn(path, *variant, type.onion->variants.size(), true);
+                        not_handled.learn(path, *variant, type.onion->variants.size(), false);
+                    }
+                    at_start = join_states(at_start, state);
+                }
+                else
+                {
+                    if(label.binding && type.is_error() == false)
+                    {
+                        reporter->error(label.binding->offset, "Only variants in a union have something in them that can have a name");
+                        reporter->note(label.offset, "to call a function, use #case");
+                    }
+                    else if(type.is_error() == false && can_have_cases(type))
+                    {
+                        label_info.value = check_value_in_case(label, type);
+                    }
+                    if(label_info.value && std::find(tested.begin(), tested.end(), *label_info.value) != tested.end())
+                    {
+                        reporter->error(label.offset, fmt::format("There is already a case for {}", source_of(*label.value)));
+                    }
+                    else if(label_info.value)
+                    {
+                        tested.emplace_back(*label_info.value);
+                    }
+                    const auto* const is_true = label_info.value ? std::get_if<bool>(&*label_info.value) : nullptr;
+                    if(is_true != nullptr && subject_outcome && has_condition == false)
+                    {
+                        at_start = join_states(at_start, *is_true ? subject_outcome->when_true : subject_outcome->when_false);
+                        not_handled = *is_true ? subject_outcome->when_false : subject_outcome->when_true;
+                    }
+                    else
+                    {
+                        at_start = join_states(at_start, state);
+                    }
+                }
+                case_info.labels.emplace_back(std::move(label_info));
+            }
+
+            state = std::move(at_start);
+            scopes.emplace_back();
+            const auto binding = std::find_if(c.labels.begin(), c.labels.end(), [](const SwitchLabel& label) { return label.binding.has_value(); });
+            if(binding != c.labels.end())
+            {
+                const auto& declared = *binding->binding;
+                if(c.labels.size() > 1)
+                {
+                    reporter->error(declared.offset, "The value can only have a name if there is one case before the code, since it could be any of the variants");
+                }
+                else if(declared.name != ignored_name && variant_type.is_owner())
+                {
+                    reporter->error(declared.offset, fmt::format("'{}' would be a copy, but {} could own something", declared.name, variant_type.to_string()));
+                    reporter->note(declared.offset, fmt::format("write only case {}: and use the value in the switch", source_of(*binding->value)));
+                }
+                if(type.kind == TypeKind::onion || find_local(declared.name) == nullptr) declare_local
                 (
-                    c.binding->name,
-                    Local{LocalKind::case_binding, variant_type, c.binding->offset, false, std::nullopt, std::nullopt},
-                    check_attributes(c.binding->attributes)
+                    declared.name,
+                    Local{LocalKind::case_binding, variant_type, declared.offset, false, std::nullopt, std::nullopt},
+                    check_attributes(declared.attributes)
                 );
             }
-            else if(subject)
+            else if(subject && c.labels.size() == 1 && c.labels[0].kind == SwitchLabelKind::value)
             {
                 case_info.narrow_id = next_narrow_id++;
                 auto narrowed = *subject;
@@ -9801,28 +10545,32 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 narrowed.narrow_id = case_info.narrow_id;
                 scopes.back().insert({subject_name, narrowed});
             }
-            switches += 1;
+
+            const auto values = SwitchValues{type, c.has_label(SwitchLabelKind::fallback), has_condition, &tested};
+            loops.emplace_back(Loop{scopes.size() - 1, std::nullopt, never, never, values});
             check_statements(c.body);
-            switches -= 1;
             check_nothing_is_lost(scopes.size() - 1, nullptr);
+            const auto loop = std::move(loops.back());
+            loops.pop_back();
             scopes.pop_back();
 
-            info.cases.emplace_back(case_info);
-            after = join_states(after, state);
-        }
-        state = x.cases.empty() ? before : after;
-
-        if(onion != nullptr)
-        {
-            for(const auto* variant: onion->variants)
+            if(always_leaves(c.body) == false)
             {
-                if(handled.contains(variant->name) == false)
+                reporter->error(c.labels.back().offset, "The case needs to end with a break, return or continue");
+                if(is_last == false)
                 {
-                    reporter->error(x.offset, fmt::format("The switch has no case for '{}'", variant->name));
+                    reporter->note(c.labels.back().offset, "only a case without any code continues in the next one");
                 }
             }
+            info.cases.emplace_back(std::move(case_info));
+            after = join_states(after, join_states(loop.after_break, state));
         }
+        state = x.cases.empty() ? not_handled : after;
 
+        if(has_default == false && is_ok)
+        {
+            check_all_values(x, type, variants, tested, has_condition);
+        }
         code->switches.insert({x.uid.value, std::move(info)});
     }
 };

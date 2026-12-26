@@ -57,6 +57,13 @@ union_name(const UnionInfo& x)
 
 
 std::string
+enum_name(const EnumInfo& x)
+{
+    return x.generated_name.empty() ? cpp_name(x.name) : x.generated_name;
+}
+
+
+std::string
 type_name(const Type& type, DanglingPointers dangling)
 {
     switch(type.kind)
@@ -77,6 +84,7 @@ type_name(const Type& type, DanglingPointers dangling)
                 : fmt::format("{}::{}", namespace_name(x.module_name), struct_name(x));
         }
     case TypeKind::onion:     return fmt::format("{}::{}", namespace_name(type.onion->module_name), union_name(*type.onion));
+    case TypeKind::enumeration: return fmt::format("{}::{}", namespace_name(type.enumeration->module_name), enum_name(*type.enumeration));
     case TypeKind::pointer:
         {
             const auto pointee = type_name(type.pointer->type, dangling);
@@ -272,8 +280,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     struct Loop
     {
         bool has_step = false;
-        std::size_t switches = 0; // around the current statement, but inside of the loop
-        std::optional<std::string> break_label;
+        bool is_switch = false;
+        bool is_condition_chain = false; // a switch that is several ifs in C++
+        std::optional<std::string> break_label; // only for those
         std::optional<std::string> continue_label;
     };
     std::vector<Loop> loops;
@@ -333,6 +342,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
         out.line(fmt::format("namespace {}", namespace_name(name)));
         out.begin();
+
+        for(const auto& x: module.enums)
+        {
+            generate_enum(*x);
+            out.line();
+        }
 
         const auto has_pointers = std::any_of(module.sorted_types.begin(), module.sorted_types.end(), [](const TypeInfo& type)
         {
@@ -514,6 +529,43 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.line("    std::monostate");
         }
         out.line(">;");
+    }
+
+    /// The smallest one can't be written directly, since C++ has no negative literals
+    static std::string
+    generate_int(i64 value)
+    {
+        return value == std::numeric_limits<i64>::min() ? fmt::format("({} - 1)", value + 1) : fmt::format("{}", value);
+    }
+
+    void
+    generate_enum(const EnumInfo& x)
+    {
+        const auto enum_type = enum_name(x);
+        const auto size = type_name(type_from_kind(x.size));
+        out.line(fmt::format("enum class {} : {}", enum_type, size));
+        out.begin();
+        for(const auto& value: x.values)
+        {
+            out.line(fmt::format("{} = {},", cpp_name(value.name), generate_int(value.value)));
+        }
+        out.end(";");
+        if(x.is_bitset == false)
+        {
+            return;
+        }
+
+        for(const auto* op: {"|", "&", "^"})
+        {
+            out.line(fmt::format
+            (
+                "constexpr {} operator{}({} lhs, {} rhs) {{ return static_cast<{}>(static_cast<{}>(lhs) {} static_cast<{}>(rhs)); }}",
+                enum_type, op, enum_type, enum_type, enum_type, size, op, size
+            ));
+            out.line(fmt::format("constexpr {}& operator{}=({}& lhs, {} rhs) {{ return lhs = lhs {} rhs; }}", enum_type, op, enum_type, enum_type, op));
+        }
+        // only the bits that have a name
+        out.line(fmt::format("constexpr {} operator~({} value) {{ return static_cast<{}>(~static_cast<{}>(value) & {}); }}", enum_type, enum_type, enum_type, size, x.mask()));
     }
 
     std::string
@@ -891,17 +943,6 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line(fmt::format("while({})", generate(*x.condition)));
         loops.emplace_back();
         generate_body(*x.body);
-        end_loop();
-    }
-
-    /// Called after the loop in C++
-    void
-    end_loop()
-    {
-        if(loops.back().break_label)
-        {
-            out.line(fmt::format("{}:;", *loops.back().break_label));
-        }
         loops.pop_back();
     }
 
@@ -909,12 +950,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_break_statement(const BreakStatement&) override
     {
         auto& loop = loops.back();
-        if(loop.switches == 0)
+        if(loop.is_condition_chain == false)
         {
             out.line("break;");
             return;
         }
-        // a break in C++ would only leave the switch
+        // a break in C++ would leave what is around the ifs
         if(loop.break_label.has_value() == false)
         {
             loop.break_label = fmt::format("cz_break_{}", next_value_id++);
@@ -925,7 +966,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     void
     on_continue_statement(const ContinueStatement&) override
     {
-        auto& loop = loops.back();
+        auto& loop = *std::find_if(loops.rbegin(), loops.rend(), [](const Loop& x) { return x.is_switch == false; });
         if(loop.has_step == false)
         {
             out.line("continue;");
@@ -960,7 +1001,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 generate_statement(*x.step);
             }
             out.end();
-            end_loop();
+            loops.pop_back();
         }
         out.end();
     }
@@ -990,7 +1031,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         loops.emplace_back();
         generate_body(*x.body);
         out.end();
-        end_loop();
+        loops.pop_back();
         out.end();
     }
 
@@ -1030,7 +1071,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         loops.emplace_back();
         generate_body(*x.body);
         out.end();
-        end_loop();
+        loops.pop_back();
         out.end();
     }
 
@@ -1079,57 +1120,152 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_switch_statement(const SwitchStatement& x) override
     {
         const auto& info = code->switches.at(x.uid.value);
+        const auto& type = code->expression_types.at(x.subject->uid.value);
+        const auto has_label = [&x](SwitchLabelKind kind)
+        {
+            return std::any_of(x.cases.begin(), x.cases.end(), [kind](const SwitchCase& c) { return c.has_label(kind); });
+        };
+        const auto can_be_switch = type.kind == TypeKind::onion || type.kind == TypeKind::enumeration || type.is_int();
+        if(can_be_switch == false || has_label(SwitchLabelKind::condition) || has_label(SwitchLabelKind::value) == false)
+        {
+            generate_condition_chain(x, info, type);
+            return;
+        }
 
         // avoid evaluating the subject more than once
         const auto is_variable = x.subject->get_type() == ExpressionType::variable_expression;
-        const auto subject = is_variable ? generate(*x.subject) : subject_name(info.id);
-        if(is_variable == false)
+        const auto needs_variable = is_variable == false && type.kind == TypeKind::onion;
+        const auto subject = needs_variable ? subject_name(info.id) : generate(*x.subject);
+        if(needs_variable)
         {
             out.begin();
             // it is always in a variable if it can't be copied
-            const auto is_owner = code->expression_types.at(x.subject->uid.value).is_owner();
-            out.line(fmt::format("const auto{} {} = {};", is_owner ? "&" : "", subject, generate(*x.subject)));
+            out.line(fmt::format("const auto{} {} = {};", type.is_owner() ? "&" : "", subject, generate(*x.subject)));
         }
 
-        out.line(fmt::format("switch({}.index())", subject));
+        // a combination isn't one of the values in the enum, and C++ compilers warn about those
+        const auto value_type = type.is_bitset() ? type_from_kind(type.enumeration->size) : type;
+        out.line
+        (
+            type.kind == TypeKind::onion ? fmt::format("switch({}.index())", subject) :
+            type.is_bitset() ? fmt::format("switch(static_cast<{}>({}))", type_name(value_type), subject) :
+            fmt::format("switch({})", subject)
+        );
         out.begin();
         for(std::size_t index = 0; index < x.cases.size(); index += 1)
         {
             const auto& c = x.cases[index];
             const auto& case_info = info.cases[index];
-            const auto value = fmt::format("std::get<{}>({})", case_info.variant_index, subject);
-
-            out.line(fmt::format("case {}: // {}", case_info.variant_index, c.variant));
+            for(std::size_t label = 0; label < c.labels.size(); label += 1)
+            {
+                const auto& label_info = case_info.labels[label];
+                out.line
+                (
+                    c.labels[label].kind == SwitchLabelKind::fallback ? "default:" :
+                    type.kind == TypeKind::onion ? fmt::format("case {}: // {}", label_info.variant_index, type.onion->variants[label_info.variant_index]->name) :
+                    fmt::format("case {}:", generate_constant(label_info.value.value(), value_type))
+                );
+            }
             out.begin();
-            if(c.binding && c.binding->name == ignored_name)
-            {
-                // nothing to declare
-            }
-            else if(c.binding)
-            {
-                out.line(fmt::format("[[maybe_unused]] const auto {} = {};", cpp_name(c.binding->name), value));
-            }
-            else if(case_info.narrow_id)
-            {
-                out.line(fmt::format("[[maybe_unused]] auto& {} = {};", narrow_name(*case_info.narrow_id), value));
-            }
-            if(loops.empty() == false) { loops.back().switches += 1; }
+            generate_case_variable(c, case_info, subject);
+            loops.emplace_back(Loop{false, true});
             generate_statements(c.body);
-            if(loops.empty() == false) { loops.back().switches -= 1; }
-            if(always_leaves(c.body) == false)
-            {
-                out.line("break;");
-            }
+            loops.pop_back();
             out.end();
         }
-        out.line("default:");
-        out.line("    std::abort();");
+        if(has_label(SwitchLabelKind::fallback) == false)
+        {
+            out.line("default:");
+            out.line("    std::abort();");
+        }
         out.end();
 
-        if(is_variable == false)
+        if(needs_variable)
         {
             out.end();
         }
+    }
+
+    /// The variant with the name from the case, or as the variable in the switch
+    void
+    generate_case_variable(const SwitchCase& c, const SwitchCaseInfo& case_info, const std::string& subject)
+    {
+        const auto& binding = c.labels[0].binding;
+        const auto value = fmt::format("std::get<{}>({})", case_info.labels[0].variant_index, subject);
+        if(binding && binding->name != ignored_name)
+        {
+            out.line(fmt::format("[[maybe_unused]] const auto {} = {};", cpp_name(binding->name), value));
+        }
+        else if(case_info.narrow_id)
+        {
+            out.line(fmt::format("[[maybe_unused]] auto& {} = {};", narrow_name(*case_info.narrow_id), value));
+        }
+    }
+
+    /// C++ can only have ints and enums in a switch, and only compare with constants
+    void
+    generate_condition_chain(const SwitchStatement& x, const SwitchInfo& info, const Type& type)
+    {
+        const auto subject = pipeline_name(info.pipeline_id);
+        out.begin();
+        out.line(fmt::format("[[maybe_unused]] const {}{} {} = {};", type_name(type), type.is_owner() ? "&" : "", subject, generate(*x.subject)));
+
+        const auto generate_condition = [&](const SwitchLabel& label, const SwitchLabelInfo& label_info)
+        {
+            if(label.kind == SwitchLabelKind::condition) { return generate(*label.value); }
+            if(type.kind == TypeKind::onion) { return fmt::format("{}.index() == {}", subject, label_info.variant_index); }
+            if(const auto* is_true = std::get_if<bool>(&*label_info.value)) { return (*is_true ? "" : "!") + subject; }
+            if(const auto* text = std::get_if<std::string>(&*label_info.value); text != nullptr && text->find('\0') == std::string::npos)
+            {
+                return fmt::format("{} == {}", subject, c_string_literal(*text));
+            }
+            return fmt::format("{} == {}", subject, generate_constant(label_info.value.value(), type));
+        };
+
+        std::optional<std::string> break_label;
+        for(std::size_t index = 0; index < x.cases.size(); index += 1)
+        {
+            const auto& c = x.cases[index];
+            const auto& case_info = info.cases[index];
+            const std::string before = index == 0 ? "" : "else ";
+            if(c.has_label(SwitchLabelKind::fallback))
+            {
+                if(index > 0) { out.line("else"); }
+            }
+            else
+            {
+                std::vector<std::string> conditions;
+                for(std::size_t label = 0; label < c.labels.size(); label += 1)
+                {
+                    conditions.emplace_back(generate_condition(c.labels[label], case_info.labels[label]));
+                }
+                out.line(fmt::format("{}if({})", before, fmt::join(conditions, " || ")));
+            }
+
+            out.begin();
+            generate_case_variable(c, case_info, subject);
+            loops.emplace_back(Loop{false, true, true, break_label});
+            // there is nothing after the ifs, so a break at the end isn't needed
+            const auto& body = c.body;
+            const auto has_last_break = body.empty() == false && body.back()->get_type() == StatementType::break_statement
+                && code->failed_statements.contains(body.back()->uid.value) == false;
+            generate_statements(has_last_break ? std::vector(body.begin(), body.end() - 1) : body);
+            break_label = loops.back().break_label;
+            loops.pop_back();
+            out.end();
+        }
+        if(x.cases.empty() || x.cases.back().has_label(SwitchLabelKind::fallback) == false)
+        {
+            out.line(x.cases.empty() ? "" : "else");
+            out.begin();
+            out.line("std::abort();");
+            out.end();
+        }
+        if(break_label)
+        {
+            out.line(fmt::format("{}:;", *break_label));
+        }
+        out.end();
     }
 
     // --------------------------------------------------------------------------------------------
@@ -1205,6 +1341,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case ExpressionType::variable_expression:
         case ExpressionType::variantname_expression:
         case ExpressionType::type_expression:
+        case ExpressionType::values_expression:
             return false;
         case ExpressionType::placeholder_expression:
             return code->moved_placeholders.contains(expression.uid.value);
@@ -1454,6 +1591,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_as_expression(const AsExpression& x) override
     {
+        const auto& type = code->expression_types.at(x.uid.value);
+        if(code->expression_types.at(x.value->uid.value).kind == TypeKind::enumeration && type.kind != TypeKind::enumeration)
+        {
+            return fmt::format("static_cast<{}>({})", type_name(type), generate(*x.value));
+        }
         // strong typedefs only exist in the checker
         return generate(*x.value);
     }
@@ -1472,6 +1614,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
         case TypeKind::i32: return fmt::format("{}", i);
         case TypeKind::i64: return fmt::format("std::int64_t{{{}}}", i);
+        case TypeKind::enumeration: return generate_constant(static_cast<i64>(i), code->expression_types.at(x.uid.value));
         default: return float_literal(static_cast<double>(i), kind);
         }
     }
@@ -1604,10 +1747,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     }
 
     std::string
-    on_variantname_expression(const VariantNameExpression&) override
+    on_variantname_expression(const VariantNameExpression& x) override
     {
-        assert(false && "should be a part of a comparison, or in a failed statement");
-        return "";
+        // the ones for a variant are only used in a comparison
+        return generate_constant(code->enum_values.at(x.uid.value), code->expression_types.at(x.uid.value));
     }
 
     std::string
@@ -1643,6 +1786,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::string
     on_getproperty_expression(const GetPropertyExpression& x) override
     {
+        if(const auto found = code->enum_values.find(x.uid.value); found != code->enum_values.end())
+        {
+            return generate_constant(found->second, code->expression_types.at(x.uid.value));
+        }
         const auto [object, structure] = generate_object(x);
         return object + generate_path(structure->find_path(x.name));
     }
@@ -1793,6 +1940,35 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         std::vector<std::string> values;
         for(const auto& value: x.values) { values.emplace_back(generate_value(value)); }
         return fmt::format("{}{{{}, {}}}", type_name(type), generate_collection(*fields[0].type.structure, texts), generate_collection(*fields[1].type.structure, values));
+    }
+
+    std::string
+    on_values_expression(const ValuesExpression& x) override
+    {
+        const auto& structure = *code->collections.at(x.uid.value);
+        std::vector<std::string> values;
+        for(const auto& value: code->tested_values.at(x.uid.value))
+        {
+            values.emplace_back(generate_constant(value, structure.collection->value));
+        }
+        return generate_collection(structure, values);
+    }
+
+    std::string
+    generate_constant(const ConstantValue& value, const Type& type) const
+    {
+        if(const auto* boolean = std::get_if<bool>(&value)) { return *boolean ? "true" : "false"; }
+        if(const auto* text = std::get_if<std::string>(&value)) { return string_literal(*text); }
+
+        const auto number = std::get<i64>(value);
+        if(type.kind != TypeKind::enumeration)
+        {
+            return fmt::format("{}{{{}}}", type_name(type), generate_int(number));
+        }
+        const auto* const found = type.enumeration->find_first(number);
+        return found != nullptr
+            ? fmt::format("{}::{}", type_name(type), cpp_name(found->name))
+            : fmt::format("static_cast<{}>({})", type_name(type), generate_int(number));
     }
 
     std::string

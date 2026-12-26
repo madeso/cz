@@ -94,6 +94,8 @@ name_from_type(const Type& type)
         }
     case TypeKind::onion:
         return encode_name(type.onion->module_name) + "_" + encode_name(type.onion->generated_name.empty() ? type.onion->name : type.onion->generated_name);
+    case TypeKind::enumeration:
+        return encode_name(type.enumeration->module_name) + "_" + encode_name(type.enumeration->generated_name.empty() ? type.enumeration->name : type.enumeration->generated_name);
     default:
         return encode_name(type.to_string());
     }

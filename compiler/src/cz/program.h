@@ -86,6 +86,26 @@ struct UnionDeclaration
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
 };
 
+struct EnumValueDeclaration
+{
+    std::string name;
+    Offset offset;
+    std::shared_ptr<Expression> value; // null if it is counted from the one before it
+};
+
+/// `enum Name { A, B = 4 }` or `enum #bitset Name: i32 { A, B }`
+struct EnumDeclaration
+{
+    std::vector<Attribute> attributes;
+    bool is_exported;
+    bool is_bitset;
+    std::string name;
+    Offset offset;
+    std::optional<TypeName> size;
+    std::vector<EnumValueDeclaration> values;
+    std::vector<TypeParameter> type_parameters = {}; // always empty, enums can't be generic
+};
+
 struct ConstDeclaration
 {
     bool is_exported;
@@ -123,6 +143,7 @@ struct FunctionDeclaration
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
     std::vector<TypedefDeclaration> typedefs;
+    std::vector<EnumDeclaration> enums;
 
     bool is_this_mutable = false; // only for functions in a struct, `proc mut name()`
 
@@ -181,6 +202,7 @@ struct Module
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
     std::vector<TypedefDeclaration> typedefs;
+    std::vector<EnumDeclaration> enums;
     std::vector<TraitDeclaration> traits;
     std::vector<ConstDeclaration> consts;
     std::vector<FunctionDeclaration> functions;

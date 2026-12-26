@@ -14,6 +14,7 @@
 #include <fmt/format.h>
 
 #include "cz/ast.h"
+#include "cz/constant.h"
 #include "cz/errorhandler.h"
 #include "cz/printhandler.h"
 
@@ -127,6 +128,7 @@ for_each_child(const Expression& expression, const std::function<void(const std:
         break;
     case ExpressionType::grouping_expression: add(static_cast<const GroupingExpression&>(expression).expression); break;
     case ExpressionType::insert_expression: add(static_cast<const InsertExpression&>(expression).value); break;
+    case ExpressionType::values_expression: add(static_cast<const ValuesExpression&>(expression).object); break;
     case ExpressionType::index_expression:
         {
             const auto& x = static_cast<const IndexExpression&>(expression);
@@ -244,7 +246,11 @@ find_children(const Statement& statement)
         break;
     case StatementType::switch_statement:
         add_expression(static_cast<const SwitchStatement&>(statement).subject);
-        for(const auto& c: static_cast<const SwitchStatement&>(statement).cases) { add_all(c.body); }
+        for(const auto& c: static_cast<const SwitchStatement&>(statement).cases)
+        {
+            for(const auto& label: c.labels) { add_expression(label.value); }
+            add_all(c.body);
+        }
         break;
     case StatementType::macrocall_statement:
         for(const auto& argument: static_cast<const MacroCallStatement&>(statement).arguments) { add_expression(argument.value); }
@@ -302,7 +308,10 @@ struct DeclaredNames
             case StatementType::switch_statement:
                 for(const auto& c: static_cast<const SwitchStatement&>(statement).cases)
                 {
-                    if(c.binding) { add(c.binding->name); }
+                    for(const auto& label: c.labels)
+                    {
+                        if(label.binding) { add(label.binding->name); }
+                    }
                 }
                 break;
             case StatementType::macrocall_statement:
@@ -867,8 +876,10 @@ struct MacroChecker
         case StatementType::switch_statement:
             for(const auto& c: static_cast<const SwitchStatement&>(statement).cases)
             {
-                check_inserted_name(c.variant, c.variant_offset);
-                if(c.binding) { check_inserted_name(c.binding->name, c.binding->offset); }
+                for(const auto& label: c.labels)
+                {
+                    if(label.binding) { check_inserted_name(label.binding->name, label.binding->offset); }
+                }
             }
             break;
         case StatementType::macrocall_statement:
@@ -980,6 +991,7 @@ struct Command
     const MacroCommand* command;
     std::shared_ptr<const Environment> environment; // where it was written
     bool is_in_loop = false; // is there a loop between the call and the macro with the command?
+    bool is_in_switch = false; // the same for a switch, but that is only for a break
 };
 
 
@@ -991,6 +1003,8 @@ struct Exit
         regular, // there is a loop for it, or the checker will say that there is none
         outside, // the loop is outside of the macro
         wrong_loop, // in a command, and the loop is in the body
+        outer_switch, // the switch is in the macro
+        wrong_switch, // in a command, and the switch is in the body
         command
     };
     Kind kind = Kind::regular;
@@ -1007,6 +1021,7 @@ struct Environment
     Exit on_break = {};
     Exit on_continue = {};
     bool is_in_loop = false; // in the code from the macro
+    bool is_in_switch = false; // the same, but only if a break would be for the switch
 };
 
 
@@ -1279,6 +1294,7 @@ struct Expander
                 return new_expression<PresentExpression>(offset, std::move(value), copy_child(x.get));
             }
         case ExpressionType::type_expression: return new_expression<TypeExpression>(offset, copy_type(static_cast<const TypeExpression&>(*expression).type, environment));
+        case ExpressionType::values_expression: return new_expression<ValuesExpression>(offset, copy_child(static_cast<const ValuesExpression&>(*expression).object));
         case ExpressionType::index_expression:
             {
                 const auto& x = static_cast<const IndexExpression&>(*expression);
@@ -1530,10 +1546,6 @@ struct Expander
     std::optional<Value>
     calculate(TokenType op, i64 left, i64 right, const Offset& offset)
     {
-        constexpr auto max = std::numeric_limits<i64>::max();
-        constexpr auto min = std::numeric_limits<i64>::min();
-        auto is_ok = true;
-        i64 ret = 0;
         switch(op)
         {
         case TokenType::EQUAL_EQUAL: return left == right;
@@ -1542,43 +1554,26 @@ struct Expander
         case TokenType::LESS_EQUAL: return left <= right;
         case TokenType::GREATER: return left > right;
         case TokenType::GREATER_EQUAL: return left >= right;
-        case TokenType::PLUS:
-            is_ok = right > 0 ? left <= max - right : left >= min - right;
-            if(is_ok) { ret = left + right; }
-            break;
-        case TokenType::MINUS:
-            is_ok = right < 0 ? left <= max + right : left >= min + right;
-            if(is_ok) { ret = left - right; }
-            break;
-        case TokenType::STAR:
-            {
-                const auto magnitude = [](i64 x) { return x < 0 ? u64{0} - static_cast<u64>(x) : static_cast<u64>(x); };
-                const auto is_negative = (left < 0) != (right < 0);
-                const auto limit = static_cast<u64>(max) + (is_negative ? 1 : 0);
-                is_ok = left == 0 || right == 0 || magnitude(left) <= limit / magnitude(right);
-                if(is_ok) { ret = static_cast<i64>(static_cast<u64>(left) * static_cast<u64>(right)); }
-                break;
-            }
-        case TokenType::SLASH:
-        case TokenType::PERCENT:
+        case TokenType::SLASH: case TokenType::PERCENT:
             if(right == 0)
             {
                 fail(offset, "Division by zero");
                 return std::nullopt;
             }
-            is_ok = left != min || right != -1;
-            if(is_ok) { ret = op == TokenType::SLASH ? left / right : left % right; }
+            break;
+        case TokenType::PLUS: case TokenType::MINUS: case TokenType::STAR:
             break;
         default:
-            assert(false);
-            break;
+            fail(offset, fmt::format("'{}' can't be used with this", tokentype_to_string(op)));
+            return std::nullopt;
         }
-        if(is_ok == false)
+        const auto ret = cz::calculate(op, left, right);
+        if(ret.has_value() == false)
         {
             fail(offset, "The result doesn't fit in i64");
             return std::nullopt;
         }
-        return ret;
+        return *ret;
     }
 
     /// A argument that needs to be known while compiling
@@ -1672,9 +1667,23 @@ struct Expander
         environment.on_break = {};
         environment.on_continue = {};
         environment.is_in_loop = true;
+        environment.is_in_switch = false;
         for(auto& command: environment.commands)
         {
             command.is_in_loop = true;
+        }
+        return environment;
+    }
+
+    static Environment
+    in_switch(Environment environment)
+    {
+        environment.on_break = {};
+        environment.is_in_switch = true;
+        environment.on_continue.command.is_in_switch = true;
+        for(auto& command: environment.commands)
+        {
+            command.is_in_switch = true;
         }
         return environment;
     }
@@ -1797,12 +1806,16 @@ struct Expander
                 std::vector<SwitchCase> cases;
                 for(const auto& c: x.cases)
                 {
-                    auto copied = SwitchCase{find_member_name(c.variant, environment), find_offset(c.variant_offset, environment), std::nullopt, {}};
-                    if(c.binding)
+                    auto copied = SwitchCase{};
+                    for(const auto& label: c.labels)
                     {
-                        copied.binding = SwitchBinding{c.binding->attributes, find_name(c.binding->name, environment), find_name_offset(c.binding->name, c.binding->offset, environment)};
+                        copied.labels.emplace_back(SwitchLabel{label.kind, find_offset(label.offset, environment), label.value ? copy_expression(label.value) : nullptr, std::nullopt});
+                        if(const auto& binding = label.binding)
+                        {
+                            copied.labels.back().binding = SwitchBinding{binding->attributes, find_name(binding->name, environment), find_name_offset(binding->name, binding->offset, environment)};
+                        }
                     }
-                    copied.body = expand_statements(c.body, environment);
+                    copied.body = expand_statements(c.body, in_switch(environment));
                     cases.emplace_back(std::move(copied));
                 }
                 add(new_statement<SwitchStatement>(offset, std::move(subject), std::move(cases)));
@@ -1861,6 +1874,16 @@ struct Expander
                 environment.frame != nullptr ? std::vector<std::pair<Offset, std::string>>{{environment.frame->use->call, "used here"}} : std::vector<std::pair<Offset, std::string>>{}
             ), output);
             break;
+        case Exit::Kind::outer_switch:
+            add_error(offset, reporter->error(offset, fmt::format("'{}' would be for a switch in {}", name, exit.name)), output);
+            break;
+        case Exit::Kind::wrong_switch:
+            add_error(offset, reporter->error
+            (
+                offset, fmt::format("{} can't be used in a switch inside of the body, its '{}' would be for the switch", exit.name, name),
+                environment.frame != nullptr ? std::vector<std::pair<Offset, std::string>>{{environment.frame->use->call, "used here"}} : std::vector<std::pair<Offset, std::string>>{}
+            ), output);
+            break;
         case Exit::Kind::command:
             expand_command(exit.command, name, statement.offset, {}, environment, output);
             break;
@@ -1886,10 +1909,16 @@ struct Expander
         inserted.insert({body.call, body.body});
         auto inside = environment.is_in_loop ? in_loop(*body.environment) : *body.environment;
         inside.is_in_loop = environment.is_in_loop;
+        inside.is_in_switch = false;
+        if(environment.is_in_switch)
+        {
+            inside = in_switch(std::move(inside));
+            inside.on_break = Exit{Exit::Kind::outer_switch, environment.frame->macro->name};
+        }
         if(environment.is_in_loop == false)
         {
-            inside.on_break = Exit{Exit::Kind::outside, environment.frame->macro->name};
-            inside.on_continue = inside.on_break;
+            inside.on_continue = Exit{Exit::Kind::outside, environment.frame->macro->name};
+            if(environment.is_in_switch == false) { inside.on_break = inside.on_continue; }
         }
 
         // what the command was written in continues to change
@@ -1973,6 +2002,11 @@ struct Expander
             inside.on_break = Exit{Exit::Kind::wrong_loop, name};
             inside.on_continue = inside.on_break;
             inside.is_in_loop = false;
+        }
+        else if(command.is_in_switch)
+        {
+            inside.on_break = Exit{Exit::Kind::wrong_switch, name};
+            inside.is_in_switch = false;
         }
         const auto arguments = x ? x->arguments : std::vector<MacroArgument>{};
         const auto bodies = x ? x->bodies : std::vector<MacroBody>{};
@@ -2436,6 +2470,7 @@ struct Expander
         std::map<const MacroParameter*, Offset> excess = {}; // evaluated more than once, and where
 
         using Counts = std::map<const MacroParameter*, std::size_t>;
+        std::optional<Counts>* after_break = nullptr; // null if a break is for a loop
 
         void
         add_expression(const std::shared_ptr<Expression>& expression, Counts* counts)
@@ -2490,6 +2525,7 @@ struct Expander
         add_loop(const std::vector<std::shared_ptr<Expression>>& expressions, const std::vector<const Statement*>& statements, Counts counts)
         {
             const auto was_in_loop = std::exchange(is_in_loop, true);
+            auto* const old_after_break = std::exchange(after_break, nullptr);
             auto after = std::optional{counts};
             for(const auto& x: expressions) { add_expression(x, &counts); }
             for(const auto* x: statements)
@@ -2497,6 +2533,7 @@ struct Expander
                 if(x != nullptr) { add_statement(*x, counts); }
             }
             is_in_loop = was_in_loop;
+            after_break = old_after_break;
             join(&after, counts);
             return after;
         }
@@ -2520,7 +2557,14 @@ struct Expander
                     const auto& x = static_cast<const SwitchStatement&>(statement);
                     add_expression(x.subject, &counts);
                     std::optional<Counts> ret;
-                    for(const auto& c: x.cases) { join(&ret, add_statements(c.body, counts)); }
+                    auto* const old_after_break = std::exchange(after_break, &ret);
+                    for(const auto& c: x.cases)
+                    {
+                        // the conditions are evaluated until one is true
+                        for(const auto& label: c.labels) { add_expression(label.value, &counts); }
+                        join(&ret, add_statements(c.body, counts));
+                    }
+                    after_break = old_after_break;
                     return ret;
                 }
             case StatementType::while_statement:
@@ -2544,6 +2588,8 @@ struct Expander
                 add_expression(static_cast<const ReturnStatement&>(statement).value, &counts);
                 return std::nullopt;
             case StatementType::break_statement:
+                if(after_break != nullptr) { join(after_break, counts); }
+                return std::nullopt;
             case StatementType::continue_statement:
             case StatementType::error_statement:
                 return std::nullopt;

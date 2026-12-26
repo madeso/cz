@@ -13,9 +13,13 @@ std::string
 print_ast(const Module& module);
 
 /// Does every path through the statements end with a return, break or continue (or never end)?
-/// A break or continue is always for a loop inside of the function, so for a function body it means that it returns.
+/// A break or continue is always for a loop or switch inside of the function, so for a function body it means that it returns.
 bool
 always_leaves(const std::vector<std::shared_ptr<Statement>>& statements);
+
+/// Is there a break for the loop or switch that the statements are in?
+bool
+has_break(const std::vector<std::shared_ptr<Statement>>& statements);
 
 /// Is it `_ = value;`?
 bool

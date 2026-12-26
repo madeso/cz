@@ -229,12 +229,28 @@ struct SwitchBinding
     Offset offset;
 };
 
+enum class SwitchLabelKind
+{
+    value, // `case value:`, the value could also be the name of a variant or enum value
+    condition, // `#case condition:`
+    fallback // `default:`
+};
+
+struct SwitchLabel
+{
+    SwitchLabelKind kind;
+    Offset offset;
+    std::shared_ptr<Expression> value; // null for default
+    std::optional<SwitchBinding> binding; // only for variants
+};
+
+/// All labels before the code, like in `case 1: case 2: code`
 struct SwitchCase
 {
-    std::string variant;
-    Offset variant_offset;
-    std::optional<SwitchBinding> binding;
+    std::vector<SwitchLabel> labels;
     std::vector<std::shared_ptr<Statement>> body;
+
+    bool has_label(SwitchLabelKind kind) const;
 };
 
 /// What a macro can use while compiling

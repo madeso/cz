@@ -9,12 +9,13 @@ namespace cz
 {
 
 
-Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer}; }
+Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer, enumeration}; }
 bool Type::is_error() const { return kind == TypeKind::error; }
 bool Type::is_int() const { return kind == TypeKind::i32 || kind == TypeKind::i64; }
 bool Type::is_float() const { return kind == TypeKind::f32 || kind == TypeKind::f64; }
 bool Type::is_number() const { return is_int() || is_float(); }
-bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::boolean || is_view(); }
+bool Type::is_bitset() const { return kind == TypeKind::enumeration && enumeration->is_bitset; }
+bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::boolean || kind == TypeKind::enumeration || is_view(); }
 
 
 /// A array can be inside of the type of its values, so remember the arrays that are being checked
@@ -94,7 +95,8 @@ Type::is_local() const
         return pointer->type.is_local();
     }
     return (kind == TypeKind::structure && structure->is_local())
-        || (kind == TypeKind::onion && onion->is_local());
+        || (kind == TypeKind::onion && onion->is_local())
+        || (kind == TypeKind::enumeration && enumeration->is_local());
 }
 
 
@@ -172,6 +174,7 @@ Type::to_string() const
             ? (structure->parent->name.empty() ? "" : union_to_string(*structure->parent)) + "." + structure->name
             : structure->name + arguments_to_string(structure->arguments);
     case TypeKind::onion:     return union_to_string(*onion);
+    case TypeKind::enumeration: return enumeration->name;
     case TypeKind::pointer:   return pointer->type.to_string() + (pointer->is_owning ? "&" : "*") + (pointer->is_nullable ? "?" : "");
     default:                  assert(false); return "???";
     }
@@ -196,6 +199,37 @@ bool
 UnionInfo::is_local() const
 {
     return arguments.empty() ? generated_name.empty() == false : is_any_local(arguments);
+}
+
+
+bool EnumInfo::is_local() const { return generated_name.empty() == false; }
+
+
+const EnumValueInfo*
+EnumInfo::find_value(const std::string& value_name) const
+{
+    const auto found = std::find_if(values.begin(), values.end(), [&value_name](const EnumValueInfo& x) { return x.name == value_name; });
+    return found != values.end() ? &*found : nullptr;
+}
+
+
+const EnumValueInfo*
+EnumInfo::find_first(i64 value) const
+{
+    const auto found = std::find_if(values.begin(), values.end(), [value](const EnumValueInfo& x) { return x.value == value; });
+    return found != values.end() ? &*found : nullptr;
+}
+
+
+i64
+EnumInfo::mask() const
+{
+    i64 ret = 0;
+    for(const auto& x: values)
+    {
+        ret |= x.value;
+    }
+    return ret;
 }
 
 
@@ -341,6 +375,7 @@ UnionInfo::find_variant(const StructInfo* structure) const
 Type type_from_kind(TypeKind kind) { return {kind, nullptr, nullptr}; }
 Type type_from_struct(const StructInfo* structure) { return {TypeKind::structure, structure, nullptr}; }
 Type type_from_union(const UnionInfo* onion) { return {TypeKind::onion, nullptr, onion}; }
+Type type_from_enum(const EnumInfo* enumeration) { return {TypeKind::enumeration, nullptr, nullptr, nullptr, nullptr, enumeration}; }
 Type type_from_pointer(const PointerInfo* pointer) { return {TypeKind::pointer, nullptr, nullptr, nullptr, pointer}; }
 
 

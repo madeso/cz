@@ -49,7 +49,7 @@ func first_above(numbers: Array<int>, limit: int): int
     return -1;
 }
 
-// break in a switch leaves the loop, since a case never needs one
+// continue is for the loop, but break only leaves the switch
 func count_until_stop(orders: Array<Order>): int
 {
     var ret = 0;
@@ -57,9 +57,11 @@ func count_until_stop(orders: Array<Order>): int
     {
         switch(order)
         {
-            case Move: ret += order.steps;
+            case Move:
+                ret += order.steps;
+                break;
             case Wait: continue;
-            case Stop: break;
+            case Stop: return ret;
         }
     }
     return ret;

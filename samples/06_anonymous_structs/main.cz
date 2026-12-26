@@ -46,7 +46,9 @@ func parse_answer(answer: string): int
     {
         case Yes: return 1;
         case No: return 0;
-        case Other(other): if(other.text == "") return 0 - 1;
+        case Other(other):
+            if(other.text == "") return 0 - 1;
+            break;
     }
     return 2;
 }

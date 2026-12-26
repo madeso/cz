@@ -79,8 +79,7 @@ TEST_CASE("scanner reserves everything that starts with #", "[scanner]")
 
 TEST_CASE("scanner errors", "[scanner]")
 {
-    CHECK(StringEq(scan("a & b && c").errors, {}));
-    CHECK(StringEq(scan("a | b").errors, {"main.cz:1:3 Expected '||' or '|>'"}));
+    CHECK(StringEq(scan("a & b && c | d || e ^ ~f << g |= h &= i ^= j |> k").errors, {}));
     CHECK(StringEq(scan("\n  \"abc\nd").errors, {"main.cz:2:3 Unterminated string"}));
     CHECK(StringEq(scan("\"a\\qb\"").errors, {"main.cz:1:3 Unknown escape sequence"}));
     CHECK(StringEq(scan("a # 1 #2").errors, {"main.cz:1:3 Expected a keyword after '#'", "main.cz:1:7 Expected a keyword after '#'"}));

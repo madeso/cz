@@ -24,6 +24,7 @@ add_custom_command(
 set(cz_src
     src/cz/ast.cc src/cz/ast.h
     src/cz/checker.cc src/cz/checker.h
+    src/cz/constant.cc src/cz/constant.h
     src/cz/cpp_generator.cc src/cz/cpp_generator.h
     src/cz/cpp_names.cc src/cz/cpp_names.h
     src/cz/errorhandler.cc src/cz/errorhandler.h

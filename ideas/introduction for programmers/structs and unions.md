@@ -146,8 +146,50 @@ proc unions()
 ```
 
 - Forgetting a variant in a `switch` is a error.
-- A case doesn't need a `break`, since it never continues in the next one. In a loop, `break` leaves the loop and not only the `switch`.
+- If there are several cases before the code, then it isn't known what variant it is and it can't have a name.
 
 See {{<link "Support both open and closed enum structures.md">}}.
+
+## Enums
+
+A `enum` without `union` is a list of names. A `#bitset` is one where the values can be combined:
+
+```c
+enum Color { Red, Green = 4, Blue }
+enum #bitset Access { Read, Write, Execute, All = Read | Write | Execute }
+
+func is_warm(color: Color): bool
+{
+    switch(color)
+    {
+        case Red: return true;
+        case Green:
+        case Blue: return false;
+    }
+}
+
+func can_read(access: Access): bool { return access & .Read == .Read; }
+
+proc enums()
+{
+    let color: Color = .Blue;           // or Color.Blue
+    print(string_from_int(color #as int));
+
+    var access = Access.Read | .Write;
+    access |= .Execute;
+    access &= ~Access.Write;
+    if(can_read(access) && is_warm(color)) { print("ok"); }
+
+    let number: int = color;            // error
+    let both = Color.Red | Color.Blue;  // error
+}
+```
+
+- A value that isn't specified is one more than the one before it. In a `#bitset` it is the next free bit.
+- The values are `i64`, or `i32` with `enum Color: i32 { ... }`.
+- A enum isn't a number, so it has to be converted with `#as int`. A number can't be converted to a enum, use a `switch` for that.
+- A `#bitset` has `|`, `&`, `^` and `~`. Nothing else has them, not even `int`.
+
+See {{<link "bitset.md">}}.
 
 Next: {{<link "string formatting.md">}}

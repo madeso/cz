@@ -59,6 +59,11 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             ret.emplace_back(print_typedef(x));
         }
 
+        for(const auto& x: module.enums)
+        {
+            ret.emplace_back(print_enum(x));
+        }
+
         for(const auto& x: module.traits)
         {
             std::vector<std::string> children = {x.name + type_parameters_to_string(x.type_parameters)};
@@ -151,6 +156,17 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     print_typedef(const TypedefDeclaration& x)
     {
         return print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name + type_parameters_to_string(x.type_parameters), type_to_string(x.type)});
+    }
+
+    std::string
+    print_enum(const EnumDeclaration& x)
+    {
+        std::vector<std::string> children = {x.name + (x.size ? ":" + type_to_string(*x.size) : "")};
+        for(const auto& value: x.values)
+        {
+            children.emplace_back(value.value != nullptr ? parenthesize(value.name, {value.value->accept(this)}) : value.name);
+        }
+        return print_declaration(x.is_bitset ? "bitset" : "enum", x.attributes, x.is_exported, children);
     }
 
     void
@@ -304,6 +320,10 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         for(const auto& onion: x.typedefs)
         {
             children.emplace_back(print_typedef(onion));
+        }
+        for(const auto& enumeration: x.enums)
+        {
+            children.emplace_back(print_enum(enumeration));
         }
         if(x.body)
         {
@@ -543,15 +563,27 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         std::vector<std::string> children = {x.subject->accept(this)};
         for(const auto& c: x.cases)
         {
-            std::vector<std::string> case_children =
+            // the kind is written for all labels except for the first
+            std::string kind;
+            std::vector<std::string> case_children;
+            for(const auto& label: c.labels)
             {
-                c.binding.has_value() ? fmt::format("{}({}{})", c.variant, print_attributes(c.binding->attributes), c.binding->name) : c.variant
-            };
+                const auto label_kind =
+                    label.kind == SwitchLabelKind::value ? "case" :
+                    label.kind == SwitchLabelKind::condition ? "#case" :
+                    "default";
+                if(kind.empty()) { kind = label_kind; }
+                else { case_children.emplace_back(label_kind); }
+                if(label.value != nullptr)
+                {
+                    case_children.emplace_back(label.value->accept(this) + (label.binding ? fmt::format("({}{})", print_attributes(label.binding->attributes), label.binding->name) : ""));
+                }
+            }
             for(auto& statement: print_statements(c.body))
             {
                 case_children.emplace_back(std::move(statement));
             }
-            children.emplace_back(parenthesize("case", case_children));
+            children.emplace_back(parenthesize(kind, case_children));
         }
         return parenthesize("switch", children);
     }
@@ -659,6 +691,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_values_expression(const ValuesExpression& x) override
+    {
+        return parenthesize("#values", {x.object->accept(this)});
+    }
+
+    std::string
     on_index_expression(const IndexExpression& x) override
     {
         std::vector<std::string> children = {x.object->accept(this)};
@@ -746,14 +784,11 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
 };
 
 
-/// Is there a break for the loop that the statement is the body of?
+/// Is there a break for the loop or switch that the statement is in?
 bool
 has_break(const Statement& statement)
 {
-    const auto is_any = [](const std::vector<std::shared_ptr<Statement>>& statements)
-    {
-        return std::any_of(statements.begin(), statements.end(), [](const std::shared_ptr<Statement>& x) { return has_break(*x); });
-    };
+    const auto is_any = [](const std::vector<std::shared_ptr<Statement>>& statements) { return cz::has_break(statements); };
     switch(statement.get_type())
     {
     case StatementType::break_statement:
@@ -767,13 +802,8 @@ has_break(const Statement& statement)
             const auto& x = static_cast<const IfStatement&>(statement);
             return has_break(*x.then_branch) || (x.else_branch != nullptr && has_break(*x.else_branch));
         }
-    case StatementType::switch_statement:
-        {
-            const auto& cases = static_cast<const SwitchStatement&>(statement).cases;
-            return std::any_of(cases.begin(), cases.end(), [&is_any](const SwitchCase& c) { return is_any(c.body); });
-        }
     default:
-        // a break in another loop is for that loop
+        // a break in another loop or switch is for that one
         return false;
     }
 }
@@ -820,11 +850,11 @@ always_leaves(const Statement& statement)
         }
     case StatementType::switch_statement:
         {
-            // the checker requires that all variants are handled
+            // the checker requires that all values are handled
             const auto& cases = static_cast<const SwitchStatement&>(statement).cases;
             return std::all_of(cases.begin(), cases.end(), [](const SwitchCase& c)
             {
-                return cz::always_leaves(c.body);
+                return cz::always_leaves(c.body) && cz::has_break(c.body) == false;
             });
         }
     default:
@@ -844,6 +874,20 @@ std::string
 print_ast(const Module& module)
 {
     return AstPrinter{}.run(module);
+}
+
+
+bool
+SwitchCase::has_label(SwitchLabelKind kind) const
+{
+    return std::any_of(labels.begin(), labels.end(), [kind](const SwitchLabel& x) { return x.kind == kind; });
+}
+
+
+bool
+has_break(const std::vector<std::shared_ptr<Statement>>& statements)
+{
+    return std::any_of(statements.begin(), statements.end(), [](const std::shared_ptr<Statement>& x) { return has_break(*x); });
 }
 
 

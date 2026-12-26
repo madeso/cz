@@ -55,7 +55,7 @@ TEST_CASE("checker accepts valid code", "[checker]")
             swap(mut p.x, mut p.y);
             var s: Shape = p;
             s = Shape.Circle{radius: area(p)};
-            switch(s) { case Point: s.x = 1; grow(mut s); case Circle: s.radius -= 1; case Empty: }
+            switch(s) { case Point: s.x = 1; grow(mut s); break; case Circle: s.radius -= 1; break; case Empty: break; }
             let same: Shape.Circle = Shape.Circle{radius: -(1)};
             if(area(same) == 3 && !(sign(1) != 1) || "a" + "b" == "ab") print("ok");
             let c = b / 2;
@@ -123,9 +123,9 @@ TEST_CASE("checker mutability", "[checker]")
     CHECK(StringEq(check_body("1 = 2;"), {"main.cz:2:1 Can't change this, it isn't a var"}));
     CHECK(StringEq(check_errors("proc f(a: int) { a = 1; } func main() {}"),
         {"main.cz:1:18 Can't change 'a', the parameter isn't marked with mut"}));
-    CHECK(StringEq(check_shapes("switch(s()) { case P(p): p.x = 1; case C(c): case E(e): }"),
+    CHECK(StringEq(check_shapes("switch(s()) { case P(p): p.x = 1; break; case C(c): break; case E(e): break; }"),
         {"main.cz:3:26 Can't change 'p', it is a copy of the value in the switch"}));
-    CHECK(StringEq(check_shapes("let a = s(); switch(a) { case P: a.x = 1; case C: case E: }"),
+    CHECK(StringEq(check_shapes("let a = s(); switch(a) { case P: a.x = 1; break; case C: break; case E: break; }"),
         {"main.cz:3:34 Can't change 'a', it is declared with let"}));
 }
 
@@ -252,7 +252,7 @@ TEST_CASE("checker anonymous structs in fields", "[checker]")
         "func main()\n"
         "{\n"
         "  var s = S{a: {x: {t: T{y: 1}}}, b: {x: 2}}; s.a.x.t.y = 3; s.b = {x: 4}; let b = s.b; s.b = b;\n"
-        "  let u: U = U.V{a: {x: b.x}}; switch(u) { case V: s.b.x = u.a.x; }\n"
+        "  let u: U = U.V{a: {x: b.x}}; switch(u) { case V: s.b.x = u.a.x; break; }\n"
         "}"
     ), {}));
 
@@ -317,7 +317,7 @@ TEST_CASE("checker unions in functions", "[checker]")
         "  enum union U { G, L, I { s: struct { x: int; } } } struct L { u: V; } enum union V { A {} }\n"
         "}\n"
         "func g(): #auto { enum union U { A {} } let u: U = U.A{}; return u; }\n"
-        "func main() { var u = g(); u = g(); let x: int = f(1); switch(u) { case A: } }"
+        "func main() { var u = g(); u = g(); let x: int = f(1); switch(u) { case A: break; } }"
     ), {}));
 
     // only in the function
@@ -418,7 +418,7 @@ TEST_CASE("checker aliases", "[checker]")
         "alias B = A; alias A = int; alias P = struct { x: B; }; alias U = V; alias C = U.C; enum union V { C { p: P } }\n"
         "struct E #extend P { y: A; } const k: A = 1; func f(a: A, _ p: P): B { return a + p.x; }\n"
         "func main() { var a: B = 1; let b = 10; a = b; let i: int = a; let p = P{x: a}; let u: U = U.C{p: p}; let c: C = V.C{p: p};\n"
-        "switch(u) { case C: let j: int = f(1, u.p) + k + i + c.p.x; } let e = E{...p, y: 2}; let q: P = e.P; alias L = int; let l: L = a; }"
+        "switch(u) { case C: let j: int = f(1, u.p) + k + i + c.p.x; break; } let e = E{...p, y: 2}; let q: P = e.P; alias L = int; let l: L = a; }"
     ), {}));
 
     CHECK(StringEq(check_errors("alias A = B; alias B = A; alias C = C; type D = struct { d: D; }; alias int = f32; func main() { let a: A = 1; }"),
@@ -477,7 +477,7 @@ TEST_CASE("checker strong typedefs", "[checker]")
     }));
 
     // structs and unions
-    CHECK(StringEq(check_strong("p.x = 2; p = Pos{...p, x: 3}; let q: Point = p #as Point; s = S2.Circle{r: 1}; s = q; s = p #as Point; let t = q #as Shape; s = t #as S2; switch(s) { case Point: b = s.x; case Circle: a = s.r; }"), {}));
+    CHECK(StringEq(check_strong("p.x = 2; p = Pos{...p, x: 3}; let q: Point = p #as Point; s = S2.Circle{r: 1}; s = q; s = p #as Point; let t = q #as Shape; s = t #as S2; switch(s) { case Point: b = s.x; break; case Circle: a = s.r; break; }"), {}));
     CHECK(StringEq(check_strong("p = Point{x: 1}; s = p; let t: Shape = s;"),
     {
         "main.cz:4:5 Expected Pos but found Point",
@@ -741,7 +741,7 @@ TEST_CASE("checker auto return types", "[checker]")
     CHECK(StringEq(check_errors("func main() { let a = 1; a |> f($); } func f(p: int): #auto { return a + $ + p; }"),
     {
         "main.cz:1:70 There is no variable named 'a'",
-        "main.cz:1:74 $ can only be used on the right side of |>"
+        "main.cz:1:74 $ can only be used on the right side of |> and in a #case"
     }));
 
     CHECK(StringEq(check_errors("[cpp(code: \"\")] func f(): #auto; func main() { f(); }"),
@@ -752,18 +752,18 @@ TEST_CASE("checker auto return types", "[checker]")
 
 TEST_CASE("checker unions", "[checker]")
 {
-    CHECK(StringEq(check_shapes("let a = s(); switch(a) { case P: case P: case X: case C: }"),
+    CHECK(StringEq(check_shapes("let a = s(); switch(a) { case P: break; case P: break; case X: break; case C: break; }"),
     {
-        "main.cz:3:39 There is already a case for 'P'",
-        "main.cz:3:47 There is no variant named 'X' in 'S'",
+        "main.cz:3:46 There is already a case for 'P'",
+        "main.cz:3:61 There is no variant named 'X' in 'S'",
         "main.cz:3:14 The switch has no case for 'E'"
     }));
-    CHECK(StringEq(check_shapes("switch(1) {}"), {"main.cz:3:8 Expected a union but found i64"}));
+    CHECK(StringEq(check_shapes("switch(1) {}"), {"main.cz:3:1 A switch over i64 needs a default, since there could be other values"}));
 
     // the value only needs a name if it is used
-    CHECK(StringEq(check_files({{"main.cz", shapes + "func main() { switch(s()) { case P: case C(a): let b = a; main(); case E: } }"}}).warnings,
-        {"main.cz:2:52 error: The variable 'b' is never used"}));
-    CHECK(StringEq(check_errors(shapes + "struct H { s: S; } func main() { let h = H{s: s()}; switch(h.s) { case P: let x = h.s.x; case C: case E: } }"),
+    CHECK(StringEq(check_files({{"main.cz", shapes + "func main() { switch(s()) { case P: break; case C(a): let b = a; main(); break; case E: break; } }"}}).warnings,
+        {"main.cz:2:59 error: The variable 'b' is never used"}));
+    CHECK(StringEq(check_errors(shapes + "struct H { s: S; } func main() { let h = H{s: s()}; switch(h.s) { case P: let x = h.s.x; break; case C: break; case E: break; } }"),
         {}));
 
     CHECK(StringEq(check_errors("enum union A {} func main() {}"), {"main.cz:1:12 A union needs at least one variant"}));
@@ -904,11 +904,11 @@ TEST_CASE("checker unused", "[checker]")
         "enum union A { B { b: int }, C {}, D { d: int } }\n"
         "func f(): A { return A.C{}; }\n"
         "func main() { switch(f()) {\n"
-        "case B(b):\n"
-        "case C([unused] c):\n"
-        "case D(d): [unused] let e = d.d;\n"
+        "case B(b): break;\n"
+        "case C([unused] c): break;\n"
+        "case D(d): [unused] let e = d.d; break;\n"
         "}\n"
-        "var g = f(); switch(g) { case B: g.b = 1; case C: case D: } }"
+        "var g = f(); switch(g) { case B: g.b = 1; break; case C: break; case D: break; } }"
     ), {"main.cz:4:8 error: The variable 'b' is never used"}));
 
     // errors hide the warnings
@@ -928,7 +928,7 @@ TEST_CASE("checker ignored", "[checker]")
         }}, {}, cz::AllowedErrors::all);
     };
 
-    const auto ok = check_ignored("_ = f(1, \"\", 2); _ = 1 |> f($, \"\", $); let u: U = U.A{}; switch(u) { case A(_): case B(_): } var a = 1; inc(mut a); _ = 1; nothing();");
+    const auto ok = check_ignored("_ = f(1, \"\", 2); _ = 1 |> f($, \"\", $); let u: U = U.A{}; switch(u) { case A(_): break; case B(_): break; } var a = 1; inc(mut a); _ = 1; nothing();");
     CHECK(StringEq(ok.errors, {}));
     CHECK(StringEq(ok.warnings, {}));
 
@@ -984,8 +984,8 @@ TEST_CASE("checker pipeline", "[checker]")
         {"main.cz:4:50 The right side of |> needs to use the value, write $ where it should be"}));
     CHECK(StringEq(check_pipeline("let a: int = P{x: 1, y: 2} |> add($.x |> $ + 1, $.y);"), {}));
 
-    CHECK(StringEq(check_pipeline("let a = $;"), {"main.cz:4:9 $ can only be used on the right side of |>"}));
-    CHECK(StringEq(check_pipeline("let a = $ |> add($, 1);"), {"main.cz:4:9 $ can only be used on the right side of |>"}));
+    CHECK(StringEq(check_pipeline("let a = $;"), {"main.cz:4:9 $ can only be used on the right side of |> and in a #case"}));
+    CHECK(StringEq(check_pipeline("let a = $ |> add($, 1);"), {"main.cz:4:9 $ can only be used on the right side of |> and in a #case"}));
     CHECK(StringEq(check_pipeline("let a = 1 |> add(1, 2);"),
         {"main.cz:4:14 The right side of |> needs to use the value, write $ where it should be"}));
     CHECK(StringEq(check_pipeline("nothing() |> add($, 1);"), {"main.cz:4:1 This doesn't return a value"}));
@@ -1140,7 +1140,7 @@ TEST_CASE("checker generic types", "[checker]")
     };
 
     CHECK(StringEq(check_generic("var p = Pair<int, string>{a: 1, b: \"\"}; let q: Pair<string, int> = p.swap(); p = q.swap(); p.set(3); let n: Pair<Pair<int, string>, int> = p.nest();"), {}));
-    CHECK(StringEq(check_generic("let a: Maybe<int> = .Some{value: 1}; var b = Maybe<int>.None{} #as Maybe<int>; b = a; switch(a) { case None: case Some: let c: int = a.value; }"), {}));
+    CHECK(StringEq(check_generic("let a: Maybe<int> = .Some{value: 1}; var b = Maybe<int>.None{} #as Maybe<int>; b = a; switch(a) { case None: break; case Some: let c: int = a.value; break; }"), {}));
     CHECK(StringEq(check_generic("let a: int = Pair<int, int>{a: 1, b: 2}.sum(); struct L { x: int; } let b = Maybe<L>.Some{value: L{x: 1}};"), {}));
     CHECK(StringEq(check_errors("struct A<T> { x: T; } struct B<T> #extend A<T> { y: A<T>; } alias I = B<int>; type S = I; const i = I{x: 1, y: A<int>{x: 2}}; func main() { let s = i #as S; let x: int = s.A.x + s.y.x; }"), {}));
 
@@ -1280,7 +1280,7 @@ TEST_CASE("checker state hints", "[checker]")
     // the union itself can be checked too
     is_ok("if(o.data == .Value) { let a: int = o.get() + o.data.value; o.data.value = 2; o.get(); }");
     is_ok("if(o.data != .None) { o.get(); }");
-    is_ok("switch(o.data) { case None: return; case Value: o.get(); } o.get();");
+    is_ok("switch(o.data) { case None: return; case Value: o.get(); break; } o.get();");
     is_ok("o.data = .Value{value: 1}; o.get(); let p = o; p.get(); let q = Optional<int>{...p}; q.get();");
     is_ok("let p = Optional<int>{data: .Value{value: 1}}; p.get(); Optional<int>{data: .Value{value: 1}}.get();");
 
@@ -1367,7 +1367,7 @@ TEST_CASE("checker variants without a union name", "[checker]")
         "main.cz:2:9 It isn't known what union this is, add the name before '.' or write the type",
         "main.cz:2:28 Expected i64 but found a variant",
         "main.cz:2:63 There is no variant named 'B' in enum union { A }",
-        "main.cz:2:82 Only unions have variants, but this is compared with i64"
+        "main.cz:2:82 Only enums and unions have something named like this, but it is compared with i64"
     }));
 }
 
@@ -1676,7 +1676,7 @@ TEST_CASE("checker pointers", "[checker]")
         "var a = new(1); while(see(null) == 2) { free(move a); a = new(2); } free(move a);",
         "var n: N&? = null; n = new(N{v: 1, next: move n}); while(n != null) { let next = take(mut n.next); free(move n); n = move next; }",
         "let n = new(N{v: 1, next: null}); free(move n);",
-        "var u: U = U.P{p: new(1)}; switch(u) { case P: free(take(mut u.p)); case Q: }",
+        "var u: U = U.P{p: new(1)}; switch(u) { case P: free(take(mut u.p)); break; case Q: break; }",
         "let u = new(U.Q{} #as U); free(move u);",
         "let a = new(A{x: 1}); if(a.x == 1) { free(move a); return; } free(move a);",
         "let p = new(new(3)); let q = move *p; free(move p); free(move q);",
@@ -1693,7 +1693,7 @@ TEST_CASE("checker pointers", "[checker]")
         "var w = W{a: new(1), b: null}; free(move w.a); w.a = new(2); free(move w.a); w = W{a: new(1), b: null}; free(move w.a);",
         "let w = new(W{a: new(1), b: new(2)}); if(see(null) == 1) { free(move w.a); } else { let a = move w.a; free(move a); } free(move w.b); free(move w);",
         "var n: N&? = new(N{v: 1, next: null}); while(n != null) { let next = move n.next; free(move n); n = move next; }",
-        "let u = new(U.P{p: new(1)} #as U); switch(*u) { case P: free(move u.p); case Q: } free(move u);",
+        "let u = new(U.P{p: new(1)} #as U); switch(*u) { case P: free(move u.p); break; case Q: break; } free(move u);",
 
         // pipelines
         "new(1) |> free;",
@@ -1748,7 +1748,7 @@ TEST_CASE("checker pointers", "[checker]")
         {"let b = new(A{x: 1}) |> gone($) + gone($); _ = b;", {"main.cz:2:54 The value is moved, so $ can't be used", "main.cz:2:44 note: moved here"}},
         {"let b = new(A{x: 1}) |> $.x == 1 && gone($) == 1; _ = b;",
             {"main.cz:2:23 This A& could own something that would be lost, the right side of |> needs to take it over", "main.cz:2:39 note: this doesn't always take it over"}},
-        {"let u: U = U.P{p: null}; switch(u) { case P(x): _ = x; case Q: }",
+        {"let u: U = U.P{p: null}; switch(u) { case P(x): _ = x; break; case Q: break; }",
             {"main.cz:2:59 'x' would be a copy, but U.P could own something", "main.cz:2:59 note: write only case P: and use the value in the switch"}},
 
         // null
@@ -1763,7 +1763,7 @@ TEST_CASE("checker pointers", "[checker]")
         {"let a: int = null;", {"main.cz:2:28 Expected i64 but found null"}},
         {"if(1 == null) { }", {"main.cz:2:20 Only pointers can be compared with null, but this is i64"}},
         {"_ = *1;", {"main.cz:2:20 Expected a pointer but found i64"}},
-        {"let u = new(U.Q{} #as U); switch(u) { case P: case Q: }", {"main.cz:2:48 Expected a union but found U&", "main.cz:2:48 note: write *u to use what it points to"}}
+        {"let u = new(U.Q{} #as U); switch(u) { case P: break; case Q: break; }", {"main.cz:2:48 Expected a union, enum, bool, int or string but found U&", "main.cz:2:48 note: write *u to use what it points to"}}
     };
     for(const auto& [code, errors]: wrong)
     {
@@ -2023,7 +2023,7 @@ TEST_CASE("checker arrays and dictionaries", "[checker]")
         {"_ = Map {};", {"main.cz:2:19 Can't find out what 'K' is in 'Map' from the values, or from how the result is used", "main.cz:1:248 note: declared here", "main.cz:2:19 note: or add the type arguments after Map"}},
         {"_ = Array [1, true];", {"main.cz:2:29 Expected i64 but found bool"}},
         {"_ = Map {(1: 1), (1: 2)};", {"main.cz:2:33 The key 1 already has a value"}},
-        {"_ = Map {(P{x: 1}: 1)};", {"main.cz:1:244 Only numbers, strings and bools can be keys, not P", "main.cz:2:19 note: in 'Map<P, i64>' that is used here"}},
+        {"_ = Map {(P{x: 1}: 1)};", {"main.cz:1:244 Only numbers, strings, bools and enums can be keys, not P", "main.cz:2:19 note: in 'Map<P, i64>' that is used here"}},
         {"_ = Array {(1: 2)};", {"main.cz:2:19 Array isn't a #dictionary", "main.cz:2:19 note: write the values as Array [value, value]"}},
         {"_ = Map [1];", {"main.cz:2:19 Map isn't a #array", "main.cz:2:19 note: write the values as Map {(key: value), (key: value)}"}},
         {"_ = P [1];", {"main.cz:2:19 P isn't a #array"}},
@@ -2175,8 +2175,8 @@ TEST_CASE("checker break and continue", "[checker]")
     // a break in a inner loop is only for that loop
     CHECK(StringEq(check_errors("func main(): int { while(true) { while(true) { break; } } }"), {}));
     CHECK(StringEq(check_errors("func main(): int { for(;;) { break; } }"), {"main.cz:1:6 'main' doesn't always return a value"}));
-    CHECK(StringEq(check_errors("func main() { while(true) { f(); } } func f() { break; }"), {"main.cz:1:49 There is no loop to break out of"}));
-    CHECK(StringEq(check_errors("enum union U { A {} } func main() { f(.A{}); } func f(u: U) { switch(u) { case A: break; } }"), {"main.cz:1:83 There is no loop to break out of", "main.cz:1:83 note: a case never continues in the next one, so it doesn't need a break"}));
+    CHECK(StringEq(check_errors("func main() { while(true) { f(); } } func f() { break; }"), {"main.cz:1:49 There is no loop or switch to break out of"}));
+    CHECK(StringEq(check_errors("enum union U { A {} } func main() { f(.A{}); } func f(u: U) { switch(u) { case A: continue; } }"), {"main.cz:1:83 There is no loop to continue"}));
     CHECK(StringEq(check_owning("} func f(p: int*?): int { while(p == null) { if(1 == 2) { break; } } return *p;"), {"main.cz:2:92 'p' could be null, check that p != null first"}));
     CHECK(StringEq(check_owning("} func f(p: int*?): int { while(p == null) { if(1 == 2) { return 1; } } return *p;"), {}));
 
@@ -2391,7 +2391,7 @@ TEST_CASE("checker format", "[checker]")
     CHECK(StringEq(check_format("const c = f\"{1}\"; print(c);"), {"main.cz:4:11 Formatted strings can't be used in a const"}));
     CHECK(StringEq(check_format("let t = t\"{1:any}\"; print(t); let u: string = t\"a\"; take(f\"a\"); take(t\"a\"); take(\"a\"); let v = t\"a\" + t\"b\"; _ = v;"), {"main.cz:4:27 Expected string but found Template", "main.cz:4:47 Expected string but found Template", "main.cz:4:58 Expected Template but found string", "main.cz:4:82 Expected Template but found string", "main.cz:4:101 '+' can't be used with Template"}));
     CHECK(StringEq(check_format("let p = new(5); _ = f\"{*p}\"; _ = f\"{p}\"; free(move p);"), {"main.cz:4:37 i64& can't be formatted, only numbers, bool and string", "main.cz:4:37 note: write *p to use what it points to"}));
-    CHECK(StringEq(check_format("let t = t\"{1:any thing %{2}}\"; _ = t.strings; for(t.values each v) { switch(v.value) { case Int(i): _ = i.value + 1; case F32(i): _ = i.value; case F64(i): _ = i.value; case Bool(i): _ = i.value; case String(i): _ = i.value; } }"), {}));
+    CHECK(StringEq(check_format("let t = t\"{1:any thing %{2}}\"; _ = t.strings; for(t.values each v) { switch(v.value) { case Int(i): _ = i.value + 1; break; case F32(i): _ = i.value; break; case F64(i): _ = i.value; break; case Bool(i): _ = i.value; break; case String(i): _ = i.value; break; } }"), {}));
     CHECK(StringEq(check_format("var a = 1; while(a < 3) { _ = f\"{a} {change(mut a)}\"; }"), {}));
 
     // syntax errors
@@ -2515,4 +2515,149 @@ TEST_CASE("checker traits with auto", "[checker]")
     CHECK(StringEq(check_errors(trait + "struct B: A { b: int; func get(): int { return this.b; } } struct C: A { c: int; func get(): #auto { return this; } }"), {}));
     CHECK(StringEq(check_errors(trait + "struct B: A { b: int; proc get() { } } struct C: A { c: int; func get() { } }"), {"main.cz:2:11 B doesn't satisfy A", "main.cz:2:28 note: 'get()' needs to be a func", "main.cz:2:28 note: 'get()' needs to return something", "main.cz:2:50 C doesn't satisfy A", "main.cz:2:67 note: 'get()' needs to return something"}));
     CHECK(StringEq(check_errors(trait + "func f<T: A>(t: T): int { let x = t.get(); return x + 1; } struct B { b: string; func get(): string { return this.b; } } func g(b: B): int { return f(b); }"), {"main.cz:2:53 '+' needs the same type on both sides, but found string and i64", "main.cz:2:149 note: in 'f<B>' that is used here"}));
+}
+
+
+TEST_CASE("checker enums", "[checker]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_errors
+        (
+            "enum Color { Red, Green = 4, Blue } enum #bitset Bits { A, B, C, All = A | B | C, None = 0 } enum Small: i32 { Low = -2147483648, High = 2147483647 }\n"
+            "enum union U { P { x: int }, Q {} } type Level = Color; alias Shade = Color; type Flags = Bits; const best = Color.Blue; proc use_color(c: Color) { _ = c; }\n" + code
+        );
+    };
+    const std::string ok[] =
+    {
+        "func main() { let a = Color.Red; let b: Color = .Green; let c = a == b || .Red == a || a != .Blue || Shade.Red == a; _ = c; _ = best; }",
+        "proc main() { use_color(.Red); use_color(best); }",
+        "func f(): Color { return .Red; } struct S { c: Color; b: Bits; } func main() { let s = S{c: .Red, b: .A | .B}; let t: S = S{c: f(), b: 0}; _ = s.c == t.c; }",
+        "func main() { var a: Bits = .A | .B; a |= .C; a &= ~Bits.A; a ^= a; let b = a & .A == .A && (a & Bits.B) != 0 && 0 == a & ~(.A | .B) && a | .A != .None; _ = b; let c = Bits.A | .B ^ .C; _ = c; }",
+        "func main() { let a = Color.Red #as int; let b = Small.Low #as i32; let c = Level.Red; let d = c #as Color; let e = d #as Level; let f = 0 #as Bits; let g: Flags = .A | .B; _ = a + 1; _ = b; _ = c == .Red && e == c && f == 0 && g #as Bits == .A; }",
+        "func main() { enum Local: int { A, B } let a = Local.A; let b: Local = .B; _ = a == b; }",
+        "const all: Bits = .A | .B; const one: Color = .Red; func main() { let color = Color.Red; _ = color; const c = all & .A; _ = c; _ = one; }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), {}));
+    }
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        {"enum E {} func main() {}", {"main.cz:3:6 A enum needs to have at least one value"}},
+        {"enum E { A, B = 1, A } func main() {}", {"main.cz:3:20 There is already a value named 'A'", "main.cz:3:10 note: declared here"}},
+        {"enum E: string { A } func main() {}", {"main.cz:3:9 The values in a enum can only be i32 or i64, not string"}},
+        {"enum E { A = B, B = 1.5, C = f(), D = !A, E = A == B, F = 1 / 0, G = true } func main() {}", {"main.cz:3:14 There is no value named 'B' before this in 'E'", "main.cz:3:21 Only ints and the names of values before this can be used here", "main.cz:3:30 Only ints and the names of values before this can be used here", "main.cz:3:39 Only ints and the names of values before this can be used here", "main.cz:3:49 '==' doesn't return a int", "main.cz:3:61 The result of '/' isn't a int that fits in i64", "main.cz:3:70 Only ints and the names of values before this can be used here"}},
+        {"enum E: i32 { A = 2147483647, B, C = 1 << 31, D = 9223372036854775808 } func main() {}", {"main.cz:3:31 2147483648 doesn't fit in i32", "main.cz:3:38 2147483648 doesn't fit in i32", "main.cz:3:51 9223372036854775808 doesn't fit in i64"}},
+        {"enum E { A = 9223372036854775807, B, C = 1 << 63, D = -1 << 2 } func main() {}", {"main.cz:3:35 There is no value after the one before it that fits in i64", "main.cz:3:44 The result of '<<' isn't a int that fits in i64", "main.cz:3:58 The result of '<<' isn't a int that fits in i64"}},
+        {"enum #bitset E: i32 { A = -1, B = 1 << 30, C, D = 4, F } func main() {}", {"main.cz:3:27 The values in a bitset can't be negative", "main.cz:3:44 There is no value after the one before it that fits in i32", "main.cz:3:54 There is no value after the one before it that fits in i32"}},
+        {"enum int { A } enum U { A } func main() {}", {"main.cz:3:6 'int' is a built in type", "main.cz:3:21 'U' is already declared", "main.cz:2:12 note: declared here"}},
+        {"func main() { let a = .Red; let b: int = .Red; let c: Color = .Purple; let d = Color.Purple; let e: U = .P; }", {"main.cz:3:23 It isn't known what enum '.Red' is in, write the name of the enum before it", "main.cz:3:23 note: for a variant in a union, add {} after it to create a value", "main.cz:3:42 '.Red' needs to be a value in a enum, but i64 was expected", "main.cz:3:63 There is no value named 'Purple' in Color", "main.cz:3:86 There is no value named 'Purple' in Color", "main.cz:3:105 '.P' can only be compared with a union, add {} after it to create a value"}},
+        {"func main() { let a = Color; let b: Color.Red = .Red; let c = Color.Red(); let d = Color.Red.x; Color.Red = .Blue; }", {"main.cz:3:23 'Color' is a type, so it has no value", "main.cz:3:37 There is no union named 'Color'", "main.cz:3:69 There is no static function named 'Red' in Color", "main.cz:3:94 There is no field named 'x' in Color", "main.cz:3:97 Can't change this, it isn't a var"}},
+        {"func main() { let a = Color.Red | .Blue; let b = 1 | 2; let c = ~Color.Red; let d = ~1; let e = 1 << 2; let f = Color.Red + .Blue; let g = Color.Red < Color.Blue; }", {"main.cz:3:33 '|' can't be used with Color", "main.cz:1:6 note: write enum #bitset Color to use the values as bits", "main.cz:3:52 '|' can't be used with i64", "main.cz:3:52 note: it can only be used with a enum #bitset", "main.cz:3:65 '~' can't be used with Color", "main.cz:1:6 note: write enum #bitset Color to use the values as bits", "main.cz:3:85 '~' can't be used with i64", "main.cz:3:85 note: it can only be used with a enum #bitset", "main.cz:3:99 '<<' can't be used with i64", "main.cz:3:99 note: it can only be used for the values in a enum", "main.cz:3:123 '+' can't be used with Color", "main.cz:3:150 '<' can't be used with Color"}},
+        {"func main() { let a: Color = 0; let b: Bits = 1; let c = Color.Red == 0; let d = Bits.A == Color.Red; let e: Color = Level.Red; }", {"main.cz:3:30 Expected Color but found i64", "main.cz:3:47 Expected Bits but found i64", "main.cz:3:68 '==' needs the same type on both sides, but found Color and i64", "main.cz:3:89 '==' needs the same type on both sides, but found Bits and Color", "main.cz:3:118 Expected Color but found Level", "main.cz:3:118 note: add #as Color to convert it"}},
+        {"func main() { let a = 1 #as Color; let b = Color.Red #as i32; let c = Small.Low #as int; let d = Color.Red #as Bits; let e = Color.Red #as f32; }", {"main.cz:3:23 Can't use i64 as Color, #as needs types that are declared from the same type", "main.cz:3:23 note: a int could be something else than the values in the enum, use a switch to find the right one", "main.cz:3:44 Can't use Color as i32, #as needs types that are declared from the same type", "main.cz:3:44 note: the values are i64", "main.cz:3:71 Can't use Small as i64, #as needs types that are declared from the same type", "main.cz:3:71 note: the values are i32", "main.cz:3:98 Can't use Color as Bits, #as needs types that are declared from the same type", "main.cz:3:126 Can't use Color as f32, #as needs types that are declared from the same type", "main.cz:3:126 note: the values are i64"}},
+        {"func main() { var a = Color.Red; a |= .Blue; a += 1; a = .Purple; var b = Bits.A; b |= 1; b |= Color.Red; let c = Bits.A; c |= .B; var i = 1; i |= 2; }", {"main.cz:3:34 '|' can't be used with Color", "main.cz:1:6 note: write enum #bitset Color to use the values as bits", "main.cz:3:46 '+' can't be used with Color", "main.cz:3:58 There is no value named 'Purple' in Color", "main.cz:3:88 Expected Bits but found i64", "main.cz:3:96 Expected Bits but found Color", "main.cz:3:123 Can't change 'c', it is declared with let", "main.cz:3:143 '|' can't be used with i64", "main.cz:3:143 note: it can only be used with a enum #bitset"}},
+        {"func f<T>(t: T): T { return t; } func main() { _ = f(.Red); _ = f(Color.Red) == .Red; _ = .f(.Red); }", {"main.cz:3:54 It isn't known what enum '.Red' is in, write the name of the enum before it", "main.cz:3:54 note: for a variant in a union, add {} after it to create a value", "main.cz:3:94 It isn't known what enum '.Red' is in, write the name of the enum before it", "main.cz:3:94 note: for a variant in a union, add {} after it to create a value", "main.cz:3:91 The function for '.f' isn't decided", "main.cz:3:91 note: no function matches, it could be declared as: func f(arg1: ?): ?"}},
+        {"func main() { let a = .Red == .Red; let b = .A | .B; let c = U.Q{} #as U == .Red; let d = 1 == .Red; }", {"main.cz:3:23 It isn't known what enum '.Red' is in, write the name of the enum before it", "main.cz:3:23 note: for a variant in a union, add {} after it to create a value", "main.cz:3:45 It isn't known what enum '.A' is in, write the name of the enum before it", "main.cz:3:45 note: for a variant in a union, add {} after it to create a value", "main.cz:3:77 There is no variant named 'Red' in U", "main.cz:3:96 Only enums and unions have something named like this, but it is compared with i64"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+
+    CHECK(StringEq(check_files({{"main.cz", "enum A { X } enum B { X } func main() { let b = B.X; _ = b; enum C { X } }"}}).warnings, {"main.cz:1:6 The enum 'A' is never used", "main.cz:1:66 The enum 'C' is never used"}));
+    CHECK(StringEq(check_files({{"main.cz", "from a import A, B; func main() { let b: B = .X; _ = b == B.Y; _ = A.X; }"}, {"a.cz", "export enum A { X } export enum B { X, Y }"}}).errors, {}));
+}
+
+
+TEST_CASE("checker switch values", "[checker]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_files
+        ({
+            {"std/array.cz", "[cpp(type: \"std::vector<T>\")] export struct #array Array<T> { [cpp(code: \"\")] func size(): int; [cpp(code: \"\")] func get(index: int): T; }"},
+            {"main.cz",
+            "from array import Array; enum Color { Red, Green, Blue } enum #bitset Bits { A, B } enum union U { P { x: int }, Q {}, R { x: int } } struct Pos { x: int; }\n"
+            "const one = 1; const text = \"te\" + \"xt\"; const red = Color.Red; func even(x: int): bool { return x % 2 == 0; } proc inc(mut x: int): bool { x += 1; return true; }\n"
+            "proc test(c: Color, i: int, s: string, b: bool, bits: Bits, u: U, f: float, p: Pos, o: int*?): int\n"
+            "{ var v = i; _ = v; _ = c; _ = s; _ = b; _ = bits; _ = u; _ = f; _ = p; _ = o;\n" + code + "\nreturn 0; } func main() {}"}
+        }).errors;
+    };
+    const std::string ok[] =
+    {
+        "switch(c) { case Red: return 1; case .Green: return 2; case Color.Blue: return 3; }",
+        "switch(c) { case Red: case Green: break; default: break; } switch(c) { case red: break; default: return 1; }",
+        "switch(i) { case 1 + one: return 1; case -9223372036854775808: case one: break; default: return 2; }",
+        "switch(s) { case \"a\": return 1; case text: case text + \"!\": break; default: return 2; } switch(s) { default: break; }",
+        "switch(b) { case true: return 1; case !true: return 2; } ",
+        "switch(b) { case true: break; default: break; } switch(even(i)) { case true: case false: break; }",
+        "switch(bits) { case .A | .B: case A: case 0: return 1; default: break; } switch(bits) { case A: break; case B: break; case A | B: break; default: break; }",
+        "switch(i) { #case $ > 3 && even($): return 1; case 2: #case even($): #case inc(mut v): break; #case $ |> even($): break; default: return 2; }",
+        "switch(f) { #case $ < 1.0: return 1; default: return 2; } switch(p) { #case $.x == 1: break; default: break; }",
+        "switch(o) { #case $ == null: return 1; default: return 2; } switch(1) { #case v == 2: return 1; default: return 2; }",
+        "switch(u) { #case $ == .P: return 1; case Q: return 2; case R(r): return r.x; default: break; } switch(u) { case P: case R: break; case U.Q: return 1; }",
+        "switch(u) { case .P(q): return q.x; case U.R(r): return r.x; default: return 1; }",
+        "switch(i) { case 1: case 2: break; default: const values = Array<int> #values; let more = Array #values; for(values each x) { if(x == 1) { break; } } return values.size() + more.size(); }",
+        "switch(s) { case \"a\": break; default: switch(c) { case Red: break; default: let x: Array<Color> = Array #values; _ = x; break; } let y = Array<string> #values; _ = y; break; }",
+        "while(true) { switch(i) { case 1: continue; case 2: return 1; default: break; } break; }",
+        "switch(i) { case 1: while(true) { } case 2: { return 1; } case 3: if(b) { break; } else return 1; default: use() { } with (export k = 1;); _ = k; break; }",
+        "let default = 1; switch(default) { case 1: _ = default; break; default: break; }",
+        "let q: int*? = o; switch(q != null) { case true: return *q; case false: break; } if(q == null) { return 1; } switch(1) { case 1: return *q; default: return *q; }",
+        "switch(u) { case Q: break; case P: break; default: return u.x; }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), {}));
+    }
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        {"switch(i) { case 1: v = 2; case 2: break; default: }", {"main.cz:5:18 The case needs to end with a break, return or continue", "main.cz:5:18 note: only a case without any code continues in the next one", "main.cz:5:43 The case needs to end with a break, return or continue"}},
+        {"switch(i) { case 1: if(b) { break; } default: break; }", {"main.cz:5:18 The case needs to end with a break, return or continue", "main.cz:5:18 note: only a case without any code continues in the next one"}},
+        {"switch(c) { case Red: break; case red: break; case Purple: break; case .Purple: break; case Bits.A: break; }", {"main.cz:5:35 There is already a case for red", "main.cz:5:52 There is no value named 'Purple' in Color", "main.cz:5:72 There is no value named 'Purple' in Color", "main.cz:5:93 Expected Color but found Bits", "main.cz:5:1 The switch has no case for 'Green'", "main.cz:5:1 The switch has no case for 'Blue'"}},
+        {"switch(i) { case 1: case one: break; case 3 - 2: break; case v: break; case even(i): break; case \"\": break; case unknown: break; }", {"main.cz:5:26 There is already a case for one", "main.cz:5:43 There is already a case for 3 - 2", "main.cz:5:62 The value of a case needs to be known while compiling, use #case $ == v instead", "main.cz:5:82 Only variants in a union have something in them that can have a name", "main.cz:5:77 note: to call a function, use #case", "main.cz:5:98 Expected i64 but found string", "main.cz:5:114 There is no variable named 'unknown'", "main.cz:5:1 A switch over i64 needs a default, since there could be other values"}},
+        {"switch(s) { case \"a\": case \"a\": break; case 1: break; }", {"main.cz:5:28 There is already a case for \"a\"", "main.cz:5:45 Expected string but found i64", "main.cz:5:1 A switch over string needs a default, since there could be other values"}},
+        {"switch(b) { case true: break; }", {"main.cz:5:1 The switch has no case for 'false'"}},
+        {"switch(b) { case false: break; case !true: break; case 1: break; }", {"main.cz:5:37 There is already a case for !true", "main.cz:5:56 Expected bool but found i64", "main.cz:5:1 The switch has no case for 'true'"}},
+        {"switch(bits) { case A: break; case B: break; case A | B: break; }", {"main.cz:5:1 A switch over Bits needs a default, since there could be other values"}},
+        {"switch(f) { case 1: break; default: break; }", {"main.cz:5:8 Expected a union, enum, bool, int or string but found f32", "main.cz:5:8 note: other types can only be used with #case, like in #case $ == value:"}},
+        {"switch(p) { case Pos: break; }", {"main.cz:5:8 Expected a union, enum, bool, int or string but found Pos", "main.cz:5:8 note: other types can only be used with #case, like in #case $ == value:"}},
+        {"switch(o) { case null: break; default: break; }", {"main.cz:5:8 Expected a union, enum, bool, int or string but found i64*?", "main.cz:5:8 note: write *o to use what it points to"}},
+        {"switch(i) { #case $ > 1: break; }", {"main.cz:5:1 A switch with #case needs a default, since it isn't known if one of the conditions always is true"}},
+        {"switch(i) { #case 1: break; #case $ == \"\": break; #case: break; default: break; }", {"main.cz:5:56 Expected expression but found ':'"}},
+        {"switch(i) { default: break; case 1: break; }", {"main.cz:5:13 default needs to be last in the switch"}},
+        {"switch(i) { case 1: default: case 2: break; }", {"main.cz:5:21 default needs to be last in the switch"}},
+        {"switch(i) { #case $ == 1: default: break; default: break; }", {"main.cz:5:27 default needs to be last in the switch"}},
+        {"switch(i) { case 1: case 2(x): break; case one(y): break; default: break; }", {"main.cz:5:26 Only functions can be called", "main.cz:5:28 There is no variable named 'x'", "main.cz:5:48 Only variants in a union have something in them that can have a name", "main.cz:5:44 note: to call a function, use #case"}},
+        {"switch(u) { case P: case R(r): return r.x; case Q: return u.x; }", {"main.cz:5:28 The value can only have a name if there is one case before the code, since it could be any of the variants", "main.cz:5:61 There is no field named 'x' in U.Q"}},
+        {"switch(u) { case P: case R: return u.x; #case $ == .Q: return 1; default: return 2; }", {"main.cz:5:38 Use a switch with case X(name), or check that it is == .X first, to get values from the union 'U'"}},
+        {"switch(u) { #case $ == .Q: return 1; case P: return u.x; default: return 2; }", {"main.cz:5:55 Use a switch with case X(name), or check that it is == .X first, to get values from the union 'U'"}},
+        {"switch(u) { case 1: break; case Color.Red: break; case X: break; case U.X: break; default: break; }", {"main.cz:5:18 Expected the name of a variant in U, use #case for a condition", "main.cz:5:33 This is a switch over U, not Color", "main.cz:5:56 There is no variant named 'X' in 'U'", "main.cz:5:71 There is no variant named 'X' in 'U'"}},
+        {"let x = Array<int> #values; switch(i) { case 1: let y = Array<int> #values; break; default: break; }", {"main.cz:5:9 #values can only be used in the default case of a switch", "main.cz:5:57 #values can only be used in the default case of a switch"}},
+        {"switch(i) { #case $ == 1: break; default: let x = Array<int> #values; break; }", {"main.cz:5:51 #values can't be used in a switch with #case, since there could be any number of values"}},
+        {"switch(i) { default: let x = Array<string> #values; let y = Pos #values; let z = i #values; break; }", {"main.cz:5:30 The values in the switch are i64, but this is a array of string", "main.cz:5:61 Pos isn't a #array", "main.cz:5:82 Expected the name of a #array before #values"}},
+        {"switch(u) { default: let x = Array #values; break; }", {"main.cz:5:30 #values can't be used for a union, since the cases only have the names of variants"}},
+        {"switch(unknown) { case 1: break; case a: break; #case $ == 1: break; default: let x = Array #values; break; }", {"main.cz:5:8 There is no variable named 'unknown'", "main.cz:5:87 #values can't be used in a switch with #case, since there could be any number of values"}},
+        {"switch(inc) { case 1: break; } let z = $; while(b) { switch(i) { default: break; } } continue;", {"main.cz:5:8 There is no variable named 'inc'", "main.cz:5:40 $ can only be used on the right side of |> and in a #case", "main.cz:5:86 There is no loop to continue"}},
+        {"let q: int*? = o; switch(q == null) { case true: return *q; case false: break; } switch(q == null) { case false: return *q; default: return *q; }", {"main.cz:5:58 'q' could be null, check that q != null first"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+
+    // a switch is only left with a break, so the end can't be reached if all of the cases return
+    CHECK(StringEq(check_errors("func f(b: bool): int { switch(b) { case true: return 1; case false: return 2; } } func main() { _ = f(true); }"), {}));
+    CHECK(StringEq(check_errors("func f(b: bool): int { switch(b) { case true: return 1; case false: break; } } func main() { _ = f(true); }"), {"main.cz:1:6 'f' doesn't always return a value"}));
+    CHECK(StringEq(check_errors("func f(b: bool): int { while(true) { switch(b) { case true: return 1; case false: break; } } } func main() { _ = f(true); }"), {}));
+    CHECK(StringEq(check_pointers("proc main() { let u = new(1); switch(u) { #case $ == null: break; default: break; } free(move u); }"), {"main.cz:2:38 A switch with #case makes a copy of the value, but i64& could own something", "main.cz:2:51 i64& can never be null"}));
+    CHECK(StringEq(check_pointers("proc main() { let u = new(1); switch(1) { case 1: free(move u); break; default: break; } }"), {"main.cz:2:19 'u' isn't always moved, so it could still own something at the end of its scope", "main.cz:2:56 note: moved here"}));
+    CHECK(StringEq(check_pointers("proc main() { let u = new(1); switch(1) { case 1: free(move u); break; default: free(move u); break; } switch(2) { case 1: let v = new(2); break; default: break; } }"), {"main.cz:2:140 'v' could still own something at this break, move or free it first", "main.cz:2:128 note: declared here"}));
 }

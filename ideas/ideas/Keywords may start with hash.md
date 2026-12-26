@@ -22,6 +22,8 @@ These exist so far:
 - `#as` and `#base`, see {{<link "Strong typedefs.md">}}
 - `#attribute`, see {{<link "Attributes.md">}}
 - `#array` and `#dictionary`, see {{<link "built in types.md">}}
+- `#bitset`, see {{<link "bitset.md">}}
+- `#case` and `#values`, see {{<link "Support both open and closed enum structures.md">}}
 - `#define`, `#emit`, `#body` and `#many`, see {{<link "Macros changes.md">}}
 - `#extend`, see {{<link "extend keyword.md">}}
 - `#imply_var`, `#imply_require`, `#imply_after` and `#imply_result`, see {{<link "state-hints.md">}}

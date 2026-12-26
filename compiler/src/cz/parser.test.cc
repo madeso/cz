@@ -27,6 +27,19 @@ namespace
         return {cz::print_ast(*parsed.module), errors.errors};
     }
 
+    /// returns the ast, or the errors
+    std::string
+    parse_all(const std::string& source)
+    {
+        const auto out = parse(source);
+        std::string ret;
+        for(const auto& error: out.errors)
+        {
+            ret += error + "\n";
+        }
+        return ret.empty() ? out.ast : ret;
+    }
+
     /// returns the ast of the statements, or the errors
     std::string
     parse_body(const std::string& body)
@@ -101,7 +114,7 @@ TEST_CASE("parser unnamed calls", "[parser]")
     CHECK(StringEq(parse_body(".(a, mut b);"), "(expr (. (get a) (mut (get b))))"));
     CHECK(StringEq(parse_body("let a = b |> .c($).d + .();"), "(let a (|> (get b) (+ (. (.c $) d) (.))))"));
     CHECK(StringEq(parse_body(". + 1;"), "main.cz:1:13 Expected a name or '(' after '.' but found '+'\n"));
-    CHECK(StringEq(parse_body(".a;"), "main.cz:1:13 Expected '(' after the name but found ';'\n"));
+    CHECK(StringEq(parse_body("b |> .a;"), "main.cz:1:18 Expected '(' after the name but found ';'\n"));
 }
 
 
@@ -109,14 +122,14 @@ TEST_CASE("parser statements", "[parser]")
 {
     CHECK(StringEq(parse_body("var a: int = 1; a += 2; a.b = 3;"), "(var a:int 1) (+= (get a) 2) (= (. (get a) b) 3)"));
     CHECK(StringEq(parse_body("if(a) return; else if(b) { return 1; }"), "(if (get a) (return) (if (get b) ({} (return 1))))"));
-    CHECK(StringEq(parse_body("[unused] let a = 1; switch(b) { case C([unused] d): }"),
-        "(let [(unused)] a 1) (switch (get b) (case C([(unused)] d)))"));
+    CHECK(StringEq(parse_body("[unused] let a = 1; switch(b) { case C([unused] d): break; }"),
+        "(let [(unused)] a 1) (switch (get b) (case (get C)([(unused)] d) (break)))"));
     CHECK(StringEq(parse_body("while(true) f(mut a, b.c);"), "(while true (expr (call (get f) (mut (get a)) (. (get b) c))))"));
     CHECK(StringEq(parse_body("let a = Point{x: 1, y: Shape.Empty{}};"), "(let a (new Point (x 1) (y (new Shape.Empty))))"));
     CHECK(StringEq
     (
-        parse_body("switch(a) { case B: f(); return; case C(c): }"),
-        "(switch (get a) (case B (expr (call (get f))) (return)) (case C(c)))"
+        parse_body("switch(a) { case B: f(); return; case C(c): break; }"),
+        "(switch (get a) (case (get B) (expr (call (get f))) (return)) (case (get C)(c) (break)))"
     ));
 }
 
@@ -269,7 +282,7 @@ TEST_CASE("parser never gets stuck", "[parser]")
     // cut a valid program everywhere, and remove each token
     const std::string source =
         "from a import b; from a export c; struct A { x: int; } enum union B { A, C { y: int } } [cpp(code: \"\")] proc p(mut a: A);"
-        "[unused] export func f([unused] b: B): int { [unused] let u = 1; switch(b) { case A: return A{x: 1}.x; case C(c): if(true) { return 2; } else while(1 < 2) f(b); } struct L { s: struct { z: int; }; } enum union M { L, N {} } }";
+        "[unused] export func f([unused] b: B): int { [unused] let u = 1; switch(b) { case A: return A{x: 1}.x; case C(c): if(true) { return 2; } else while(1 < 2) f(b); break; } struct L { s: struct { z: int; }; } enum union M { L, N {} } }";
     for(std::size_t index = 0; index < source.size(); index += 1)
     {
         CollectErrors errors;
@@ -537,4 +550,28 @@ TEST_CASE("parser nullish", "[parser]")
     CHECK(StringEq(parse("func f() { return a ?? b || c; }").errors, {"main.cz:1:24 Add () around this, since it isn't clear if ?? or || is first"}));
     CHECK(StringEq(parse("func f() { return (a && b) ?? (b || c); }").errors, {}));
     CHECK(StringEq(parse("func f() { return a?.; } func g() { return a?.[1]; } func h() { return a ?? ; } func i() { a ??= ; }").errors, {"main.cz:1:22 Expected field name after '?.' but found ';'", "main.cz:1:47 Expected field name after '?.' but found '['", "main.cz:1:77 Expected expression but found ';'", "main.cz:1:98 Expected expression but found ';'"}));
+}
+
+
+TEST_CASE("parser enums", "[parser]")
+{
+    CHECK(StringEq(parse_all("enum A { X, Y = 1 << 2, } [unused] export enum #bitset B: i32 { X = 1 | 2 } func f() { enum C { X } let a = 1; }"), "(module (enum A X (Y (<< 1 2))) (export (bitset [(unused)] B:i32 (X (| 1 2)))) (func f (params) (enum C X) ({} (let a 1))))"));
+    CHECK(StringEq(parse_all("enum { A }"), "main.cz:1:6 Expected 'union', '#bitset' or a name after 'enum' but found '{'\n"));
+    CHECK(StringEq(parse_all("enum A<T> { A }"), "main.cz:1:7 Only a enum union can be generic\n"));
+    CHECK(StringEq(parse_all("enum A { B { x: int } }"), "main.cz:1:12 Only the variants in a enum union can have fields, write 'enum union' to declare one\n"));
+    CHECK(StringEq(parse_all("enum #bitset union A { B }"), "main.cz:1:14 Expected enum name but found 'union'\n"));
+    CHECK(StringEq(parse_body("let a = b | c & d == e ^ ~f + 1; a |= b; a &= .X; a ^= c;"), "(let a (== (| (get b) (& (get c) (get d))) (^ (get e) (+ (~ (get f)) 1)))) (|= (get a) (get b)) (&= (get a) .X) (^= (get a) (get c))"));
+    CHECK(StringEq(parse_body("let p: A&=b; let q = a #as B & c; let r = a #as B& == c; let s = (a #as B&); let t = a < b & c > d;"), "(let p:A& (get b)) (let q (& (as (get a) B) (get c))) (let r (== (as (get a) B&) (get c))) (let s (group (as (get a) B&))) (let t (> (< (get a) (& (get b) (get c))) (get d)))"));
+}
+
+
+TEST_CASE("parser switch", "[parser]")
+{
+    CHECK(StringEq(parse_body("switch(a) { case 1: case -b: c(); break; #case $ > 1: default: return; }"), "(switch (get a) (case 1 case (- (get b)) (expr (call (get c))) (break)) (#case (> $ 1) default (return)))"));
+    CHECK(StringEq(parse_body("switch(a) { case .A(b): case A.B(c): case A.B: case A | B: break; }"), "(switch (get a) (case .A(b) case (. (get A) B)(c) case (. (get A) B) case (| (get A) (get B)) (break)))"));
+    CHECK(StringEq(parse_body("switch(a) { default: let b = Array<int> #values; let c = Array #values; }"), "(switch (get a) (default (let b (#values (type Array<int>))) (let c (#values (get Array)))))"));
+    CHECK(StringEq(parse_body("switch(a) { b; }"), "main.cz:1:23 Expected 'case', '#case', 'default' or '}' in switch but found 'b'\nmain.cz:1:27 Expected a declaration but found '}'\n"));
+    CHECK(StringEq(parse_body("switch(a) { default(b): }"), "main.cz:1:23 Expected 'case', '#case', 'default' or '}' in switch but found 'default'\nmain.cz:1:36 Expected a declaration but found '}'\n"));
+    CHECK(StringEq(parse_body("switch(a) { #case: break; }"), "main.cz:1:28 Expected expression but found ':'\n"));
+    CHECK(StringEq(parse_body("default: break;"), "main.cz:1:11 Expected '}' after block but found 'default'\n"));
 }

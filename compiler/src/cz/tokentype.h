@@ -17,7 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR, QUESTION, QUESTION_DOT, QUESTION_QUESTION, QUESTION_QUESTION_EQUAL,
-        HASH_ARRAY, HASH_AS, HASH_ATTRIBUTE, HASH_AUTO, HASH_BASE, HASH_BODY, HASH_DEFINE, HASH_DICTIONARY, HASH_EMIT, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR, HASH_MANY, HASH_PAREN,
+        HASH_ARRAY, HASH_AS, HASH_ATTRIBUTE, HASH_AUTO, HASH_BASE, HASH_BITSET, HASH_BODY, HASH_CASE, HASH_DEFINE, HASH_DICTIONARY, HASH_EMIT, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR, HASH_MANY, HASH_PAREN, HASH_VALUES,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -27,9 +27,10 @@ namespace cz
 
         PLUS, PLUSEQ,
         MINUS, MINUSEQ,
-        AMPERSAND, STAR, STAREQ,
+        AMPERSAND, AMPERSANDEQ, STAR, STAREQ,
         SLASH, SLASHEQ,
         PERCENT, PERCENTEQ,
+        BAR, BAREQ, CARET, CARETEQ, TILDE, SHIFT_LEFT,
 
         AND, OR, PIPE, ARROW,
 
@@ -72,7 +73,9 @@ namespace cz
         case TokenType::HASH_ATTRIBUTE: return "#attribute";
         case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::HASH_BASE:      return "#base";
+        case TokenType::HASH_BITSET:    return "#bitset";
         case TokenType::HASH_BODY:      return "#body";
+        case TokenType::HASH_CASE:      return "#case";
         case TokenType::HASH_DEFINE:    return "#define";
         case TokenType::HASH_EMIT:      return "#emit";
         case TokenType::HASH_MANY:      return "#many";
@@ -84,6 +87,7 @@ namespace cz
         case TokenType::HASH_IMPLY_REQUIRE: return "#imply_require";
         case TokenType::HASH_IMPLY_RESULT: return "#imply_result";
         case TokenType::HASH_IMPLY_VAR: return "#imply_var";
+        case TokenType::HASH_VALUES:    return "#values";
         case TokenType::BANG:           return "!";
         case TokenType::BANG_EQUAL:     return "!=";
         case TokenType::EQUAL:          return "=";
@@ -97,6 +101,13 @@ namespace cz
         case TokenType::MINUS:          return "-";
         case TokenType::MINUSEQ:        return "-=";
         case TokenType::AMPERSAND:      return "&";
+        case TokenType::AMPERSANDEQ:    return "&=";
+        case TokenType::BAR:            return "|";
+        case TokenType::BAREQ:          return "|=";
+        case TokenType::CARET:          return "^";
+        case TokenType::CARETEQ:        return "^=";
+        case TokenType::TILDE:          return "~";
+        case TokenType::SHIFT_LEFT:     return "<<";
         case TokenType::STAR:           return "*";
         case TokenType::STAREQ:         return "*=";
         case TokenType::SLASH:          return "/";

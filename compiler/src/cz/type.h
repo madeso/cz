@@ -13,6 +13,7 @@ namespace cz
 
 struct StructInfo;
 struct UnionInfo;
+struct EnumInfo;
 struct TypedefInfo;
 struct PointerInfo;
 struct FunctionInfo;
@@ -28,6 +29,7 @@ enum class TypeKind
     string,
     structure,
     onion, // union is a keyword
+    enumeration, // enum is a keyword
     pointer
 };
 
@@ -38,6 +40,7 @@ struct Type
     const UnionInfo* onion = nullptr; // only if kind is onion
     const TypedefInfo* strong = nullptr; // set if this is a type declared with `type`, the rest is from what it was declared as
     const PointerInfo* pointer = nullptr; // only if kind is pointer
+    const EnumInfo* enumeration = nullptr; // only if kind is enumeration
 
     bool operator==(const Type&) const = default;
 
@@ -48,6 +51,7 @@ struct Type
     bool is_int() const;
     bool is_float() const;
     bool is_number() const;
+    bool is_bitset() const;
 
     /// Passed by value when used as a argument, other types are passed by reference.
     bool is_passed_by_value() const;
@@ -181,6 +185,35 @@ struct UnionInfo
     std::optional<std::size_t> find_variant(const StructInfo* structure) const;
 };
 
+struct EnumValueInfo
+{
+    std::string name;
+    Offset offset;
+    i64 value;
+};
+
+/// `enum Name {}` or `enum #bitset Name {}`
+struct EnumInfo
+{
+    std::string module_name;
+    std::string name;
+    Offset offset;
+    std::string generated_name; // set if the name can't be used in the generated code
+    bool is_bitset;
+    TypeKind size = TypeKind::i64; // or i32
+    std::vector<EnumValueInfo> values = {}; // several could have the same value
+
+    bool is_local() const;
+
+    const EnumValueInfo* find_value(const std::string& value_name) const;
+
+    /// The first one with the value, or null
+    const EnumValueInfo* find_first(i64 value) const;
+
+    /// All bits that are used by the values
+    i64 mask() const;
+};
+
 /// `type Name = type;` or `alias Name = type;`
 struct TypedefInfo
 {
@@ -196,6 +229,7 @@ struct TypedefInfo
 Type type_from_kind(TypeKind kind);
 Type type_from_struct(const StructInfo* structure);
 Type type_from_union(const UnionInfo* onion);
+Type type_from_enum(const EnumInfo* enumeration);
 Type type_from_pointer(const PointerInfo* pointer);
 Type type_from_typedef(const TypedefInfo* info);
 

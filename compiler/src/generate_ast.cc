@@ -396,6 +396,13 @@ write_code
             },
             {
                 // Either `Type[value, value]` or `object[index]`, depending on if it is a type
+                // `Array<int> #values` in a default case, all values that the switch has a case for
+                "Values",
+                {
+                    {"Expression", "object"} // the type
+                }
+            },
+            {
                 "Index",
                 {
                     {"Expression", "object"},
@@ -490,7 +497,7 @@ write_code
                 }
             },
             {
-                // leaves the loop, also when it is in a switch
+                // leaves the loop or switch that it is in
                 "Break",
                 {
                 }

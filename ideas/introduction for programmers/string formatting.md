@@ -65,11 +65,11 @@ proc run_query(query: Template)
     {
         switch(x.value)
         {
-            case Int(i): print(f"{x.expression} is the number {i.value}\n");
-            case String(s): print(f"{x.expression} is the text {s.value:?}\n");
-            case F32: print("f32\n");
-            case F64: print("f64\n");
-            case Bool: print("bool\n");
+            case Int(i): print(f"{x.expression} is the number {i.value}\n"); break;
+            case String(s): print(f"{x.expression} is the text {s.value:?}\n"); break;
+            case F32: print("f32\n"); break;
+            case F64: print("f64\n"); break;
+            case Bool: print("bool\n"); break;
         }
     }
 }

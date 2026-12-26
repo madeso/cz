@@ -1,0 +1,23 @@
+red 0
+green 1
+blue 2
+ok, not here, strange 418
+only read execute
+everything
+read and write
+nothing
+0 is zero
+2 is small
+7 is odd
+8 is even
+500 is large
+1 0
+'maybe' isn't one of: yes y no n
+0
+freezing, ok, hot
+moving 3
+next
+next
+saying hi
+next
+stopping

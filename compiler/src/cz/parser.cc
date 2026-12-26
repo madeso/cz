@@ -148,7 +148,8 @@ struct Parser
         }
         else if(match({TokenType::ENUM}))
         {
-            add_if_ok(&module->unions, parse_union(std::move(attributes), is_exported));
+            if(check(TokenType::UNION)) { add_if_ok(&module->unions, parse_union(std::move(attributes), is_exported)); }
+            else { add_if_ok(&module->enums, parse_enum(std::move(attributes), is_exported)); }
         }
         else if(match({TokenType::TYPE, TokenType::ALIAS}))
         {
@@ -576,6 +577,41 @@ struct Parser
         return ret;
     }
 
+    /// After the enum, the values are checked and calculated by the checker
+    EnumDeclaration
+    parse_enum(std::vector<Attribute> attributes, bool is_exported)
+    {
+        const auto is_bitset = match({TokenType::HASH_BITSET});
+        const auto& name = consume(TokenType::IDENTIFIER, is_bitset ? "Expected enum name" : "Expected 'union', '#bitset' or a name after 'enum'");
+        auto ret = EnumDeclaration{std::move(attributes), is_exported, is_bitset, std::string{name.lexeme}, name.offset, std::nullopt, {}};
+        if(check(TokenType::LESS))
+        {
+            throw error(peek().offset, "Only a enum union can be generic");
+        }
+        if(match({TokenType::COLON}))
+        {
+            const auto& size = consume(TokenType::IDENTIFIER, "Expected the type of the values");
+            ret.size = TypeName{"", std::string{size.lexeme}, size.offset};
+        }
+
+        consume(TokenType::LEFT_BRACE, "Expected '{' after enum name");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            const auto& value = consume(TokenType::IDENTIFIER, "Expected the name of a value");
+            if(check(TokenType::LEFT_BRACE))
+            {
+                throw error(peek().offset, "Only the variants in a enum union can have fields, write 'enum union' to declare one");
+            }
+            ret.values.emplace_back(EnumValueDeclaration{std::string{value.lexeme}, value.offset, match({TokenType::EQUAL}) ? parse_expression() : nullptr});
+            if(match({TokenType::COMMA}) == false)
+            {
+                break;
+            }
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after enum value");
+        return ret;
+    }
+
     std::vector<VariantDeclaration>
     parse_variants()
     {
@@ -842,14 +878,14 @@ struct Parser
     {
         while(true)
         {
-            if(is_cast == false && check(TokenType::STAREQ))
+            if(is_cast == false && (check(TokenType::STAREQ) || check(TokenType::AMPERSANDEQ)))
             {
                 // the = belongs to what is after the type, there was no space between them
                 auto& token = tokens[current];
+                type.pointers.emplace_back(PointerName{token.type == TokenType::AMPERSANDEQ, false});
                 token.type = TokenType::EQUAL;
                 token.lexeme = token.lexeme.substr(1);
                 token.offset.start += 1;
-                type.pointers.emplace_back(PointerName{false, false});
                 return type;
             }
             if(is_cast == false && check(TokenType::AND))
@@ -862,7 +898,7 @@ struct Parser
                 type.pointers.emplace_back(PointerName{true, false});
                 continue;
             }
-            if(check(TokenType::AMPERSAND) || (check(TokenType::STAR) && (is_cast == false || is_pointer_in_cast())))
+            if((check(TokenType::AMPERSAND) || check(TokenType::STAR)) && (is_cast == false || is_pointer_in_cast()))
             {
                 const auto is_owning = advance().type == TokenType::AMPERSAND;
                 type.pointers.emplace_back(PointerName{is_owning, match({TokenType::QUESTION})});
@@ -883,18 +919,18 @@ struct Parser
         }
     }
 
-    /// `a #as int * b` is a multiplication, unless there is nothing after the * to multiply with.
+    /// `a #as int * b` is a multiplication, unless there is nothing after the * to multiply with. The same goes for &.
     bool
     is_pointer_in_cast() const
     {
         std::size_t index = 0;
-        while(is_type(index, TokenType::STAR))
+        while(is_type(index, TokenType::STAR) || is_type(index, TokenType::AMPERSAND) || is_type(index, TokenType::QUESTION))
         {
             index += 1;
         }
         const TokenType after_type[] =
         {
-            TokenType::QUESTION, TokenType::AMPERSAND, TokenType::RIGHT_PAREN, TokenType::RIGHT_BRACE, TokenType::COMMA, TokenType::SEMICOLON, TokenType::EOF,
+            TokenType::RIGHT_PAREN, TokenType::RIGHT_BRACKET, TokenType::COLON, TokenType::FORMAT_COLON, TokenType::FORMAT_VALUE_END, TokenType::QUESTION_QUESTION, TokenType::RIGHT_BRACE, TokenType::COMMA, TokenType::SEMICOLON, TokenType::EOF,
             TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL, TokenType::PIPE, TokenType::HASH_AS, TokenType::AND, TokenType::OR
         };
         return std::any_of(std::begin(after_type), std::end(after_type), [&](TokenType x) { return is_type(index, x); });
@@ -973,9 +1009,9 @@ struct Parser
             case TokenType::COMMA:
             case TokenType::DOT:
             case TokenType::QUESTION:
-            case TokenType::AMPERSAND:
                 break;
             case TokenType::STAR:
+            case TokenType::AMPERSAND:
             case TokenType::AND:
                 // otherwise it is a operator
                 if(index + 1 >= tokens.size())
@@ -1028,7 +1064,7 @@ struct Parser
     {
         const auto end = is_type(1, TokenType::LESS) ? find_type_arguments_end(current + 1) : std::nullopt;
         return end && *end + 1 < tokens.size()
-            && (tokens[*end].type == TokenType::LEFT_BRACKET || (tokens[*end].type == TokenType::DOT && tokens[*end + 1].type == TokenType::IDENTIFIER));
+            && (tokens[*end].type == TokenType::LEFT_BRACKET || tokens[*end].type == TokenType::HASH_VALUES || (tokens[*end].type == TokenType::DOT && tokens[*end + 1].type == TokenType::IDENTIFIER));
     }
 
     std::vector<Attribute>
@@ -1164,7 +1200,7 @@ struct Parser
         const auto& name = consume(TokenType::IDENTIFIER, fmt::format("Expected {} name", kind_name));
         auto ret = FunctionDeclaration
         {
-            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, {},
+            std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, {}, {},
             is_this_mutable, std::nullopt
         };
 
@@ -1212,6 +1248,7 @@ struct Parser
             auto old_structs = std::exchange(local_structs, {});
             auto old_unions = std::exchange(local_unions, {});
             auto old_typedefs = std::exchange(local_typedefs, {});
+            auto old_enums = std::exchange(local_enums, {});
             const auto old_macro_calls = macro_calls;
             try
             {
@@ -1236,6 +1273,7 @@ struct Parser
                     local_structs = std::move(old_structs);
                     local_unions = std::move(old_unions);
                     local_typedefs = std::move(old_typedefs);
+                    local_enums = std::move(old_enums);
                     throw;
                 }
             }
@@ -1243,6 +1281,7 @@ struct Parser
             ret.structs = std::exchange(local_structs, std::move(old_structs));
             ret.unions = std::exchange(local_unions, std::move(old_unions));
             ret.typedefs = std::exchange(local_typedefs, std::move(old_typedefs));
+            ret.enums = std::exchange(local_enums, std::move(old_enums));
         }
 
         // errors that aren't in a statement
@@ -1704,7 +1743,9 @@ struct Parser
         }
         if(match({TokenType::ENUM}))
         {
-            return add_local_type(&local_unions, parse_union(std::move(attributes), false));
+            return check(TokenType::UNION)
+                ? add_local_type(&local_unions, parse_union(std::move(attributes), false))
+                : add_local_type(&local_enums, parse_enum(std::move(attributes), false));
         }
         if(match({TokenType::TYPE, TokenType::ALIAS}))
         {
@@ -1950,6 +1991,76 @@ struct Parser
         );
     }
 
+    /// default is only a keyword before a :
+    bool
+    is_at_case() const
+    {
+        return check(TokenType::CASE) || check(TokenType::HASH_CASE)
+            || (check(TokenType::IDENTIFIER) && peek().lexeme == "default" && is_type(1, TokenType::COLON));
+    }
+
+    SwitchLabel
+    parse_switch_label()
+    {
+        const auto kind = advance().type;
+        const auto start = previous_offset();
+        auto ret = SwitchLabel{SwitchLabelKind::fallback, start, nullptr, std::nullopt};
+        if(kind == TokenType::HASH_CASE)
+        {
+            ret.kind = SwitchLabelKind::condition;
+            ret.value = parse_expression();
+        }
+        else if(kind == TokenType::CASE)
+        {
+            ret.kind = SwitchLabelKind::value;
+            // a name before a ( can't be a call, since the value needs to be known while compiling
+            if(check(TokenType::IDENTIFIER) && is_type(1, TokenType::LEFT_PAREN))
+            {
+                const auto name = advance();
+                ret.value = std::make_shared<VariableExpression>(name.offset, new_expr(), std::string{name.lexeme});
+            }
+            else if(macro_level == MacroLevel::emit && check(TokenType::HASH_PAREN))
+            {
+                ret.value = parse_primary();
+            }
+            else if(check(TokenType::IDENTIFIER) && is_type(1, TokenType::DOT) && is_type(2, TokenType::IDENTIFIER) && is_type(3, TokenType::LEFT_PAREN))
+            {
+                const auto scope = advance();
+                advance();
+                const auto name = advance();
+                ret.value = std::make_shared<GetPropertyExpression>
+                (
+                    offset_start_end(scope.offset, name.offset), new_expr(),
+                    std::make_shared<VariableExpression>(scope.offset, new_expr(), std::string{scope.lexeme}), std::string{name.lexeme}, name.offset
+                );
+            }
+            else if(check(TokenType::DOT) && is_type(1, TokenType::IDENTIFIER) && is_type(2, TokenType::LEFT_PAREN))
+            {
+                const auto dot = advance();
+                const auto name = advance();
+                ret.value = std::make_shared<VariantNameExpression>(offset_start_end(dot.offset, name.offset), new_expr(), std::string{name.lexeme});
+            }
+            else
+            {
+                ret.value = parse_expression();
+            }
+
+            if(match({TokenType::LEFT_PAREN}))
+            {
+                auto attributes = parse_attributes();
+                const auto binding = consume_name("Expected a name for the value");
+                ret.binding = SwitchBinding{std::move(attributes), binding.name, binding.offset};
+                consume(TokenType::RIGHT_PAREN, "Expected ')' after the name of the value");
+            }
+        }
+        consume(TokenType::COLON, "Expected ':' after case");
+        if(ret.value != nullptr)
+        {
+            ret.offset = ret.value->offset;
+        }
+        return ret;
+    }
+
     std::shared_ptr<Statement>
     parse_switch_statement()
     {
@@ -1961,25 +2072,36 @@ struct Parser
 
         consume(TokenType::LEFT_BRACE, "Expected '{' before switch cases");
         std::vector<SwitchCase> cases;
-        while(match({TokenType::CASE}))
+        std::optional<std::string> failure;
+        while(is_at_case())
         {
-            const auto variant = consume_name("Expected variant name after 'case'");
-            auto c = SwitchCase{variant.name, variant.offset, std::nullopt, {}};
-
-            if(match({TokenType::LEFT_PAREN}))
+            auto c = SwitchCase{};
+            while(is_at_case())
             {
-                auto attributes = parse_attributes();
-                const auto binding = consume_name("Expected a name for the value");
-                c.binding = SwitchBinding{std::move(attributes), binding.name, binding.offset};
-                consume(TokenType::RIGHT_PAREN, "Expected ')' after the name of the value");
+                try
+                {
+                    c.labels.emplace_back(parse_switch_label());
+                }
+                catch(const ParseError&)
+                {
+                    // continue with the code in the case, to not get errors about the rest of the switch
+                    failure = failure.value_or(last_error);
+                    while(check(TokenType::COLON) == false && check(TokenType::SEMICOLON) == false && check(TokenType::RIGHT_BRACE) == false && is_at_declaration_or_end() == false)
+                    {
+                        advance();
+                    }
+                    match({TokenType::COLON});
+                }
             }
-
-            consume(TokenType::COLON, "Expected ':' after case");
             c.body = parse_statements();
             cases.emplace_back(std::move(c));
         }
-        consume(TokenType::RIGHT_BRACE, "Expected 'case' or '}' in switch");
+        consume(TokenType::RIGHT_BRACE, "Expected 'case', '#case', 'default' or '}' in switch");
 
+        if(failure)
+        {
+            return make_error_statement(*failure);
+        }
         // use the head as the location, since missing cases are reported there
         return std::make_shared<SwitchStatement>(offset_start_end(start, end), new_stmt(), std::move(subject), std::move(cases));
     }
@@ -1992,7 +2114,7 @@ struct Parser
         const auto is_at_statement = [this]()
         {
             return check(TokenType::STRUCT) || check(TokenType::ENUM) || check(TokenType::TYPE) || check(TokenType::ALIAS)
-                || (check(TokenType::RIGHT_BRACE) == false && check(TokenType::CASE) == false && is_at_declaration_or_end() == false);
+                || (check(TokenType::RIGHT_BRACE) == false && is_at_case() == false && is_at_declaration_or_end() == false);
         };
         while(is_at_statement())
         {
@@ -2058,6 +2180,9 @@ struct Parser
                 op == TokenType::MINUSEQ ? TokenType::MINUS :
                 op == TokenType::STAREQ ? TokenType::STAR :
                 op == TokenType::SLASHEQ ? TokenType::SLASH :
+                op == TokenType::BAREQ ? TokenType::BAR :
+                op == TokenType::AMPERSANDEQ ? TokenType::AMPERSAND :
+                op == TokenType::CARETEQ ? TokenType::CARET :
                 TokenType::PERCENT;
             stored = std::make_shared<BinaryExpression>(offset_start_end(target->offset, value->offset), new_expr(), std::shared_ptr{target}, calculation, op_offset, std::shared_ptr{value});
         }
@@ -2077,7 +2202,8 @@ struct Parser
         if(match
         ({
             TokenType::EQUAL, TokenType::PLUSEQ, TokenType::MINUSEQ,
-            TokenType::STAREQ, TokenType::SLASHEQ, TokenType::PERCENTEQ
+            TokenType::STAREQ, TokenType::SLASHEQ, TokenType::PERCENTEQ,
+            TokenType::BAREQ, TokenType::AMPERSANDEQ, TokenType::CARETEQ
         }))
         {
             const auto op = previous().type;
@@ -2244,8 +2370,33 @@ struct Parser
         return parse_binary<BinaryExpression>
         (
             {TokenType::GREATER, TokenType::GREATER_EQUAL, TokenType::LESS, TokenType::LESS_EQUAL},
-            &Parser::parse_term
+            &Parser::parse_bit_or
         );
+    }
+
+    /// Unlike in C, `a & b == c` is `(a & b) == c`
+    std::shared_ptr<Expression>
+    parse_bit_or()
+    {
+        return parse_binary<BinaryExpression>({TokenType::BAR}, &Parser::parse_bit_xor);
+    }
+
+    std::shared_ptr<Expression>
+    parse_bit_xor()
+    {
+        return parse_binary<BinaryExpression>({TokenType::CARET}, &Parser::parse_bit_and);
+    }
+
+    std::shared_ptr<Expression>
+    parse_bit_and()
+    {
+        return parse_binary<BinaryExpression>({TokenType::AMPERSAND}, &Parser::parse_shift);
+    }
+
+    std::shared_ptr<Expression>
+    parse_shift()
+    {
+        return parse_binary<BinaryExpression>({TokenType::SHIFT_LEFT}, &Parser::parse_term);
     }
 
     std::shared_ptr<Expression>
@@ -2281,7 +2432,7 @@ struct Parser
     std::shared_ptr<Expression>
     parse_unary()
     {
-        if(match({TokenType::BANG, TokenType::MINUS}))
+        if(match({TokenType::BANG, TokenType::MINUS, TokenType::TILDE}))
         {
             const auto& op = previous();
             auto right = parse_unary();
@@ -2337,6 +2488,11 @@ struct Parser
             else if(match({TokenType::LEFT_BRACKET}))
             {
                 expr = parse_index(std::move(expr));
+            }
+            else if(match({TokenType::HASH_VALUES}))
+            {
+                const auto offset = offset_start_end(expr->offset, previous_offset());
+                expr = std::make_shared<ValuesExpression>(offset, new_expr(), std::move(expr));
             }
             else if(match({TokenType::DOT}))
             {
@@ -2456,12 +2612,6 @@ struct Parser
         return arguments;
     }
 
-    static bool
-    is_equality(TokenType type)
-    {
-        return type == TokenType::EQUAL_EQUAL || type == TokenType::BANG_EQUAL;
-    }
-
     std::shared_ptr<Expression>
     parse_primary()
     {
@@ -2508,11 +2658,11 @@ struct Parser
         {
             // a call to a function that isn't decided yet, the name is optional
             const auto start = previous_offset();
-            const auto is_after_comparison = current > 1 && is_equality(tokens[current - 2].type);
+            const auto is_after_pipe = current > 1 && tokens[current - 2].type == TokenType::PIPE;
             const auto name = match({TokenType::IDENTIFIER}) ? std::string{previous().lexeme} : "";
-            if(name.empty() == false && (check(TokenType::LEFT_BRACE) || (check(TokenType::LEFT_PAREN) == false && (is_after_comparison || is_equality(peek().type)))))
+            if(name.empty() == false && check(TokenType::LEFT_PAREN) == false && is_after_pipe == false)
             {
-                // a variant in the union that is expected here
+                // a variant in the union that is expected here, or a value in a enum
                 const auto offset = offset_start_end(start, previous_offset());
                 if(match({TokenType::LEFT_BRACE}))
                 {
@@ -2874,7 +3024,7 @@ struct Parser
     void
     synchronize_to_statement()
     {
-        while(is_at_declaration_or_end() == false)
+        while(is_at_declaration_or_end() == false && is_at_case() == false)
         {
             switch(peek().type)
             {
@@ -2882,7 +3032,6 @@ struct Parser
                 advance();
                 return;
             case TokenType::RIGHT_BRACE:
-            case TokenType::CASE:
                 return;
             case TokenType::BREAK:
             case TokenType::CONST:
@@ -2915,6 +3064,7 @@ struct Parser
     // in the current function
     std::vector<StructDeclaration> local_structs;
     std::vector<TypedefDeclaration> local_typedefs;
+    std::vector<EnumDeclaration> local_enums;
     std::vector<UnionDeclaration> local_unions;
 
     std::optional<std::size_t> last_synchronize; // where the last error recovery ended

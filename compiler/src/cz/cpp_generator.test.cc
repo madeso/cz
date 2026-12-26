@@ -247,7 +247,7 @@ TEST_CASE("generate switch on a expression", "[generator]")
     const auto source = find_file(generate
     ({{
         "main.cz",
-        "enum union A { B {}, C {} } func f(): A { return A.B{}; } func main() { switch(f()) { case C: return; case B: } }"
+        "enum union A { B {}, C {} } func f(): A { return A.B{}; } func main() { switch(f()) { case C: return; case B: break; } }"
     }}), "main.cpp");
     CHECK(source.find(
         "        {\n"
@@ -765,9 +765,9 @@ TEST_CASE("generate break and continue", "[generator]")
     CHECK(simple.find("continue;") != std::string::npos);
     CHECK(simple.find("goto") == std::string::npos);
 
-    // break in a switch leaves the loop
+    // break in a switch only leaves the switch
     const auto in_switch = generate_main("while(true) { switch(u) { case A: break; case B: continue; } }");
-    CHECK(in_switch.find("goto cz_break_") != std::string::npos);
+    CHECK(in_switch.find("goto cz_break_") == std::string::npos);
     CHECK(in_switch.find("goto cz_continue_") == std::string::npos);
 
     // the step is always done
@@ -870,4 +870,52 @@ TEST_CASE("cpp generator nullish", "[cpp_generator]")
     // something that is freed isn't null
     const auto safe = cz::generate_cpp(checked.checked).back().content;
     CHECK(safe.find("cz_is_null(") != std::string::npos);
+}
+
+
+TEST_CASE("generate enums", "[generator]")
+{
+    const auto checked = check_files({{"main.cz", "enum A: i32 { X, Low = -2147483648 } enum #bitset B { X, Y, All = X | Y } func f(a: A, b: B): bool { let c = b | .Y; return a == .Low && ~c != B.All; } func main() { _ = f(.X, b: 0); _ = B.X #as int; }"}});
+    CHECK(StringEq(checked.errors, {}));
+    const auto files = cz::generate_cpp(checked.checked);
+    const auto& header = files[files.size() - 2].content;
+    const auto& source = files.back().content;
+
+    CHECK(header.find("enum class A : std::int32_t\n    {\n        X = 0,\n        Low = -2147483648,\n    };") != std::string::npos);
+    CHECK(header.find("enum class B : std::int64_t\n    {\n        X = 1,\n        Y = 2,\n        All = 3,\n    };\n    constexpr B operator|") != std::string::npos);
+    // only the bits with a name
+    CHECK(header.find("return static_cast<B>(~static_cast<std::int64_t>(value) & 3);") != std::string::npos);
+    CHECK(header.find("operator|(A") == std::string::npos);
+    CHECK(source.find("static_cast<std::int64_t>(cz_main::B::X)") != std::string::npos);
+}
+
+
+TEST_CASE("generate switch", "[generator]")
+{
+    const auto generate = [](const std::string& code)
+    {
+        const auto checked = check_files({{"main.cz", "enum A { X, Y } enum #bitset B { X, Y } func f(a: A, b: B, i: int, s: string): int { var r = 0; _ = a; _ = b; _ = i; _ = s; " + code + " return r; } func main() { _ = f(.X, b: .Y, i: 1, s: \"\"); }"}});
+        CHECK(StringEq(checked.errors, {}));
+        return cz::generate_cpp(checked.checked).back().content;
+    };
+
+    // a regular switch when it is possible
+    const auto number = generate("switch(i) { case 1: case 1 + 1: r = 1; break; default: r = 2; break; }");
+    CHECK(number.find("switch(i)") != std::string::npos);
+    CHECK(number.find("case std::int64_t{1}:\n") != std::string::npos);
+    CHECK(number.find("case std::int64_t{2}:\n") != std::string::npos);
+    CHECK(generate("switch(a) { case X: r = 1; break; case Y: break; }").find("case cz_main::A::Y:") != std::string::npos);
+    // C++ compilers warn about a combination
+    CHECK(generate("switch(b) { case X | Y: r = 1; break; default: break; }").find("switch(static_cast<std::int64_t>(b))") != std::string::npos);
+
+    // and otherwise the value is stored
+    const auto text = generate("switch(s) { case \"a\": case \"b\": r = 1; break; default: r = 2; break; }");
+    CHECK(text.find("switch(") == std::string::npos);
+    CHECK(text.find(" = s;") != std::string::npos);
+    CHECK(text.find(" == \"a\" || ") != std::string::npos);
+    CHECK(text.find("goto") == std::string::npos);
+
+    const auto condition = generate("while(r < 9) { switch(i) { #case $ > 1: if(r == 2) { break; } r = 3; break; default: r = 9; break; } r += 1; }");
+    CHECK(condition.find("switch(") == std::string::npos);
+    CHECK(condition.find("goto cz_break_") != std::string::npos);
 }

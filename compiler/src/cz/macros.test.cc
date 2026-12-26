@@ -82,7 +82,7 @@ TEST_CASE("macros", "[macros]")
         "var f = Array [Ship{x: 1, alive: true}, Ship{x: 2, alive: false}, Ship{x: 3, alive: false}, Ship{x: 4, alive: true}]; @foreach_mut(ship, #many mut f) { if(!ship.alive) { @remove; } if(ship.x == 1) { @set(Ship{x: 9, alive: true}); continue; } pi(ship.x); } for(f each s) { pi(s.x); }",
         "let b = false; @leave(#many b); pi(1); for(var i = 0; i < 5; i += 1) { @skip_even(i); pi(i); } let s = Ship{x: 8, alive: true}; @get(s, x, value); pi(value); @leave(#many value == 8); pi(77);",
         "let size = 5; @nested(1) { pi(size); } @both { let total = 7; pi(total); }  @sum(3); @unroll(three) { pi(0); }",
-        "var b = Box{v: 1}; b.bump(); pi(b.v); let o: Opt = .Some{v: 4}; @twice { switch(o) { case Some(x): pi(x.v); case None: pi(0); } } if(b.v == 3) @sum(2); else @sum(1);",
+        "var b = Box{v: 1}; b.bump(); pi(b.v); let o: Opt = .Some{v: 4}; @twice { switch(o) { case Some(x): pi(x.v); break; case None: pi(0); break; } } if(b.v == 3) @sum(2); else @sum(1);",
         "@unroll(2) { @unroll(2) { @twice { pi(1); } } }",
         "let a = 1; let i = 2; @format(a + 1, i) { print(f\"{i}\"); }",
         "let f = 2; @unless(1 > f) { use(f) { pi(f); } } @unroll(0) { pi(0); } let r = note(1) |> note($); @hidden(r |> note($));"
@@ -273,4 +273,42 @@ TEST_CASE("macros with nullish", "[macros]")
         "#define @or(a: Expression, b: Expression<int>): Body { #emit { let x = #(a) ?? #(b); _ = x; } }\n";
     CHECK(StringEq(check_errors(code + "func main() { let a: A*? = null; @or(a?.next?.f(1), a?.f(2) ?? 3); }"), {}));
     CHECK(StringEq(check_errors(code + "func main() { let a: A*? = null; var b: A*? = a; b ??= a; @or(a?.g, 1); @both(a?.a ?? 1); } #define @both(x: Expression<int>): Body { #emit { let y = #(x) + #(x); _ = y; } }"), {"main.cz:3:158 'x' could be evaluated more than once", "main.cz:3:73 note: in '@both' that is used here", "main.cz:3:107 note: write #many before 'x' if that is ok", "main.cz:3:66 There is no field named 'g' in A"}));
+}
+
+
+TEST_CASE("macros with switches", "[macros]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_files({
+            {"main.cz",
+                "from lib import @classify, @only_one, @repeat, @pick, @leave, Shape, Color; const limit = 5;\n"
+                "proc main() { let i = 2; " + code + " }"},
+            {"lib.cz",
+                "export enum Color { Red, Green } export enum union Shape { Point { x: int }, Empty {} } const limit = 100; func big(x: int): bool { return x > limit; }\n"
+                "export #define @classify(value: Expression<int>, out: Ident): Body { #emit { const limit = 3; var #(out) = 0; switch(#(value)) { case 1: case limit: #(out) = limit; break; #case big($): #(out) = 2; break; default: break; } } }\n"
+                "export #define @only_one(value: Expression<int>, #body body: Body): Body { #emit { switch(#(value)) { case 1: #(body); break; default: break; } } }\n"
+                "export #define @repeat(#body body: Body): Body { #emit { var again = true; while(again) { again = false; #(body, commands: { stop: { break; }, next: { continue; } }); } } }\n"
+                "export #define @pick(name: Ident, value: Expression, shape: Expression<Shape>, color: Expression<Color>): Body { #emit { switch(#(shape)) { case #(name)(found): _ = found; break; default: break; } switch(#(color)) { case Red: break; case #(value): break; } } }\n"
+                "export #define @leave(): Body { #emit { break; } }"}
+        }).errors;
+    };
+
+    const Wrong tests[] =
+    {
+        {"@classify(1, a); @classify(i, b); _ = a + b + limit;", {}},
+        {"let s: Shape = .Empty{}; @pick(Point, value: Color.Green, shape: s, color: .Red #as Color); @pick(Empty, value: .Green, shape: s, color: Color.Red);", {}},
+        {"@only_one(i) { switch(i) { case 1: break; default: break; } while(true) { break; } } switch(i) { case 1: @leave(); default: @leave(); }", {}},
+        {"@repeat { switch(i) { case 1: @next(); case 2: continue; default: break; } if(i == 1) { @stop(); } if(i == 2) { break; } }", {}},
+        {"while(true) { @only_one(i) { break; } }", {"main.cz:2:55 'break' would be for a switch in @only_one"}},
+        {"while(true) { @only_one(i) { continue; } break; }", {"main.cz:2:55 'continue' would be for a loop outside of @only_one, that has no loop for it"}},
+        {"@repeat { switch(i) { case 1: @stop(); default: break; } }", {"lib.cz:4:134 @stop can't be used in a switch inside of the body, its 'break' would be for the switch", "main.cz:2:56 note: in '@stop' that is used here", "main.cz:2:56 note: used here"}},
+        {"switch(i) { case 1: @only_one(i) { } default: break; }", {"main.cz:2:43 The case needs to end with a break, return or continue", "main.cz:2:43 note: only a case without any code continues in the next one"}},
+        {"let s: Shape = .Empty{}; @pick(Other, value: .Purple, shape: s, color: Color.Red);", {"lib.cz:5:146 There is no variant named 'Other' in 'Shape'", "main.cz:2:51 note: in '@pick' that is used here", "lib.cz:5:239 There is no value named 'Purple' in Color", "main.cz:2:51 note: in '@pick' that is used here", "lib.cz:5:198 The switch has no case for 'Green'", "main.cz:2:51 note: in '@pick' that is used here"}}
+    };
+    for(const auto& [code, errors]: tests)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
 }

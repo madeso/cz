@@ -78,7 +78,9 @@ keyword_or_identifier(std::string_view str)
         {"#auto", TokenType::HASH_AUTO},
         {"#base", TokenType::HASH_BASE},
         {"#array", TokenType::HASH_ARRAY},
+        {"#bitset", TokenType::HASH_BITSET},
         {"#body", TokenType::HASH_BODY},
+        {"#case", TokenType::HASH_CASE},
         {"#define", TokenType::HASH_DEFINE},
         {"#emit", TokenType::HASH_EMIT},
         {"#many", TokenType::HASH_MANY},
@@ -87,7 +89,8 @@ keyword_or_identifier(std::string_view str)
         {"#imply_after", TokenType::HASH_IMPLY_AFTER},
         {"#imply_require", TokenType::HASH_IMPLY_REQUIRE},
         {"#imply_result", TokenType::HASH_IMPLY_RESULT},
-        {"#imply_var", TokenType::HASH_IMPLY_VAR}
+        {"#imply_var", TokenType::HASH_IMPLY_VAR},
+        {"#values", TokenType::HASH_VALUES}
     };
 
     const auto found = keywords.find(str);
@@ -238,20 +241,20 @@ struct Scanner
         // 1 or 2 character tokens
         case '!': add_token(match('=') ? TokenType::BANG_EQUAL : TokenType::BANG);       break;
         case '=': add_token(match('=') ? TokenType::EQUAL_EQUAL : match('>') ? TokenType::ARROW : TokenType::EQUAL); break;
-        case '<': add_token(match('=') ? TokenType::LESS_EQUAL : TokenType::LESS);       break;
+        case '<': add_token(match('=') ? TokenType::LESS_EQUAL : match('<') ? TokenType::SHIFT_LEFT : TokenType::LESS); break;
         case '>': add_token(match('=') ? TokenType::GREATER_EQUAL : TokenType::GREATER); break;
         case '+': add_token(match('=') ? TokenType::PLUSEQ : TokenType::PLUS);           break;
         case '-': add_token(match('=') ? TokenType::MINUSEQ : TokenType::MINUS);         break;
         case '*': add_token(match('=') ? TokenType::STAREQ : TokenType::STAR);           break;
         case '%': add_token(match('=') ? TokenType::PERCENTEQ : TokenType::PERCENT);     break;
 
-        case '&': add_token(match('&') ? TokenType::AND : TokenType::AMPERSAND);         break;
-
-        // always 2 characters
+        case '^': add_token(match('=') ? TokenType::CARETEQ : TokenType::CARET);         break;
+        case '~': add_token(TokenType::TILDE);                                           break;
+        case '&': add_token(match('&') ? TokenType::AND : match('=') ? TokenType::AMPERSANDEQ : TokenType::AMPERSAND); break;
         case '|':
             if(match('|')) { add_token(TokenType::OR); }
             else if(match('>')) { add_token(TokenType::PIPE); }
-            else { report_error("Expected '||' or '|>'"); }
+            else { add_token(match('=') ? TokenType::BAREQ : TokenType::BAR); }
             break;
 
         // division or comment?

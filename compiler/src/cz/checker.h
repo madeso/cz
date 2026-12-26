@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "cz/constant.h"
 #include "cz/program.h"
 #include "cz/type.h"
 
@@ -41,6 +42,7 @@ struct ConstInfo
     const VarStatement* declaration;
     Type type;
     std::optional<std::string> error; // it has no value
+    std::optional<ConstantValue> value = std::nullopt; // if it is a bool, int, string or enum
     bool is_duplicate = false;
 };
 
@@ -50,15 +52,22 @@ struct VariableInfo
     std::optional<std::size_t> narrow_id; // set if this refers to a variable narrowed by a case
 };
 
+struct SwitchLabelInfo
+{
+    std::size_t variant_index = 0; // if the subject is a union
+    std::optional<ConstantValue> value = std::nullopt; // for other cases with a value
+};
+
 struct SwitchCaseInfo
 {
-    std::size_t variant_index;
+    std::vector<SwitchLabelInfo> labels;
     std::optional<std::size_t> narrow_id; // set if the subject is narrowed in this case
 };
 
 struct SwitchInfo
 {
     std::size_t id;
+    std::size_t pipeline_id; // for the $ in the conditions
     std::vector<SwitchCaseInfo> cases;
 };
 
@@ -126,6 +135,8 @@ struct CheckedCode
     std::unordered_map<u64, const StructInfo*> struct_literals;
     std::unordered_map<u64, Conversion> conversions;
     std::unordered_map<u64, VariantAccess> variant_accesses; // from a.b, where a is the union
+    std::unordered_map<u64, i64> enum_values; // from `Enum.Name` and `.Name`
+    std::unordered_map<u64, std::vector<ConstantValue>> tested_values; // from #values, the type is in collections
     std::unordered_map<u64, std::size_t> variant_tests; // from a == .Variant to the index of the variant
 
     // Values are always evaluated from left to right. These are variables and fields in a list of values, like arguments,
@@ -210,6 +221,7 @@ struct CheckedModule
     std::vector<std::unique_ptr<StructInfo>> structs;
     std::vector<std::unique_ptr<UnionInfo>> unions;
     std::vector<std::unique_ptr<TypedefInfo>> typedefs;
+    std::vector<std::unique_ptr<EnumInfo>> enums;
     std::vector<std::unique_ptr<ConstInfo>> consts;
     std::vector<std::unique_ptr<FunctionInfo>> functions;
 

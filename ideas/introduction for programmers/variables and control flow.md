@@ -60,7 +60,75 @@ func count_down(start: int): int
 }
 ```
 
-The condition has to be a `bool`, so `if(value)` is a error for a number. There is also a `switch`, but only for unions, see {{<link "structs and unions.md">}}.
+The condition has to be a `bool`, so `if(value)` is a error for a number. 
+
+A `switch` works for `int`, `string`, `bool`, enums and unions. The value of a `case` has to be known while compiling:
+
+```c
+func describe(x: int): string
+{
+    var ret = "";
+    switch(x)
+    {
+        case 0:
+            return "nothing";
+        case 1:
+        case 2:
+            ret = "a few";
+            break;
+        #case $ > 100 && $ < 200:
+            ret = "many";
+            break;
+        default:
+            ret = "something else";
+            break;
+    }
+    return ret;
+}
+
+func missing_break(x: int): int
+{
+    var ret = 0;
+    switch(x)
+    {
+        case 1: // error
+            ret = 1;
+        default:
+            ret = 2;
+            break;
+    }
+    return ret;
+}
+```
+
+- A case with code has to end with `break`, `return` or `continue`. Only a case without any code continues in the next one.
+- `#case` has a condition, where `$` is the value in the `switch`. The first case that matches is used. With `#case` any type works, like a `float`.
+- A `default` is needed if there could be other values, and it has to be last.
+
+In the `default`, `#values` is a array with the values of all cases. It can't be used together with `#case`:
+
+```c
+from array import Array;
+from io import print;
+
+proc parse(text: string): bool
+{
+    switch(text)
+    {
+        case "yes":
+        case "y": return true;
+        case "no": return false;
+        default:
+            const values = Array<string> #values;
+            print("Expected one of:");
+            for(values each value) print(" " + value);
+            return false;
+    }
+}
+```
+
+See {{<link "structs and unions.md">}} for how it works with enums and unions.
+
 
 `for` is the same as in C, and `each` goes through everything in a array, a dictionary or a struct with `size` and `get`:
 
@@ -87,7 +155,7 @@ func sum(values: Array<int>): int
 
 All parts of the first one are optional, so `for(;;)` loops until something leaves it. For more about `each`, see {{<link "arrays and dictionaries.md">}}.
 
-`break` leaves the closest loop, and `continue` goes to the next value (after the last part of a `for`, if there is one):
+`break` leaves the closest loop or `switch`, and `continue` goes to the next value in the closest loop (after the last part of a `for`, if there is one):
 
 ```c
 func first_power_of_two_above(limit: int): int
@@ -117,7 +185,5 @@ func outside()
     break; // error
 }
 ```
-
-Unlike in C, a `break` in a `switch` also leaves the loop, since a `case` never needs one.
 
 Next: {{<link "functions and procedures.md">}}

@@ -1,5 +1,5 @@
 module         -> declaration* EOF ;
-declaration    -> import | attributes* "export"? ( struct | trait | union | typedef | constDecl | function | macro ) attributesAfter* ;
+declaration    -> import | attributes* "export"? ( struct | trait | union | enum | typedef | constDecl | function | macro ) attributesAfter* ;
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* ( IDENTIFIER | MACRO ) ;
@@ -11,6 +11,8 @@ traitName      -> IDENTIFIER typeArguments? ;
 trait          -> "trait" IDENTIFIER typeParameters? "{" ( "static"? ( "func" | "proc" ) "mut"? IDENTIFIER functionRest )* "}" ; # without body and hints
 structFunction -> attributes* ( "static" ( "func" | "proc" ) | ( "func" | "proc" ) "mut"? ) IDENTIFIER functionRest attributesAfter* ;
 union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
+enum           -> "enum" "#bitset"? IDENTIFIER ( ":" type )? "{" ( enumValue ( "," enumValue )* ","? )? "}" ;
+enumValue      -> IDENTIFIER ( "=" expression )? ;
 variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ;
@@ -48,7 +50,7 @@ macroCall      -> MACRO ( "(" ( macroArgument ( "," macroArgument )* )? ")" )? (
 macroArgument  -> ( WORD ":" )? "#many"? "mut"? expression ;
 
 block          -> "{" blockItem* "}" ;
-blockItem      -> attributes* ( varDecl | constDecl | struct | union | typedef ) attributesAfter* | useSection | statement ;
+blockItem      -> attributes* ( varDecl | constDecl | struct | union | enum | typedef ) attributesAfter* | useSection | statement ;
 useSection     -> "use" "(" ( usedVariable ( "," usedVariable )* )? ")" block ( "with" "(" useExport* ")" ";" )? ;
 usedVariable   -> attributes* "mut"? IDENTIFIER ;
 useExport      -> attributes* "export" IDENTIFIER ( ":" newType )? "=" ( "..." | expression ) ";" ;
@@ -60,12 +62,14 @@ statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | retu
 ifStmt         -> "if" "(" expression ")" statement ( "else" statement )? ;
 whileStmt      -> "while" "(" expression ")" statement ;
 forStmt        -> "for" "(" ( varDecl | assignStmt | exprStmt | ";" ) expression? ";" forStep? ")" statement ;
-forStep        -> expression ( ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expression )? ;
+forStep        -> expression ( ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" | "^=" ) expression )? ;
 forEachStmt    -> "for" "(" expression "each" IDENTIFIER ( "," IDENTIFIER )* ")" statement ; # each isn't reserved
 switchStmt     -> "switch" "(" expression ")" "{" case* "}" ;
-case           -> "case" IDENTIFIER ( "(" attributes* IDENTIFIER ")" )? ":" blockItem* ;
+case           -> caseLabel+ blockItem* ;
+caseLabel      -> ( "case" caseValue | "#case" expression | "default" ) ":" ; # default is only a keyword before a :
+caseValue      -> ( ( IDENTIFIER "." )? | "." ) IDENTIFIER "(" attributes* IDENTIFIER ")" | expression ;
 returnStmt     -> "return" expression? ";" ;
-assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "??=" ) expression ";" ;
+assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" | "^=" | "??=" ) expression ";" ;
 exprStmt       -> expression ";" ;
 
 expression     -> pipeline ;
@@ -74,22 +78,27 @@ nullish        -> logic_or ( "??" nullish )? ; # && and || on either side needs 
 logic_or       -> logic_and ( "||" logic_and )* ;
 logic_and      -> equality ( "&&" equality )* ;
 equality       -> comparison ( ( "!=" | "==" ) comparison )* ;
-comparison     -> term ( ( ">" | ">=" | "<" | "<=" ) term )* ;
+comparison     -> bit_or ( ( ">" | ">=" | "<" | "<=" ) bit_or )* ;
+bit_or         -> bit_xor ( "|" bit_xor )* ; # not the same as in C, where these are after the comparisons
+bit_xor        -> bit_and ( "^" bit_and )* ;
+bit_and        -> shift ( "&" shift )* ;
+shift          -> term ( "<<" term )* ;
 term           -> factor ( ( "-" | "+" ) factor )* ;
 factor         -> cast ( ( "/" | "*" | "%" ) cast )* ;
 cast           -> unary ( "#as" ( type | "#base" ) )* ;
-unary          -> ( "!" | "-" | "*" | "move" ) unary | call ;
+unary          -> ( "!" | "-" | "*" | "~" | "move" ) unary | call ;
 call           -> primary ( "(" arguments? ")" | ( "." | "?." ) IDENTIFIER | index )* ;
 index          -> "[" ( expression ( "," expression )* ","? )? "]" ; # more or less than one value is only allowed after a #array type
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
-primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | structLiteral | variantName | unnamedCall | insert | IDENTIFIER | "$" | "(" expression ")" ;
+primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | IDENTIFIER | "$" | "(" expression ")" ;
 staticFunction -> IDENTIFIER typeArguments "." IDENTIFIER ; # without typeArguments it is the same as a field
 arrayLiteral   -> IDENTIFIER typeArguments index ; # without typeArguments it is the same as a index
 dictionary     -> type "{" ( dictionaryItem ( "," dictionaryItem )* ","? )? "}" ; # without items it is the same as a structLiteral
+testedValues   -> type "#values" ; # only in the default of a switch
 dictionaryItem -> "(" expression ":" expression ")" ;
 unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
-variantName    -> "." IDENTIFIER ; # only next to == or !=
+variantName    -> "." IDENTIFIER ; # a value in a enum, or a variant next to == or !=
 structLiteral  -> ( type | "." IDENTIFIER )? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;
 spread         -> "..." expression ;
 fieldValue     -> IDENTIFIER ":" expression ;

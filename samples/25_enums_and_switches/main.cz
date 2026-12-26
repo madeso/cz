@@ -1,0 +1,174 @@
+from io import print;
+from array import Array;
+
+enum Color { Red, Green, Blue }
+
+// the size and the values can be decided too
+enum Status: i32
+{
+    Ok = 200,
+    Missing = 404,
+    Gone = 410,
+    Teapot = Gone + 8
+}
+
+// each value is a new bit, if nothing else is said
+enum #bitset Access
+{
+    Read,
+    Write,
+    Execute,
+    All = Read | Write | Execute,
+    None = 0
+}
+
+enum union Command { Move { steps: int }, Say { text: string }, Stop {} }
+
+const default_color = Color.Green;
+
+func name_of(color: Color): string
+{
+    // no default is needed when there is a case for every value
+    switch(color)
+    {
+        case Red: return "red";
+        case Green: return "green";
+        case Blue: return "blue";
+    }
+}
+
+func explain(status: Status): string
+{
+    var ret = "";
+    switch(status)
+    {
+        case Ok:
+            ret = "ok";
+            break;
+        case Missing:
+        case Gone:
+            ret = "not here";
+            break;
+        default:
+            ret = "strange";
+            break;
+    }
+    return ret;
+}
+
+func explain_access(access: Access): string
+{
+    switch(access)
+    {
+        case None: return "nothing";
+        case Read | Write: return "read and write";
+        case All: return "everything";
+        default: break;
+    }
+
+    var ret = "only";
+    if(access & .Read == .Read) { ret += " read"; }
+    if(access & .Write != 0) { ret += " write"; }
+    if((access & .Execute) != .None) { ret += " execute"; }
+    return ret;
+}
+
+func is_even(x: int): bool { return x % 2 == 0; }
+
+func size_of(x: int): string
+{
+    switch(x)
+    {
+        case 0: return "zero";
+        case 1:
+        case 2: return "small";
+        #case $ > 100 && $ < 1000: return "large";
+        #case is_even($): return "even";
+        default: return "odd";
+    }
+}
+
+proc parse(text: string): bool
+{
+    switch(text)
+    {
+        case "yes":
+        case "y": return true;
+        case "no":
+        case "n": return false;
+        default:
+            const values = Array<string> #values;
+            print(f"'{text}' isn't one of:");
+            for(values each value) { print(f" {value}"); }
+            print("\n");
+            return false;
+    }
+}
+
+func to_int(value: bool): int
+{
+    switch(value)
+    {
+        case true: return 1;
+        case false: return 0;
+    }
+}
+
+func size_of(temperature t: float): string
+{
+    // other types can be used too, but only with #case
+    switch(t)
+    {
+        #case $ < 0.0: return "freezing";
+        #case $ < 20.0: return "ok";
+        default: return "hot";
+    }
+}
+
+proc run(commands: Array<Command>)
+{
+    for(commands each command)
+    {
+        switch(command)
+        {
+            case Move(move_it):
+                // leaves the switch, and not the loop
+                if(move_it.steps == 0) { break; }
+                print(f"moving {move_it.steps}\n");
+                break;
+            case Say:
+                if(command.text == "") { continue; }
+                print(f"saying {command.text}\n");
+                break;
+            case Stop:
+                print("stopping\n");
+                return;
+        }
+        print("next\n");
+    }
+}
+
+proc main()
+{
+    let colors = Array [Color.Red, default_color, .Blue];
+    for(colors each color) { print(f"{name_of(color)} {color #as int}\n"); }
+
+    print(f"{explain(.Ok)}, {explain(.Gone)}, {explain(.Teapot)} {Status.Teapot #as i32}\n");
+
+    var access = Access.Read | .Execute;
+    print(f"{explain_access(access)}\n");
+    access |= .Write;
+    print(f"{explain_access(access)}\n");
+    access &= ~Access.Execute;
+    print(f"{explain_access(access)}\n");
+    access ^= .Read | .Write;
+    print(f"{explain_access(access)}\n");
+
+    for(Array [0, 2, 7, 8, 500] each x) { print(f"{x} is {size_of(x)}\n"); }
+
+    print(f"{to_int(parse("yes"))} {to_int(parse("n"))}\n");
+    print(f"{to_int(parse("maybe"))}\n");
+    print(f"{size_of(temperature: -3.0)}, {size_of(temperature: 12.5)}, {size_of(temperature: 30.0)}\n");
+
+    run(Array<Command> [.Move{steps: 3}, .Move{steps: 0}, .Say{text: ""}, .Say{text: "hi"}, .Stop{}, .Move{steps: 9}]);
+}

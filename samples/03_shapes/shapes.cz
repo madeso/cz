@@ -61,9 +61,12 @@ export proc grow(mut shape: Shape, by factor: float)
         case Rect:
             shape.width *= factor;
             shape.height *= factor;
+            break;
         case Circle:
             shape.radius *= factor;
+            break;
         case Empty:
+            break;
     }
 }
 
