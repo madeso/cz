@@ -112,6 +112,38 @@ proc comparing()
 
 Unlike rust, the compiler doesn't check that the owner lives longer. If a `T*` is used after what it points to is freed, then the program stops and prints where it happened. With `--dangling ignore` it isn't checked, and then it is as fast and dangerous as in C++.
 
+## Arrays of pointers
+
+A array or dictionary owns the values in it, so everything in it has to be freed or moved. `move` in a loop empties the array and gives the values to the loop:
+
+```c
+from array import Array;
+from io import print;
+from memory import new, free;
+
+struct Boat { name: string; }
+
+proc boats()
+{
+    var all = Array [new(Boat{name: "a"}), new(Boat{name: "b"})];
+    all.add(new(Boat{name: "c"}));
+
+    for(all each boat) { print(boat.name); } // only looks at them
+    let first: Boat* = all[0];
+    print(first.name);
+
+    free(move all[1]);  // error: it would still be in the array
+    free(all.take(1));  // removes it from the array
+    all.clear();        // error: what is in it would be lost
+    for(move all each boat)
+    {
+        free(move boat);
+    }
+}
+```
+
+Without the last loop it is a error, since the boats would be lost. The same goes for a `break` or `return` in it, but `continue` is fine if the boat is freed first. That is also why `all[0] = new(...)` doesn't work, use `replace` that returns the old value.
+
 See {{<link "Helpful memory management.md">}}.
 
 Next: {{<link "what the compiler knows.md">}}

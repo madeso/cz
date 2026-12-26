@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "cz/source.h"
+#include "cz/syntax.h"
 
 
 namespace cz
@@ -110,6 +111,17 @@ struct FoundFunction
     const MemberFunction* member = nullptr; // null if there is no such function
 };
 
+/// What a #array or #dictionary contains
+struct CollectionInfo
+{
+    std::string cpp_type; // where the values are stored, can use the names of the type parameters
+    std::vector<std::string> cpp_includes;
+    std::vector<std::string> type_parameters;
+    Type key; // nothing if it is a array
+    Type value;
+    std::optional<std::string> error; // then it stores nothing, and the functions in it can't be called
+};
+
 struct StructInfo
 {
     std::string module_name;
@@ -121,6 +133,8 @@ struct StructInfo
     std::vector<MemberFunction> functions = {};
     std::vector<Type> arguments = {}; // only if this is made from a generic struct
     const std::vector<HintVariable>* hint_variables = nullptr;
+    StructKind kind = StructKind::regular;
+    std::optional<CollectionInfo> collection = std::nullopt; // set if it isn't a regular struct
 
     bool is_anonymous() const;
 

@@ -811,7 +811,7 @@ TEST_CASE("checker attributes", "[checker]")
     CHECK(StringEq(check_function("[cpp(include: 'a', code: '')] func f();"),
         {"main.cz:2:6 The include needs to be surrounded by <> or \"\""}));
     CHECK(StringEq(check_function("[a] func f() {}"), {"main.cz:2:2 Unknown attribute 'a'"}));
-    CHECK(StringEq(check_function("[cpp(a: 1, code: '')] func f();"), {"main.cz:2:6 Unknown argument 'a', cpp has include, code and name"}));
+    CHECK(StringEq(check_function("[cpp(a: 1, code: '')] func f();"), {"main.cz:2:6 Unknown argument 'a', cpp has include, code, name and pure"}));
 }
 
 
@@ -963,7 +963,7 @@ TEST_CASE("checker ignored", "[checker]")
 TEST_CASE("checker unused attribute errors", "[checker]")
 {
     CHECK(StringEq(check_body("[unused(a: 1)] let a = 1;"), {"main.cz:2:9 unused has no arguments"}));
-    CHECK(StringEq(check_body("[cpp(code: '')] let a = 1;"), {"main.cz:2:2 cpp can only be used on functions"}));
+    CHECK(StringEq(check_body("[cpp(code: '')] let a = 1;"), {"main.cz:2:2 cpp can only be used on functions, and on a #array or #dictionary"}));
     CHECK(StringEq(check_errors("[a] struct A {} func main([b] c: int) {}"),
         {"main.cz:1:2 Unknown attribute 'a'", "main.cz:1:28 Unknown attribute 'b'", "main.cz:1:22 'main' can't have parameters"}));
 }
@@ -2000,5 +2000,198 @@ TEST_CASE("checker static functions find the type arguments", "[checker]")
     {
         CAPTURE(code);
         CHECK(StringEq(check(code), errors));
+    }
+}
+
+TEST_CASE("checker arrays and dictionaries", "[checker]")
+{
+    const std::string start =
+        "[cpp(type: \"std::vector<T>\")] struct #array Array<T> { [cpp(code: \"\")] func has(i: int): bool; [cpp(code: \"\")] func get(i: int): T; "
+        "[cpp(code: \"\", pure: true)] proc mut set(i: int, value: T); } "
+        "[cpp(type: \"std::map<K, V>\")] struct #dictionary Map<K, V> { [cpp(code: \"\")] func has(k: K): bool; [cpp(code: \"\")] func get(k: K): V; "
+        "[cpp(code: \"\", pure: true)] proc mut set(k: K, value: V); } struct P { x: int; } struct Get { func get(i: int): int { return i; } }\n";
+    const auto check = [&start](const std::string& code) { return check_errors(start + "func main() { " + code + " }"); };
+
+    CHECK(StringEq(check("var a = Array [1, 2]; a[0] = a[1]; a[0] += 1; let b: Array<f64> = Array []; let c = Array<i32> [1]; _ = b[0] * 2.0; let d: i32 = c[0]; _ = d;"), {}));
+    CHECK(StringEq(check("var a = Map {(1: \"a\")}; a[2] = a[1] + \"b\"; let b: Map<string, int> = Map {}; _ = b[\"a\"]; let c = Map<int, P> {}; _ = c[1].x;"), {}));
+    CHECK(StringEq(check("let a = Array [Array [1], Array []]; _ = a[0][0]; let o = Array [P{x: 1}]; _ = o[0].x;"), {}));
+    CHECK(StringEq(check_errors(start + "const a = Array [1, 2]; const m = Map {(1: 2)}; func main() { _ = a[0] + m[1]; }"), {}));
+
+    const std::pair<std::string, std::vector<std::string>> wrong[] =
+    {
+        {"_ = Array [];", {"main.cz:2:19 Can't find out what 'T' is in 'Array' from the values, or from how the result is used", "main.cz:1:51 note: declared here", "main.cz:2:19 note: or add the type arguments after Array"}},
+        {"_ = Map {};", {"main.cz:2:19 Can't find out what 'K' is in 'Map' from the values, or from how the result is used", "main.cz:1:248 note: declared here", "main.cz:2:19 note: or add the type arguments after Map"}},
+        {"_ = Array [1, true];", {"main.cz:2:29 Expected i64 but found bool"}},
+        {"_ = Map {(1: 1), (1: 2)};", {"main.cz:2:33 The key 1 already has a value"}},
+        {"_ = Map {(P{x: 1}: 1)};", {"main.cz:1:244 Only numbers, strings and bools can be keys, not P", "main.cz:2:19 note: in 'Map<P, i64>' that is used here"}},
+        {"_ = Array {(1: 2)};", {"main.cz:2:19 Array isn't a #dictionary", "main.cz:2:19 note: write the values as Array [value, value]"}},
+        {"_ = Map [1];", {"main.cz:2:19 Map isn't a #array", "main.cz:2:19 note: write the values as Map {(key: value), (key: value)}"}},
+        {"_ = P [1];", {"main.cz:2:19 P isn't a #array"}},
+        {"_ = Array<int> {x: 1};", {"main.cz:2:19 Array<i64> is a #array, so it has no fields", "main.cz:2:19 note: write the values as Array<i64> [value, value]"}},
+        {"let a = Array [1]; a[0] = 2;", {"main.cz:2:34 Can't modify 'a', it is declared with let"}},
+        {"let a = Array [1]; _ = a[true];", {"main.cz:2:40 Expected i64 but found bool"}},
+        {"let a = Array [1]; _ = a[0, 1];", {"main.cz:2:38 Expected one value between [ and ] but got 2"}},
+        {"var a = Array [P{x: 1}]; a[0].x = 2;", {"main.cz:2:40 Can't change this, it isn't a var"}},
+        {"var a = Array [1]; a[0] = true;", {"main.cz:2:41 Expected i64 but found bool"}},
+        {"_ = 1[0];", {"main.cz:2:20 i64 can't be used with [], it has no func get(_:)"}},
+        {"_ = Get{}[0];", {"main.cz:2:19 To use [], Get needs to have func has(_: i64): bool"}},
+        {"var a = Get{}; a[0] = 1;", {"main.cz:2:31 Get can't be used with [], it has no proc mut set(_:value:)"}},
+        {"let a = Array<int&> []; _ = a;", {"main.cz:2:19 'a' could still own something at the end of its scope, move it or use for(move a each value)"}},
+        {"Array [1] = 2;", {"main.cz:2:15 Can't change this, it isn't a var"}},
+        {"const a = Array [1]; const b = a[0]; _ = b;", {"main.cz:2:46 A const can't call functions"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+}
+
+
+TEST_CASE("checker declare arrays and dictionaries", "[checker]")
+{
+    const std::string get = "[cpp(code: \"\")] func get(i: int): int; ";
+    CHECK(StringEq(check_errors("struct #array A {} func main() {}"), {"main.cz:1:15 'A' needs a C++ type to store the values in, add [cpp(type: \"...\")] before it", "main.cz:1:15 'A' needs a function named get with one argument, that returns the type of the values"}));
+    CHECK(StringEq(check_errors("[cpp(type: \"x\")] struct #array A { [cpp(code: \"\")] func get(i: string): int; } func main() {}"), {"main.cz:1:61 The index in a #array needs to be a int"}));
+    CHECK(StringEq(check_errors("[cpp(type: 1, name: \"a\")] struct #array A { " + get + "} func main() {}"), {"main.cz:1:6 'type' needs to be a string", "main.cz:1:15 Unknown argument 'name', cpp has type and include for a #array", "main.cz:1:41 'A' needs a C++ type to store the values in, add [cpp(type: \"...\")] before it"}));
+    CHECK(StringEq(check_errors("[cpp(type: \"x\", include: \"a\")] struct #array A { " + get + "} func main() {}"), {"main.cz:1:17 The include needs to be surrounded by <> or \"\""}));
+    CHECK(StringEq(check_errors("[cpp(type: \"x\")] struct A {} func main() {}"), {"main.cz:1:2 cpp can only be used on functions, and on a #array or #dictionary"}));
+
+    // a func can only use the ones in C++ that don't affect anything else
+    CHECK(StringEq(check_errors("[cpp(code: \"\", pure: true)] proc p(mut a: int); func main() { var a = 1; p(mut a); }"), {}));
+    CHECK(StringEq(check_errors("[cpp(code: \"\", pure: false)] proc p(); func main() { p(); }"), {"main.cz:1:54 func 'main' can't call proc 'p', since it affects more than its arguments"}));
+    CHECK(StringEq(check_errors("[cpp(code: \"\", pure: true)] func f(); [cpp(code: \"\", pure: 1)] proc p(); func main() { f(); p(); }"), {"main.cz:1:16 A func is always pure, this is for a proc that only changes its arguments", "main.cz:1:54 'pure' needs to be true or false", "main.cz:1:93 func 'main' can't call proc 'p', since it affects more than its arguments"}));
+}
+
+namespace
+{
+    // memory, and collections with owners in them
+    const std::string owning_start =
+        "[cpp(code: \"\")] func new<T>(move value: T): T&; [cpp(code: \"\")] func free<T>([owns_nothing] move pointer: T&?); "
+        "[cpp(type: \"std::vector<T>\")] struct #array Array<T> { [cpp(code: \"\")] func has(i: int): bool; [cpp(code: \"\")] func get(i: int): T; [cpp(code: \"\")] func size(): int; "
+        "[owns_nothing, cpp(code: \"\", pure: true)] proc mut set(i: int, move value: T); [cpp(code: \"\", pure: true)] proc mut add(move value: T); "
+        "[cpp(code: \"\", pure: true)] proc mut take(i: int): T; } "
+        "[cpp(type: \"std::map<K, V>\")] struct #dictionary Map<K, V> { [cpp(code: \"\")] func has(k: K): bool; [cpp(code: \"\")] func get(k: K): V; } "
+        "struct P { x: int; } struct N { kids: Array<N>; more: int&?; } func look(p: P*): int { return p.x; } proc both(p: P&, mut a: Array<P&>): int { return a.size() + p.x; }\n";
+
+    std::vector<std::string>
+    check_owning(const std::string& code)
+    {
+        return check_errors(owning_start + "func main() { " + code + " }");
+    }
+
+    using Wrong = std::vector<std::pair<std::string, std::vector<std::string>>>;
+}
+
+
+TEST_CASE("checker owners in arrays and dictionaries", "[checker]")
+{
+    const std::string empty = " for(move a each p) free(move p);";
+    CHECK(StringEq(check_owning("let x = new(P{x: 1}); var a = Array [move x, new(P{x: 2})]; a.add(new(P{x: 3})); _ = a[0].x + look(a[1]); let v: P* = a[2]; _ = v; free(a.take(0));" + empty), {}));
+    CHECK(StringEq(check_owning("let a = Map {(1: new(1))}; _ = *a[1]; for(a each k, v) { _ = k + *v; } for(move a each _, v) free(move v);"), {}));
+    CHECK(StringEq(check_owning("let a = Array [Array [new(1)], Array []]; _ = *a[0][0]; for(move a each b) { for(move b each p) free(move p); }"), {}));
+
+    const Wrong wrong =
+    {
+        {"let n = N{kids: Array [], more: null}; for(n.kids each k) { let m: int*? = k.more; if(m != null) { _ = *m; } } for(move n.kids each k) { free(move k.more); for(move k.kids each _) {} }", {"main.cz:2:192 N could own something that would be lost, give it a name and move or free it"}},
+        {"let a = Array [new(P{x: 1})];", {"main.cz:2:19 'a' could still own something at the end of its scope, move it or use for(move a each value)"}},
+        {"let m = Map {(1: new(1))};", {"main.cz:2:19 'm' could still own something at the end of its scope, move it or use for(move m each key, value)"}},
+        {"var a = Array [new(P{x: 1})]; a[0] = new(P{x: 2});" + empty, {"main.cz:2:45 'set' can only be used when the values own nothing, but P& could own something"}},
+        {"let a = Array [new(P{x: 1})]; let b = a[0]; _ = b;" + empty, {"main.cz:2:53 'a[0]' can't be copied, since P& could own something", "main.cz:2:53 note: use the type P* to only look at it, or call a function that removes it like take"}},
+        {"let a = Array [new(P{x: 1})]; let b = a; _ = b;" + empty, {"main.cz:2:53 'a' can't be copied, since Array<P&> could own something", "main.cz:2:53 note: write move a to give it away"}},
+        {"let a = Array [new(P{x: 1})]; free(move a[0]);" + empty, {"main.cz:2:50 Can't move 'a[0]', it would still be in the #array or #dictionary", "main.cz:2:50 note: use the type P* to only look at it, or call a function that removes it like take"}},
+        {"var a = Array [new(P{x: 1})]; _ = both(a[0], a: mut a);" + empty, {"main.cz:2:67 'a' is used by more than one argument, and one of them is mut"}},
+        {"let a = Array<int&?> [null]; if(a[0] != null) { _ = *a[0]; } for(move a each p) free(move p);", {"main.cz:2:68 'a[0]' could be null, store it in a variable and check that first"}},
+        {"let a = new(Array [new(1)]); free(move a);", {"main.cz:2:49 'free' needs a value that owns nothing, but this could still own something"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_owning(code), errors));
+    }
+}
+
+
+TEST_CASE("checker for", "[checker]")
+{
+    CHECK(StringEq(check_owning("var n = 0; for(var i = 0; i < 3; i += 1) { n += i; } for(n = 1; n < 3;) n += 1; for(var i = 9; i > 0; i -= 1) {}"), {}));
+    CHECK(StringEq(check_errors("func main(): int { for(var i = 0;; i += 1) { if(i > 3) { return i; } } }"), {}));
+
+    const Wrong wrong =
+    {
+        {"for(var i = 0; i; i += 1) {}", {"main.cz:2:30 Expected bool but found i64"}},
+        {"for(let i = 0; i < 2; i += 1) {}", {"main.cz:2:37 Can't change 'i', it is declared with let"}},
+        {"for(var i = 0; i < 2; i += 1) {} _ = i;", {"main.cz:2:52 There is no variable named 'i'"}},
+        {"let p = new(1); for(var i = 0; i < 2; i += 1) { free(move p); }", {"main.cz:2:68 'p' is moved in a loop, so it needs a new value before the loop continues"}},
+        {"for(var p = new(1); *p < 2; p = new(1)) {}", {"main.cz:2:43 'p' could still own something, move or free it before it gets a new value", "main.cz:2:23 note: declared here", "main.cz:2:23 'p' could still own something at the end of its scope, move or free it first"}},
+        {"let p: int&? = new(1); if(p != null) { for(var q = 1; q < 2; free(move p)) { q += *p; } }", {"main.cz:2:98 'p' could be null, check that p != null first", "main.cz:2:81 'p' is moved in a loop, so it needs a new value before the loop continues"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_owning(code), errors));
+    }
+}
+
+
+TEST_CASE("checker for each", "[checker]")
+{
+    CHECK(StringEq(check_owning("var n = 0; for(Array [1, 2] each x) n += x; for(Map {(1: true)} each k, v) { if(v) { n += k; } } for(Map {(1: 2)} each _, _) n += 1; for(Array [1] each _) {}"), {}));
+    CHECK(StringEq(check_files({{"main.cz", "[cpp(type: \"A<T>\")] struct #array Array<T> { [cpp(code: \"\")] func get(i: int): T; } func main() { let a = Array [1]; _ = a.get(0); for(a each x) {} }"}}).warnings, {"main.cz:1:143 error: The variable 'x' is never used"}));
+    // it could be the same array, so it loops over a copy
+    CHECK(StringEq(check_owning("var a = new(Array [1]); let v: Array<int>* = a; for(*v each x) a.add(x); free(move a);"), {}));
+
+    const std::string empty = " for(move a each p) free(move p);";
+    const Wrong wrong =
+    {
+        {"for(1 each x) { _ = x; }", {"main.cz:2:19 Expected a #array or #dictionary but found i64"}},
+        {"for(Array [1] each a, b) { _ = a + b; }", {"main.cz:2:34 A #array only has values, but got 2 names after each"}},
+        {"for(Map {(1: 1)} each a) { _ = a; }", {"main.cz:2:37 Expected a key and a value after each but got 1 name(s), use _ for the ones that aren't needed"}},
+        {"for(Array [1] each x) { x = 2; }", {"main.cz:2:39 Can't change 'x', it is only the value in the loop"}},
+        {"let a = new(Array [1]); for(a each x) { _ = x; } free(move a);", {"main.cz:2:43 Expected a #array or #dictionary but found Array<i64>&", "main.cz:2:43 note: write *a to use what it points to"}},
+        {"var a = Array [1]; for(a each x) { a.add(x); }", {"main.cz:2:38 'a' is changed in the loop, so it can't be looped over", "main.cz:2:38 note: store a copy in a variable and loop over that"}},
+        {"var a = Array [new(1)]; for(a each x) { a.add(new(*x)); }" + empty, {"main.cz:2:43 'a' is changed in the loop, so it can't be looped over", "main.cz:2:43 note: loop over the index instead, or write move a to own the values"}},
+        {"let a = Array [new(1)]; for(a each p) free(move p);" + empty, {"main.cz:2:58 Can't move 'p', it is only the value in the loop"}},
+        {"let a = Array [new(1)]; for(a each p) { let q = p; _ = q; }" + empty, {"main.cz:2:63 'p' can't be copied, since i64& could own something", "main.cz:2:50 note: write move before what is looped over to own the values"}},
+        {"let a = Array [new(1)]; for(move a each _) {}", {"main.cz:2:55 i64& could own something that would be lost, give it a name and move or free it"}},
+        {"let a = Array [new(1)]; for(move a each p) { _ = *p; }", {"main.cz:2:55 'p' could still own something at the end of its scope, move or free it first"}},
+        {"let a = Array [new(1)]; for(move a each p) { free(move p); if(1 == 1) { return; } }", {"main.cz:2:87 The values that are left in the loop would be lost at this return", "main.cz:2:43 note: moved here"}},
+        {"let a = Array [new(1)];" + empty + " _ = a.size();", {"main.cz:2:76 'a' is moved, so it can't be used until it gets a new value", "main.cz:2:43 note: moved here"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_owning(code), errors));
+    }
+
+    CHECK(StringEq(check_errors("struct S { [owns_nothing] static func f() {} [owns_nothing] func g() {} } func main() { S.f(); S{}.g(); }"), {"main.cz:1:13 owns_nothing can only be used on parameters, and on functions that are called on a struct"}));
+}
+
+TEST_CASE("checker break and continue", "[checker]")
+{
+    CHECK(StringEq(check_owning("let p = new(1); while(true) { if(*p == 1) { free(move p); break; } }"), {}));
+    CHECK(StringEq(check_owning("for(Array [new(1)] each p) { if(*p == 1) { free(move p); continue; } free(move p); }"), {}));
+    CHECK(StringEq(check_owning("var p: int&? = null; for(var i = 0; i < 4; i += 1) { if(p != null) { continue; } p = new(i); } if(p != null) { free(move p); }"), {}));
+    // a break in a inner loop is only for that loop
+    CHECK(StringEq(check_errors("func main(): int { while(true) { while(true) { break; } } }"), {}));
+    CHECK(StringEq(check_errors("func main(): int { for(;;) { break; } }"), {"main.cz:1:6 'main' doesn't always return a value"}));
+    CHECK(StringEq(check_errors("func main() { while(true) { f(); } } func f() { break; }"), {"main.cz:1:49 There is no loop to break out of"}));
+    CHECK(StringEq(check_errors("enum union U { A {} } func main() { f(.A{}); } func f(u: U) { switch(u) { case A: break; } }"), {"main.cz:1:83 There is no loop to break out of", "main.cz:1:83 note: a case never continues in the next one, so it doesn't need a break"}));
+    CHECK(StringEq(check_owning("} func f(p: int*?): int { while(p == null) { if(1 == 2) { break; } } return *p;"), {"main.cz:2:92 'p' could be null, check that p != null first"}));
+    CHECK(StringEq(check_owning("} func f(p: int*?): int { while(p == null) { if(1 == 2) { return 1; } } return *p;"), {}));
+
+    const Wrong wrong =
+    {
+        {"continue;", {"main.cz:2:15 There is no loop to continue"}},
+        {"while(true) { let p = new(1); break; }", {"main.cz:2:45 'p' could still own something at this break, move or free it first", "main.cz:2:33 note: declared here"}},
+        {"while(true) { let p = new(1); if(*p == 1) { continue; } free(move p); }", {"main.cz:2:59 'p' could still own something at this continue, move or free it first", "main.cz:2:33 note: declared here"}},
+        {"let p = new(1); while(true) { free(move p); continue; }", {"main.cz:2:50 'p' is moved in a loop, so it needs a new value before the loop continues"}},
+        {"let p = new(1); for(var i = 0; i < 2; i += 1) { if(i == 1) { free(move p); break; } }", {"main.cz:2:19 'p' isn't always moved, so it could still own something at the end of its scope", "main.cz:2:81 note: moved here"}},
+        {"for(Array [new(1)] each p) { free(move p); break; }", {"main.cz:2:58 The values that are left in the loop would be lost at this break", "main.cz:2:19 note: moved here"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_owning(code), errors));
     }
 }

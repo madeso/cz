@@ -47,4 +47,4 @@ proc typedefs()
 
 `#as` only changes what the type is called and never the value. `#as #base` is what the type was declared as. See {{<link "Strong typedefs.md">}}.
 
-Next: {{<link "pointers.md">}}
+Next: {{<link "arrays and dictionaries.md">}}

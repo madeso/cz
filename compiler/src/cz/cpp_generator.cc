@@ -104,6 +104,10 @@ add_includes(std::string* text, std::size_t position)
     {
         includes += "#include <type_traits>\n";
     }
+    if(is_using("std::make_move_iterator(") && is_using("#include <iterator>\n") == false)
+    {
+        includes += "#include <iterator>\n";
+    }
     if(text->find("std::move(") != std::string::npos && text->find("#include <utility>\n") == std::string::npos)
     {
         includes += "#include <utility>\n";
@@ -211,6 +215,16 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::size_t next_export_id = 0;
     std::size_t next_spread_id = 0;
     std::size_t next_value_id = 0;
+
+    /// A loop around the current statement. A label is only set if there is a goto for it.
+    struct Loop
+    {
+        bool has_step = false;
+        std::size_t switches = 0; // around the current statement, but inside of the loop
+        std::optional<std::string> break_label;
+        std::optional<std::string> continue_label;
+    };
+    std::vector<Loop> loops;
     std::unordered_map<u64, std::string> evaluated; // from expressions that already have a value, to the name of it
     bool has_errors = false; // is there something that fails in the source?
     DanglingPointers dangling;
@@ -271,10 +285,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         const auto has_pointers = std::any_of(module.sorted_types.begin(), module.sorted_types.end(), [](const TypeInfo& type)
         {
             const auto* const* structure = std::get_if<const StructInfo*>(&type);
-            return structure != nullptr && std::any_of((*structure)->fields.begin(), (*structure)->fields.end(), [](const FieldInfo& field)
+            return structure != nullptr && ((*structure)->collection || std::any_of((*structure)->fields.begin(), (*structure)->fields.end(), [](const FieldInfo& field)
             {
                 return field.type.kind == TypeKind::pointer;
-            });
+            }));
         });
         if(has_pointers)
         {
@@ -289,6 +303,20 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             }
             std::visit([this](const auto* x) { generate_type(*x); }, type);
             out.line();
+        }
+
+        for(const auto& type: module.sorted_types)
+        {
+            const auto* const* structure = std::get_if<const StructInfo*>(&type);
+            if(structure == nullptr || (*structure)->collection.has_value() == false) { continue; }
+            for(const auto& include: (*structure)->collection->cpp_includes)
+            {
+                const auto line = fmt::format("#include {}\n", include);
+                if(out.text.find(line) == std::string::npos)
+                {
+                    out.text.insert(after_first_include, line);
+                }
+            }
         }
 
         const auto before_consts = out.text.size();
@@ -360,6 +388,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.begin();
         }
 
+        if(x.collection && x.collection->error.has_value() == false)
+        {
+            generate_collection_type(x);
+            return;
+        }
+
         out.line(fmt::format("struct {}", struct_name(x)));
         out.begin();
         for(const auto& field: x.fields)
@@ -372,6 +406,45 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
             out.end();
         }
+    }
+
+    /// The values are stored in the C++ type, and inheriting from it makes it possible to declare the type before what it contains.
+    void
+    generate_collection_type(const StructInfo& x)
+    {
+        std::vector<std::string> parameters;
+        for(const auto& parameter: x.collection->type_parameters)
+        {
+            parameters.emplace_back("typename " + cpp_name(parameter));
+        }
+        if(parameters.empty() == false)
+        {
+            out.line(fmt::format("template<{}>", fmt::join(parameters, ", ")));
+        }
+        out.line(fmt::format("using cz_storage_{} = {};", struct_name(x), x.collection->cpp_type));
+        out.line(fmt::format("struct {} : {}", struct_name(x), storage_name(x)));
+        out.begin();
+        if(x.collection->value.is_owner())
+        {
+            // C++ believes that all containers can be copied, but then the values also need to be
+            out.line(fmt::format("{}() = default;", struct_name(x)));
+            out.line(fmt::format("explicit {}({}&& storage) : {}(std::move(storage)) {{}}", struct_name(x), storage_name(x), storage_name(x)));
+            out.line(fmt::format("{}({}&&) = default;", struct_name(x), struct_name(x)));
+            out.line(fmt::format("{}& operator=({}&&) = default;", struct_name(x), struct_name(x)));
+        }
+        out.end(";");
+    }
+
+    std::string
+    storage_name(const StructInfo& x) const
+    {
+        std::vector<std::string> arguments;
+        for(const auto& argument: x.arguments)
+        {
+            arguments.emplace_back(type_name(argument));
+        }
+        const auto name_of_type = fmt::format("{}::cz_storage_{}", namespace_name(x.module_name), struct_name(x));
+        return arguments.empty() ? name_of_type : fmt::format("{}<{}>", name_of_type, fmt::join(arguments, ", "));
     }
 
     void
@@ -409,7 +482,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 x.error || parameter.name == ignored_name ? "" : " " + cpp_name(parameter.name)
             ));
         }
-        return fmt::format("{} {}({})", type_name(x.return_type), function_name(x), fmt::join(parameters, ", "));
+        const auto return_type = x.is_returning_reference() ? fmt::format("const {}&", type_name(x.return_type)) : type_name(x.return_type);
+        return fmt::format("{} {}({})", return_type, function_name(x), fmt::join(parameters, ", "));
     }
 
     // --------------------------------------------------------------------------------------------
@@ -471,12 +545,24 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
                 generate_error(*x->error);
             }
+            else if(x->structure != nullptr && x->structure->collection && x->structure->collection->error)
+            {
+                generate_error(*x->structure->collection->error);
+            }
             else if(x->cpp_code)
             {
                 for(std::size_t index = 0; index < x->type_arguments.size(); index += 1)
                 {
                     const auto& parameter = x->declaration->type_parameters[index];
                     out.line(fmt::format("using {} [[maybe_unused]] = {};", cpp_name(parameter.name), type_name(x->type_arguments[index])));
+                }
+                if(x->structure != nullptr && x->structure->collection)
+                {
+                    const auto& names = x->structure->collection->type_parameters;
+                    for(std::size_t index = 0; index < names.size(); index += 1)
+                    {
+                        out.line(fmt::format("using {} [[maybe_unused]] = {};", cpp_name(names[index]), type_name(x->structure->arguments[index])));
+                    }
                 }
                 out.line(*x->cpp_code);
             }
@@ -570,6 +656,15 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line(fmt::format("template<typename T> {} bool cz_is_same(const std::weak_ptr<T>& lhs, const std::weak_ptr<T>& rhs)", linkage));
             ret.begin();
             ret.line("return lhs.owner_before(rhs) == false && rhs.owner_before(lhs) == false;");
+            ret.end();
+        }
+        if(is_needed("cz_missing_index"))
+        {
+            ret.line(fmt::format("[[noreturn]] {} void cz_missing_index(const char* message)", linkage));
+            ret.begin();
+            ret.line("std::fflush(stdout);");
+            ret.line("std::fprintf(stderr, \"Stopped at a index or key that doesn't exist:\\n%s\\n\", message);");
+            ret.line("std::exit(EXIT_FAILURE);");
             ret.end();
         }
         if(is_needed("cz_use"))
@@ -682,7 +777,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
         out.begin();
         const auto is_ok = generate_statements(x.body);
-        if(is_ok && always_returns(x.body) == false)
+        if(is_ok && always_leaves(x.body) == false)
         {
             for(std::size_t index = 0; index < x.exports.size(); index += 1)
             {
@@ -720,7 +815,115 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_while_statement(const WhileStatement& x) override
     {
         out.line(fmt::format("while({})", generate(*x.condition)));
+        loops.emplace_back();
         generate_body(*x.body);
+        end_loop();
+    }
+
+    /// Called after the loop in C++
+    void
+    end_loop()
+    {
+        if(loops.back().break_label)
+        {
+            out.line(fmt::format("{}:;", *loops.back().break_label));
+        }
+        loops.pop_back();
+    }
+
+    void
+    on_break_statement(const BreakStatement&) override
+    {
+        auto& loop = loops.back();
+        if(loop.switches == 0)
+        {
+            out.line("break;");
+            return;
+        }
+        // a break in C++ would only leave the switch
+        if(loop.break_label.has_value() == false)
+        {
+            loop.break_label = fmt::format("cz_break_{}", next_value_id++);
+        }
+        out.line(fmt::format("goto {};", *loop.break_label));
+    }
+
+    void
+    on_continue_statement(const ContinueStatement&) override
+    {
+        auto& loop = loops.back();
+        if(loop.has_step == false)
+        {
+            out.line("continue;");
+            return;
+        }
+        // a continue in C++ would skip the step
+        if(loop.continue_label.has_value() == false)
+        {
+            loop.continue_label = fmt::format("cz_continue_{}", next_value_id++);
+        }
+        out.line(fmt::format("goto {};", *loop.continue_label));
+    }
+
+    void
+    on_for_statement(const ForStatement& x) override
+    {
+        // the parts could need more than what fits in a for in C++
+        out.begin();
+        if(x.initializer == nullptr || generate_statement(*x.initializer))
+        {
+            out.line(x.condition ? fmt::format("while({})", generate(*x.condition)) : "while(true)");
+            out.begin();
+            loops.emplace_back(Loop{x.step != nullptr});
+            generate_body(*x.body);
+            const auto& label = loops.back().continue_label;
+            if(label)
+            {
+                out.line(fmt::format("{}:;", *label));
+            }
+            if(x.step && (label || always_leaves({x.body}) == false))
+            {
+                generate_statement(*x.step);
+            }
+            out.end();
+            end_loop();
+        }
+        out.end();
+    }
+
+    void
+    on_foreach_statement(const ForEachStatement& x) override
+    {
+        const auto& info = code->loops.at(x.uid.value);
+        const auto& collection = *info.structure->collection;
+        const auto id = next_value_id++;
+        const auto container = fmt::format("cz_loop_{}", id);
+        const auto item = fmt::format("cz_item_{}", id);
+        const auto constant = info.is_owning ? "" : "const ";
+
+        out.begin();
+        out.line(fmt::format("{}{}{} {} = {};", constant, type_name(type_from_struct(info.structure)), info.is_reference ? "&" : "", container, generate(*x.container)));
+        out.line(fmt::format("for([[maybe_unused]] {}auto& {}: {})", constant, item, container));
+        out.begin();
+        const auto is_dictionary = info.structure->kind == StructKind::dictionary;
+        for(std::size_t index = 0; index < x.variables.size(); index += 1)
+        {
+            const auto is_key = is_dictionary && index == 0;
+            if(x.variables[index].name != ignored_name)
+            {
+                out.line(fmt::format
+                (
+                    "[[maybe_unused]] {}{}& {} = {}{};",
+                    is_key ? "const " : constant, type_name(is_key ? collection.key : collection.value), cpp_name(x.variables[index].name),
+                    item, is_key ? ".first" : is_dictionary ? ".second" : ""
+                ));
+            }
+        }
+        loops.emplace_back();
+        generate_body(*x.body);
+        out.end();
+        end_loop();
+        out.end();
     }
 
     void
@@ -748,6 +951,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         if(is_ignored(x))
         {
             out.line(fmt::format("static_cast<void>({});", generate(*x.value)));
+            return;
+        }
+        if(x.set != nullptr)
+        {
+            generate_index_assign(x);
             return;
         }
         out.line(fmt::format("{} {} {};", generate(*x.target), tokentype_to_string(x.op), generate(*x.value)));
@@ -791,8 +999,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
                 out.line(fmt::format("[[maybe_unused]] auto& {} = {};", narrow_name(*case_info.narrow_id), value));
             }
+            if(loops.empty() == false) { loops.back().switches += 1; }
             generate_statements(c.body);
-            if(always_returns(c.body) == false)
+            if(loops.empty() == false) { loops.back().switches -= 1; }
+            if(always_leaves(c.body) == false)
             {
                 out.line("break;");
             }
@@ -894,6 +1104,17 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             return has_effect(*static_cast<const AsExpression&>(expression).value);
         case ExpressionType::unary_expression:
             return has_effect(*static_cast<const UnaryExpression&>(expression).right);
+        case ExpressionType::index_expression:
+            {
+                const auto& x = static_cast<const IndexExpression&>(expression);
+                return (code->collections.contains(x.uid.value) == false && has_effect(*x.object))
+                    || std::any_of(x.values.begin(), x.values.end(), [this](const auto& value) { return has_effect(*value); });
+            }
+        case ExpressionType::dictionary_expression:
+            {
+                const auto& entries = static_cast<const DictionaryExpression&>(expression).entries;
+                return std::any_of(entries.begin(), entries.end(), [this](const DictionaryEntry& entry) { return has_effect(*entry.key) || has_effect(*entry.value); });
+            }
         case ExpressionType::getproperty_expression:
             return has_effect(*static_cast<const GetPropertyExpression&>(expression).object);
         case ExpressionType::binary_expression:
@@ -966,6 +1187,29 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
     }
 
+    /// Is it something that still is in a #array or #dictionary, or a part of it?
+    bool
+    is_in_collection(const Expression& expression) const
+    {
+        const auto* x = &expression;
+        while(true)
+        {
+            switch(x->get_type())
+            {
+            case ExpressionType::grouping_expression: x = static_cast<const GroupingExpression*>(x)->expression.get(); break;
+            case ExpressionType::as_expression: x = static_cast<const AsExpression*>(x)->value.get(); break;
+            case ExpressionType::getproperty_expression: x = static_cast<const GetPropertyExpression*>(x)->object.get(); break;
+            case ExpressionType::dereference_expression: x = static_cast<const DereferenceExpression*>(x)->value.get(); break;
+            case ExpressionType::index_expression:
+                if(code->collections.contains(x->uid.value)) { return false; }
+                x = static_cast<const IndexExpression*>(x)->get.get();
+                break;
+            case ExpressionType::call_expression: return code->calls.at(x->uid.value)->is_returning_reference();
+            default: return false;
+            }
+        }
+    }
+
     /// C++ evaluates arguments and operands in any order, but here it is always from left to right. Generate can use the
     /// values as usual, if the order matters then they are evaluated before it.
     template<typename Generate>
@@ -993,8 +1237,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         for(const auto* value: to_evaluate)
         {
             const auto evaluated_name = value_name(next_value_id++);
-            const auto is_moved = is_owner(*value);
-            declarations += fmt::format("{}auto {} = {}; ", is_moved ? "" : "const ", evaluated_name, generate(*value));
+            // it can't be copied, but then it isn't changed by the other values
+            const auto is_reference = is_owner(*value) && is_in_collection(*value);
+            const auto is_moved = is_owner(*value) && is_reference == false;
+            declarations += fmt::format("{}auto{} {} = {}; ", is_moved ? "" : "const ", is_reference ? "&" : "", evaluated_name, generate(*value));
             evaluated.insert({value->uid.value, is_moved ? fmt::format("std::move({})", evaluated_name) : evaluated_name});
         }
         const auto ret = fmt::format("[&]() {{ {}return {}; }}()", declarations, generate_expression());
@@ -1198,9 +1444,145 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         return ret;
     }
 
+    // --------------------------------------------------------------------------------------------
+    // arrays and dictionaries
+
+    /// The values are inside of {}, so C++ evaluates them from left to right
+    std::string
+    generate_collection(const StructInfo& structure, const std::vector<std::string>& values)
+    {
+        const auto type = type_name(type_from_struct(&structure));
+        const auto& collection = *structure.collection;
+        if(values.empty() || collection.error)
+        {
+            return type + "{}";
+        }
+        const auto value_type = type_name(collection.value);
+        if(collection.value.is_owner())
+        {
+            // it isn't possible to move something from a initializer list
+            const auto array = value_name(next_value_id++);
+            const auto item = structure.kind == StructKind::dictionary ? fmt::format("std::pair<{}, {}>", type_name(collection.key), value_type) : value_type;
+            return fmt::format
+            (
+                "[&]() {{ {} {}[] = {{{}}}; return {}{{{}(std::make_move_iterator(std::begin({})), std::make_move_iterator(std::end({})))}}; }}()",
+                item, array, fmt::join(values, ", "), type, storage_name(structure), array, array
+            );
+        }
+        const auto stored = structure.kind == StructKind::dictionary ? fmt::format("std::pair<const {}, {}>", type_name(collection.key), value_type) : value_type;
+        return fmt::format("{}{{{}(std::initializer_list<{}>{{{}}})}}", type, storage_name(structure), stored, fmt::join(values, ", "));
+    }
+
+    std::string
+    on_dictionary_expression(const DictionaryExpression& x) override
+    {
+        const auto& structure = *code->collections.at(x.uid.value);
+        std::vector<std::string> values;
+        for(const auto& entry: x.entries)
+        {
+            auto key = generate(*entry.key);
+            values.emplace_back(fmt::format("{{{}, {}}}", std::move(key), generate(*entry.value)));
+        }
+        return generate_collection(structure, values);
+    }
+
+    std::string
+    on_index_expression(const IndexExpression& x) override
+    {
+        if(const auto found = code->collections.find(x.uid.value); found != code->collections.end())
+        {
+            std::vector<std::string> values;
+            for(const auto& value: x.values)
+            {
+                values.emplace_back(generate(*value));
+            }
+            return generate_collection(*found->second, values);
+        }
+
+        return generate_in_order({x.object.get(), x.values[0].get()}, [&]()
+        {
+            // use the index twice, but only evaluate it once
+            const auto& index = *x.values[0];
+            const auto known = evaluated.find(index.uid.value);
+            const auto index_name = known != evaluated.end() ? known->second : value_name(next_value_id++);
+            const auto declaration = known != evaluated.end() ? "" : fmt::format("const auto {} = {}; ", index_name, generate(index));
+            const auto old = known != evaluated.end() ? std::nullopt : std::optional{evaluated.insert({index.uid.value, index_name}).first};
+
+            const auto& get = static_cast<const CallExpression&>(*x.get);
+            const auto& callee = static_cast<const GetPropertyExpression&>(*get.callee);
+            const auto [object, structure] = generate_object(callee);
+            const auto object_name = value_name(next_value_id++);
+            const auto type = code->expression_types.at(x.object->uid.value);
+            const auto& function = *code->calls.at(get.uid.value);
+            const auto ret = fmt::format
+            (
+                "[&](){} {{ const auto& {} = {}; {}{} return {}::{}({}{}, {}); }}()",
+                function.is_returning_reference() ? fmt::format(" -> const {}&", type_name(function.return_type)) : "", object_name, object, declaration, generate_index_check(x, object_name, structure, index_name),
+                namespace_name(function.module_name), function_name(function), object_name, generate_path(structure->find_extended_path(function.structure)), index_name
+            );
+            if(old)
+            {
+                evaluated.erase(*old);
+            }
+            return ret;
+        });
+    }
+
+    /// Stop the program if there is nothing at the index
+    std::string
+    generate_index_check(const IndexExpression& x, const std::string& object, const StructInfo* structure, const std::string& index)
+    {
+        const auto& function = *code->index_checks.at(x.uid.value);
+        const auto& offset = x.object->offset;
+        const auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
+        const auto& index_offset = x.values[0]->offset;
+        const auto index_source = index_offset.source->source.substr(index_offset.start, index_offset.end - index_offset.start);
+        const auto message = describe_error(x.values[0]->offset, fmt::format("There is nothing at [{}] in '{}'", index_source, source));
+        return fmt::format
+        (
+            "if({}::{}({}{}, {}) == false) {{ {}::cz_missing_index({}); }}",
+            namespace_name(function.module_name), function_name(function), object, generate_path(structure->find_extended_path(function.structure)), index,
+            namespace_name(name), c_string_literal(message)
+        );
+    }
+
+    /// `object[index] = value`, first the index and then the value is evaluated.
+    void
+    generate_index_assign(const AssignStatement& x)
+    {
+        const auto& target = static_cast<const IndexExpression&>(*x.target);
+        const auto& set = static_cast<const CallExpression&>(*x.set);
+        out.begin();
+        std::vector<u64> added;
+        for(const auto& argument: set.arguments)
+        {
+            const auto id = argument.value->uid.value;
+            const auto stored_name = value_name(next_value_id++);
+            const auto is_moved = is_owner(*argument.value);
+            out.line(fmt::format("{}auto {} = {};", is_moved ? "" : "const ", stored_name, generate(*argument.value)));
+            evaluated.insert_or_assign(id, is_moved ? fmt::format("std::move({})", stored_name) : stored_name);
+            added.emplace_back(id);
+        }
+        if(code->index_checks.contains(target.uid.value) && x.op == TokenType::EQUAL)
+        {
+            const auto [object, structure] = generate_object(static_cast<const GetPropertyExpression&>(*set.callee));
+            out.line(generate_index_check(target, object, structure, evaluated.at(target.values[0]->uid.value)));
+        }
+        out.line(generate_call(set) + ";");
+        out.end();
+        for(const auto id: added)
+        {
+            evaluated.erase(id);
+        }
+    }
+
     std::string
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
+        if(const auto found = code->collections.find(x.uid.value); found != code->collections.end())
+        {
+            return generate_collection(*found->second, {});
+        }
         const auto* spread = x.spread ? code->expression_types.at(x.spread->uid.value).structure : nullptr;
         const auto* structure = code->struct_literals.at(x.uid.value);
         const auto generate_literal = [&]() { return generate_struct(x, structure, spread); };

@@ -205,8 +205,13 @@ struct Parser
     StructDeclaration
     parse_struct(std::vector<Attribute> attributes, bool is_exported)
     {
+        const auto kind =
+            match({TokenType::HASH_ARRAY}) ? StructKind::array :
+            match({TokenType::HASH_DICTIONARY}) ? StructKind::dictionary :
+            StructKind::regular;
         const auto& name = consume(TokenType::IDENTIFIER, "Expected struct name");
         auto ret = StructDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
+        ret.kind = kind;
 
         ret.type_parameters = parse_type_parameters();
 
@@ -250,6 +255,11 @@ struct Parser
         if(embedded)
         {
             ret.fields.insert(ret.fields.begin(), std::move(*embedded));
+        }
+        if(kind != StructKind::regular && ret.fields.empty() == false)
+        {
+            error(ret.fields[0].offset, fmt::format("{} can't have fields or extend a struct, only have functions", kind == StructKind::array ? "A #array" : "A #dictionary"));
+            ret.fields.clear();
         }
 
         return ret;
@@ -801,12 +811,13 @@ struct Parser
         return is_type(TokenType::LEFT_BRACE);
     }
 
-    /// Is there a function in a generic type here? Like `Name<T>.function`
+    /// Is there a function in a generic type or a array here? Like `Name<T>.function` or `Name<T>[`
     bool
     is_at_generic_type() const
     {
         const auto end = is_type(1, TokenType::LESS) ? find_type_arguments_end(current + 1) : std::nullopt;
-        return end && *end + 1 < tokens.size() && tokens[*end].type == TokenType::DOT && tokens[*end + 1].type == TokenType::IDENTIFIER;
+        return end && *end + 1 < tokens.size()
+            && (tokens[*end].type == TokenType::LEFT_BRACKET || (tokens[*end].type == TokenType::DOT && tokens[*end + 1].type == TokenType::IDENTIFIER));
     }
 
     std::vector<Attribute>
@@ -836,7 +847,8 @@ struct Parser
             {
                 do
                 {
-                    const auto& argument = consume(TokenType::IDENTIFIER, "Expected attribute argument name");
+                    // type is a keyword
+                    const auto& argument = match({TokenType::TYPE}) ? previous() : consume(TokenType::IDENTIFIER, "Expected attribute argument name");
                     consume(TokenType::COLON, "Expected ':' after attribute argument name");
                     ret.arguments.emplace_back(AttributeArgument{std::string{argument.lexeme}, argument.offset, parse_literal()});
                 } while(match({TokenType::COMMA}));
@@ -1056,6 +1068,19 @@ struct Parser
         if(match({TokenType::IF})) { return parse_if_statement(); }
         if(match({TokenType::RETURN})) { return parse_return_statement(); }
         if(match({TokenType::WHILE})) { return parse_while_statement(); }
+        if(match({TokenType::FOR})) { return parse_for_statement(); }
+        if(match({TokenType::BREAK}))
+        {
+            const auto start = previous_offset();
+            consume_semicolon("break");
+            return std::make_shared<BreakStatement>(offset_start_end(start, previous_offset()), new_stmt());
+        }
+        if(match({TokenType::CONTINUE}))
+        {
+            const auto start = previous_offset();
+            consume_semicolon("continue");
+            return std::make_shared<ContinueStatement>(offset_start_end(start, previous_offset()), new_stmt());
+        }
         if(match({TokenType::SWITCH})) { return parse_switch_statement(); }
         if(match({TokenType::LEFT_BRACE})) { return parse_block_statement(); }
         if(check(TokenType::USE))
@@ -1176,6 +1201,60 @@ struct Parser
     }
 
     std::shared_ptr<Statement>
+    parse_for_statement()
+    {
+        const auto start = previous_offset();
+        consume(TokenType::LEFT_PAREN, "Expected '(' after for");
+
+        std::shared_ptr<Statement> initializer;
+        if(match({TokenType::VAR})) { initializer = parse_var_declaration({}, VariableKind::var_variable); }
+        else if(match({TokenType::LET})) { initializer = parse_var_declaration({}, VariableKind::let_variable); }
+        else if(match({TokenType::SEMICOLON}) == false)
+        {
+            // each is only a keyword here, so it can be used as a name
+            const auto first = current;
+            auto container = parse_expression();
+            if(check(TokenType::IDENTIFIER) && peek().lexeme == "each")
+            {
+                advance();
+                return parse_for_each(start, std::move(container));
+            }
+            current = first;
+            initializer = parse_expression_or_assign_statement();
+        }
+
+        auto condition = check(TokenType::SEMICOLON) ? nullptr : parse_expression();
+        consume(TokenType::SEMICOLON, "Expected ';' after for condition");
+        auto step = check(TokenType::RIGHT_PAREN) ? nullptr : parse_expression_or_assign_statement(false);
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after for");
+        auto body = parse_statement();
+
+        return std::make_shared<ForStatement>
+        (
+            offset_start_end(start, previous_offset()), new_stmt(), std::move(initializer), std::move(condition), std::move(step), std::move(body)
+        );
+    }
+
+    /// `each` is already parsed
+    std::shared_ptr<Statement>
+    parse_for_each(const Offset& start, std::shared_ptr<Expression> container)
+    {
+        std::vector<LoopVariable> variables;
+        do
+        {
+            const auto& name = consume(TokenType::IDENTIFIER, "Expected a variable name after each");
+            variables.emplace_back(LoopVariable{std::string{name.lexeme}, name.offset});
+        } while(match({TokenType::COMMA}));
+        consume(TokenType::RIGHT_PAREN, "Expected ')' after for");
+        auto body = parse_statement();
+
+        return std::make_shared<ForEachStatement>
+        (
+            offset_start_end(start, previous_offset()), new_stmt(), std::move(container), std::move(variables), std::move(body)
+        );
+    }
+
+    std::shared_ptr<Statement>
     parse_if_statement()
     {
         const auto start = previous_offset();
@@ -1282,8 +1361,40 @@ struct Parser
         return std::make_shared<BlockStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(statements));
     }
 
+    /// `a[index] = value` is `a.set(index, value: value)`, and for += the value is `a[index] + value`. Returns null if it isn't a index.
+    std::shared_ptr<Expression>
+    make_index_set(const std::shared_ptr<Expression>& target, TokenType op, const Offset& op_offset, const std::shared_ptr<Expression>& value)
+    {
+        if(target->get_type() != ExpressionType::index_expression)
+        {
+            return nullptr;
+        }
+        const auto& index = static_cast<const IndexExpression&>(*target);
+        if(index.values.size() != 1)
+        {
+            return nullptr;
+        }
+
+        auto stored = value;
+        if(op != TokenType::EQUAL)
+        {
+            const auto calculation =
+                op == TokenType::PLUSEQ ? TokenType::PLUS :
+                op == TokenType::MINUSEQ ? TokenType::MINUS :
+                op == TokenType::STAREQ ? TokenType::STAR :
+                op == TokenType::SLASHEQ ? TokenType::SLASH :
+                TokenType::PERCENT;
+            stored = std::make_shared<BinaryExpression>(offset_start_end(target->offset, value->offset), new_expr(), std::shared_ptr{target}, calculation, op_offset, std::shared_ptr{value});
+        }
+        std::vector<Argument> arguments;
+        arguments.emplace_back(Argument{std::nullopt, std::nullopt, index.values[0]});
+        arguments.emplace_back(Argument{ArgumentName{"value", op_offset}, std::nullopt, std::move(stored)});
+        const auto& brackets = static_cast<const GetPropertyExpression&>(*static_cast<const CallExpression&>(*index.get).callee).name_offset;
+        return make_index_call("set", index.object, std::move(arguments), brackets, target->offset);
+    }
+
     std::shared_ptr<Statement>
-    parse_expression_or_assign_statement()
+    parse_expression_or_assign_statement(bool has_semicolon = true)
     {
         auto expression = parse_expression();
         const auto start = expression->offset;
@@ -1295,15 +1406,17 @@ struct Parser
         }))
         {
             const auto op = previous().type;
+            const auto op_offset = previous_offset();
             auto value = parse_expression();
-            consume_semicolon("assignment");
+            if(has_semicolon) { consume_semicolon("assignment"); }
+            auto set = make_index_set(expression, op, op_offset, value);
             return std::make_shared<AssignStatement>
             (
-                offset_start_end(start, previous_offset()), new_stmt(), std::move(expression), op, std::move(value)
+                offset_start_end(start, previous_offset()), new_stmt(), std::move(expression), op, std::move(value), std::move(set)
             );
         }
 
-        consume_semicolon("expression");
+        if(has_semicolon) { consume_semicolon("expression"); }
         return std::make_shared<ExpressionStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(expression));
     }
 
@@ -1485,6 +1598,10 @@ struct Parser
                 const auto offset = offset_start_end(expr->offset, previous_offset());
                 expr = std::make_shared<CallExpression>(offset, new_expr(), std::move(expr), std::move(arguments));
             }
+            else if(match({TokenType::LEFT_BRACKET}))
+            {
+                expr = parse_index(std::move(expr));
+            }
             else if(match({TokenType::DOT}))
             {
                 const auto& name = consume(TokenType::IDENTIFIER, "Expected field name after '.'");
@@ -1498,6 +1615,40 @@ struct Parser
         }
 
         return expr;
+    }
+
+    /// After the [. The type of the object isn't known, so this could also be the values in a array.
+    std::shared_ptr<Expression>
+    parse_index(std::shared_ptr<Expression> object)
+    {
+        const auto start = previous_offset();
+        std::vector<std::shared_ptr<Expression>> values;
+        while(check(TokenType::RIGHT_BRACKET) == false)
+        {
+            values.emplace_back(parse_expression());
+            if(match({TokenType::COMMA}) == false)
+            {
+                break;
+            }
+        }
+        consume(TokenType::RIGHT_BRACKET, "Expected ',' or ']' after value");
+
+        const auto brackets = offset_start_end(start, previous_offset());
+        const auto offset = offset_start_end(object->offset, brackets);
+        std::shared_ptr<Expression> get;
+        if(values.size() == 1)
+        {
+            get = make_index_call("get", object, {Argument{std::nullopt, std::nullopt, values[0]}}, brackets, offset);
+        }
+        return std::make_shared<IndexExpression>(offset, new_expr(), std::move(object), std::move(values), std::move(get));
+    }
+
+    /// `object[index]` is syntax sugar for functions in the struct
+    std::shared_ptr<Expression>
+    make_index_call(const std::string& function, const std::shared_ptr<Expression>& object, std::vector<Argument> arguments, const Offset& brackets, const Offset& offset)
+    {
+        auto callee = std::make_shared<GetPropertyExpression>(offset, new_expr(), std::shared_ptr{object}, function, brackets);
+        return std::make_shared<CallExpression>(offset, new_expr(), std::move(callee), std::move(arguments));
     }
 
     bool
@@ -1637,10 +1788,41 @@ struct Parser
         throw error(peek().offset, fmt::format("Expected expression but found {}", token_to_string(peek())));
     }
 
+    /// `(key: value), (key: value)}`
+    std::shared_ptr<Expression>
+    parse_dictionary(const Offset& start, std::optional<TypeName> type)
+    {
+        if(type.has_value() == false || type->kind != TypeNameKind::named || type->scope.empty() == false)
+        {
+            throw error(start, "Expected the name of a #dictionary before the values");
+        }
+
+        std::vector<DictionaryEntry> entries;
+        while(match({TokenType::LEFT_PAREN}))
+        {
+            auto key = parse_expression();
+            consume(TokenType::COLON, "Expected ':' after the key");
+            auto value = parse_expression();
+            consume(TokenType::RIGHT_PAREN, "Expected ')' after the value");
+            entries.emplace_back(DictionaryEntry{std::move(key), std::move(value)});
+            if(match({TokenType::COMMA}) == false)
+            {
+                break;
+            }
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after (key: value)");
+        return std::make_shared<DictionaryExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(*type), std::move(entries));
+    }
+
     /// parse the fields, without a type it depends on where the literal is used
     std::shared_ptr<Expression>
     parse_struct_literal(const Offset& start, std::optional<TypeName> type)
     {
+        if(check(TokenType::LEFT_PAREN))
+        {
+            return parse_dictionary(start, std::move(type));
+        }
+
         std::shared_ptr<Expression> spread;
         if(match({TokenType::ELLIPSIS}))
         {
@@ -1832,7 +2014,10 @@ struct Parser
             case TokenType::RIGHT_BRACE:
             case TokenType::CASE:
                 return;
+            case TokenType::BREAK:
             case TokenType::CONST:
+            case TokenType::CONTINUE:
+            case TokenType::FOR:
             case TokenType::IF:
             case TokenType::LET:
             case TokenType::RETURN:

@@ -1,0 +1,74 @@
+from io import print;
+from convert import string_from_int, string_from_bool;
+from array import Array;
+from dictionary import Dictionary;
+
+struct Point { x: int; y: int; }
+
+// any struct with has and get can be used with [], and with set it can be changed
+struct Row
+{
+    values: Array<int>;
+
+    func has(index: int): bool { return this.values.has(index); }
+    func get(index: int): int { return this.values[index]; }
+    proc mut set(index: int, value: int) { this.values[index] = value; }
+}
+
+func sum(values: Array<int>): int
+{
+    var ret = 0;
+    var index = 0;
+    while(index < values.size())
+    {
+        ret += values[index];
+        index += 1;
+    }
+    return ret;
+}
+
+proc print_int(name: string, value: int)
+{
+    print(name + ": " + string_from_int(value) + "\n");
+}
+
+proc main()
+{
+    // the type arguments are found from the values
+    var numbers = Array [1, 2, 3];
+    print_int("sum", value: sum(numbers));
+
+    numbers[0] = 10;
+    numbers[1] += 5;
+    numbers.add(4);
+    print_int("changed", value: sum(numbers));
+
+    // it is a regular value, so this is a copy
+    let copy = numbers;
+    numbers.remove(0);
+    print_int("size", value: numbers.size());
+    print_int("size of the copy", value: copy.size());
+
+    let points = Array [Point{x: 1, y: 2}, Point{x: 3, y: 4}];
+    print_int("y", value: points[1].y);
+
+    let grid = Array [Array [1, 2], Array [3, 4]];
+    print_int("grid", value: grid[1][0]);
+
+    var squares = Dictionary {(1: 1), (2: 4), (3: 9)};
+    squares[4] = 16;
+    squares[2] += 100;
+    print_int("squares", value: sum(Array [squares.size(), squares[2], squares[4]]));
+
+    // there is nothing to find the types from
+    var ages = Dictionary<string, int> {};
+    ages["Anna"] = 42;
+    ages["Bo"] = 7;
+    print("has Bo: " + string_from_bool(ages.has("Bo")) + "\n");
+    let names = ages.keys();
+    print(names[0] + " and " + names[1] + "\n");
+
+    var row = Row{values: Array [5, 6]};
+    row[1] *= 7;
+    print_int("row", value: row[1]);
+}

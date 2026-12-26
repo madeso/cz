@@ -350,6 +350,23 @@ write_code
                 }
             },
             {
+                // Either `Type[value, value]` or `object[index]`, depending on if it is a type
+                "Index",
+                {
+                    {"Expression", "object"},
+                    {"std::vector<std::shared_ptr<Expression>>", "values"},
+                    {"Expression", "get"} // `object.get(index)`, null if there isn't exactly one value
+                }
+            },
+            {
+                // `Type{(key: value), (key: value)}`
+                "Dictionary",
+                {
+                    {"TypeName", "type"},
+                    {"std::vector<DictionaryEntry>", "entries"}
+                }
+            },
+            {
                 "GetProperty",
                 {
                     {"Expression", "object"},
@@ -419,6 +436,17 @@ write_code
                 }
             },
             {
+                // leaves the loop, also when it is in a switch
+                "Break",
+                {
+                }
+            },
+            {
+                "Continue",
+                {
+                }
+            },
+            {
                 "Return",
                 {
                     {"Expression", "value"}
@@ -458,11 +486,31 @@ write_code
                 }
             },
             {
+                // `for(var a = 0; a < 10; a += 1) {}`, everything except for the body could be null
+                "For",
+                {
+                    {"Statement", "initializer"},
+                    {"Expression", "condition"},
+                    {"Statement", "step"},
+                    {"Statement", "body"}
+                }
+            },
+            {
+                // `for(container each value) {}` or `for(container each key, value) {}`
+                "ForEach",
+                {
+                    {"Expression", "container"},
+                    {"std::vector<LoopVariable>", "variables"},
+                    {"Statement", "body"}
+                }
+            },
+            {
                 "Assign",
                 {
                     {"Expression", "target"},
                     {"TokenType", "op"},
-                    {"Expression", "value"}
+                    {"Expression", "value"},
+                    {"Expression", "set"} // null, or `object.set(index, value: value)` if the target is `object[index]`
                 }
             },
             {

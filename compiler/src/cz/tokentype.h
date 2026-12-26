@@ -17,7 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR, QUESTION,
-        HASH_AS, HASH_AUTO, HASH_BASE, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR,
+        HASH_ARRAY, HASH_AS, HASH_AUTO, HASH_BASE, HASH_DICTIONARY, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -37,7 +37,7 @@ namespace cz
         IDENTIFIER, STRING, NUMBER_INT, NUMBER_FLOAT,
 
         // Keywords.
-        ALIAS, CASE, CONST, ELSE, ENUM, EXPORT, FALSE, FROM, FUNC, IF, IMPORT, LET, MUT, NULL_VALUE, PROC,
+        ALIAS, BREAK, CASE, CONST, CONTINUE, ELSE, ENUM, EXPORT, FALSE, FOR, FROM, FUNC, IF, IMPORT, LET, MUT, NULL_VALUE, PROC,
         RETURN, STATIC, STRUCT, SWITCH, TRUE, TYPE, UNION, USE, VAR, WHILE, WITH,
 
         EOF
@@ -65,6 +65,8 @@ namespace cz
         case TokenType::HASH_AS:        return "#as";
         case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::HASH_BASE:      return "#base";
+        case TokenType::HASH_ARRAY:     return "#array";
+        case TokenType::HASH_DICTIONARY:return "#dictionary";
         case TokenType::HASH_EXTEND:    return "#extend";
         case TokenType::HASH_IMPLY_AFTER: return "#imply_after";
         case TokenType::HASH_IMPLY_REQUIRE: return "#imply_require";
@@ -98,12 +100,15 @@ namespace cz
         case TokenType::NUMBER_INT:     return "int number";
         case TokenType::NUMBER_FLOAT:   return "float number";
         case TokenType::ALIAS:          return "alias";
+        case TokenType::BREAK:          return "break";
         case TokenType::CASE:           return "case";
         case TokenType::CONST:          return "const";
+        case TokenType::CONTINUE:       return "continue";
         case TokenType::ELSE:           return "else";
         case TokenType::ENUM:           return "enum";
         case TokenType::EXPORT:         return "export";
         case TokenType::FALSE:          return "false";
+        case TokenType::FOR:            return "for";
         case TokenType::FROM:           return "from";
         case TokenType::FUNC:           return "func";
         case TokenType::IF:             return "if";

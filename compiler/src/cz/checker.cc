@@ -285,7 +285,7 @@ describe_function(const FunctionInfo& function)
 
 enum class LocalKind
 {
-    var_variable, let_variable, const_variable, parameter, case_binding, this_parameter, pipeline_value
+    var_variable, let_variable, const_variable, parameter, case_binding, this_parameter, pipeline_value, loop_value
 };
 
 struct Local
@@ -311,6 +311,14 @@ struct Place
     std::string name;
     std::vector<std::string> path;
 };
+
+
+/// The function in a #array or #dictionary that is used by [], and decides what the types are
+bool
+is_get_function(const FunctionDeclaration& x)
+{
+    return x.name == "get" && x.is_static == false && x.parameters.size() == 1 && x.parameters[0].argument_name.empty();
+}
 
 
 /// Is one of the places a part of the other?
@@ -396,6 +404,9 @@ using StatePath = std::vector<std::string>;
 const std::string pointee_step = "*";
 const std::string view_step = "@";
 
+/// The step from a #array or #dictionary to a value in it. Nothing is known about those, since it could be any of them.
+const std::string element_step = "[]";
+
 const std::string&
 step_from(const Type& pointer)
 {
@@ -411,6 +422,13 @@ bool
 is_from_view(const StatePath& path)
 {
     return std::find(path.begin(), path.end(), view_step) != path.end();
+}
+
+
+bool
+is_in_collection(const StatePath& path)
+{
+    return std::find(path.begin(), path.end(), element_step) != path.end();
 }
 
 
@@ -440,6 +458,10 @@ struct State
     void
     learn(const StatePath& path, std::size_t value, std::size_t value_count, bool is_equal)
     {
+        if(is_in_collection(path))
+        {
+            return;
+        }
         auto found = possible.find(path);
         if(found == possible.end())
         {
@@ -519,6 +541,16 @@ struct State
 };
 
 
+/// A loop around the current statement
+struct Loop
+{
+    std::size_t first_scope; // the first scope that ends when the body does
+    std::optional<Offset> owning; // the container, if the loop owns the values in it
+    State after_break;
+    State after_continue;
+};
+
+
 /// What is known if either of them could be the state
 State
 join(const State& lhs, const State& rhs)
@@ -558,6 +590,11 @@ find_owned(const State& state, const StatePath& path, const Type& type)
         if(type.is_view()) { return std::nullopt; }
         return state.is_known(path, null_value, true) ? std::nullopt : std::optional{path};
     case TypeKind::structure:
+        if(type.structure->collection)
+        {
+            // it isn't known how many values there are
+            return type.is_owner() ? std::optional{path} : std::nullopt;
+        }
         for(const auto& field: type.structure->fields)
         {
             auto field_path = path;
@@ -601,7 +638,11 @@ state_path_to_string(const StatePath& path)
     std::string ret;
     for(const auto& step: path)
     {
-        if(step != pointee_step && step != view_step)
+        if(step == element_step)
+        {
+            ret += step;
+        }
+        else if(step != pointee_step && step != view_step)
         {
             ret += (ret.empty() ? "" : ".") + (step.starts_with('$') ? "$" : step);
         }
@@ -648,6 +689,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     FunctionInfo* current_function = nullptr;
     std::optional<u64> current_statement;
     std::optional<Type> expected_type; // input to the expression visitors
+    std::vector<Loop> loops; // the loops around the current statement
+    std::size_t switches = 0; // the number of them around the current statement
 
     State state; // what is known now
     std::vector<StatePath>* written_paths = nullptr; // if set, forget_changes only finds what is changed
@@ -754,7 +797,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     /// Reports all attributes that can't be used, except for cpp if it is allowed.
     /// Returns true if there is a unused attribute.
     bool
-    check_attributes(const std::vector<Attribute>& attributes, bool is_cpp_allowed = false, bool is_parameter = false)
+    check_attributes(const std::vector<Attribute>& attributes, bool is_cpp_allowed = false, bool can_need_empty = false)
     {
         auto is_unused = false;
         for(const auto& attribute: attributes)
@@ -769,9 +812,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             else if(attribute.name == "owns_nothing")
             {
-                if(is_parameter == false)
+                if(can_need_empty == false)
                 {
-                    reporter->error(attribute.offset, "owns_nothing can only be used on parameters");
+                    reporter->error(attribute.offset, "owns_nothing can only be used on parameters, and on functions that are called on a struct");
                 }
             }
             else if(attribute.name != "cpp")
@@ -780,7 +823,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             else if(is_cpp_allowed == false)
             {
-                reporter->error(attribute.offset, "cpp can only be used on functions");
+                reporter->error(attribute.offset, "cpp can only be used on functions, and on a #array or #dictionary");
             }
         }
         return is_unused;
@@ -1168,8 +1211,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             auto* info = add_struct(x.name, x.offset, nullptr);
             info->hint_variables = &x.hint_variables;
+                info->kind = x.kind;
             declared_structs.emplace_back(info, &x);
-            if(declare_type("struct", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes)) == false)
+            if(declare_type("struct", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes, x.kind != StructKind::regular)) == false)
             {
                 info->generated_name = new_type_name("struct", x.name);
             }
@@ -1207,7 +1251,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         generics.emplace_back(std::make_unique<GenericInfo>(std::move(generic)));
         auto* info = generics.back().get();
-        const auto is_unused = check_attributes(attributes);
+        const auto is_unused = check_attributes(attributes, info->structure != nullptr && info->structure->kind != StructKind::regular);
         declare_type(kind, info->name, info->offset, info, is_exported, is_unused);
 
         if(info->structure == nullptr || is_exported || is_unused)
@@ -1310,13 +1354,28 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return target->second;
     }
 
+    /// The target has to include this module, and the modules with the arguments since it might not import them.
     void
-    add_generic_module(ModuleOutput* target) const
+    add_generic_modules(ModuleOutput* target, const std::vector<Type>& arguments) const
     {
         auto& modules = target->checked->generic_modules;
-        if(target != &own_output && std::find(modules.begin(), modules.end(), module.name) == modules.end())
+        const auto add = [&](const std::string& name)
         {
-            modules.emplace_back(module.name);
+            if(target != generic_state->outputs.at(name) && std::find(modules.begin(), modules.end(), name) == modules.end())
+            {
+                modules.emplace_back(name);
+            }
+        };
+        add(module.name);
+        for(const auto& argument: arguments)
+        {
+            const auto* type = &argument;
+            while(type->pointer != nullptr)
+            {
+                type = &type->pointer->type;
+            }
+            if(type->structure != nullptr) { add(type->structure->module_name); }
+            if(type->onion != nullptr) { add(type->onion->module_name); }
         }
     }
 
@@ -1395,6 +1454,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 auto* info = add_struct(declaration.name, declaration.offset, nullptr, new_type_name("generic", declaration.name));
                 info->arguments = arguments;
                 info->hint_variables = &declaration.hint_variables;
+                info->kind = declaration.kind;
                 for(const auto& function: declaration.functions)
                 {
                     info->functions.emplace_back(MemberFunction{function.name, &function, nullptr, function.offset});
@@ -1427,10 +1487,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 resolve_fields(info, *fields);
             }
+            if(generic->structure != nullptr)
+            {
+                resolve_collection(const_cast<StructInfo*>(ret.structure), *generic->structure);
+            }
             generic_state->depth -= 1;
         });
 
-        add_generic_module(target);
+        add_generic_modules(target, arguments);
         sort_made_types();
         return ret;
     }
@@ -1518,7 +1582,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             info = add_function(declaration, structure);
             reporter->failure = &info->error;
-            check_attributes(declaration.attributes, true);
+            check_attributes(declaration.attributes, true, declaration.is_static == false);
         });
         for(auto& member: const_cast<StructInfo*>(structure)->functions)
         {
@@ -1608,10 +1672,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     /// The type of a parameter in a generic function, when all types in it are known
     Type
-    resolve_parameter_type(const FunctionDeclaration& declaration, const TypeName& name, const TypeArguments& known, const Offset& call)
+    resolve_parameter_type(const std::string& name_of_generic, const TypeName& name, const TypeArguments& known, const Offset& call)
     {
         auto ret = Type{};
-        const auto context = GenericContext{this, &own_output, known, {declaration.name, call}, nullptr};
+        const auto context = GenericContext{this, &own_output, known, {name_of_generic, call}, nullptr};
         use_context(&context, [&]() { ret = resolve_type(name); });
         return ret;
     }
@@ -1625,26 +1689,52 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const CallExpression& x, const std::optional<Type>& expected
     )
     {
-        TypeArguments known;
-        if(expected && declaration.return_type)
+        std::vector<ValueWithType> values;
+        for(std::size_t index = 0; index < x.arguments.size(); index += 1)
         {
-            owner.find_type_arguments(parameters, *declaration.return_type, *expected, &known);
+            const auto* parameter = index < declaration.parameters.size() ? &declaration.parameters[index] : nullptr;
+            values.emplace_back(ValueWithType{x.arguments[index].value.get(), parameter != nullptr ? &parameter->type : nullptr, parameter});
+        }
+        const auto hint = declaration.is_static ? std::optional{std::pair{x.callee->offset, std::string{"or add the type arguments before the ."}}} : std::nullopt;
+        return find_types_for_values(owner, declaration.name, "arguments", parameters, declaration.return_type, values, x, expected, hint);
+    }
+
+    struct ValueWithType
+    {
+        const Expression* value;
+        const TypeName* type; // how it is declared, null if there is a error
+        const ParameterDeclaration* parameter; // null if it isn't a argument
+    };
+
+    std::optional<std::vector<Type>>
+    find_types_for_values
+    (
+        ModuleChecker& owner, const std::string& name_of_generic, std::string_view kind, const std::vector<TypeParameter>& parameters, const std::optional<TypeName>& return_type,
+        const std::vector<ValueWithType>& values, const Expression& x, const std::optional<Type>& expected,
+        const std::optional<std::pair<Offset, std::string>>& hint // what else could be done if the types can't be found
+    )
+    {
+        TypeArguments known;
+        if(expected && return_type)
+        {
+            owner.find_type_arguments(parameters, *return_type, *expected, &known);
         }
 
         auto has_error = false;
-        for(std::size_t index = 0; index < x.arguments.size(); index += 1)
+        for(std::size_t index = 0; index < values.size(); index += 1)
         {
-            const auto& value = *x.arguments[index].value;
-            const auto* name = index < declaration.parameters.size() ? &declaration.parameters[index].type : nullptr;
+            const auto& value = *values[index].value;
+            const auto* const name = values[index].type;
             const auto is_known = name != nullptr && is_using_unknown(parameters, *name, known) == false;
-            const auto wanted = is_known ? std::optional{owner.resolve_parameter_type(declaration, *name, known, x.offset)} : std::nullopt;
-            if(name != nullptr && needs_empty(declaration.parameters[index]))
+            const auto wanted = is_known ? std::optional{owner.resolve_parameter_type(name_of_generic, *name, known, x.offset)} : std::nullopt;
+            const auto* const parameter = values[index].parameter;
+            if(parameter != nullptr && needs_empty(parameter->attributes))
             {
                 empty_argument = &skip_grouping(value);
             }
             const auto type = check(value, wanted);
             has_error = has_error || type.is_error();
-            if(name != nullptr && declaration.parameters[index].is_moved)
+            if(parameter != nullptr && parameter->is_moved)
             {
                 // before the other arguments are checked, since they can't use it
                 check_not_copied(value);
@@ -1673,11 +1763,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 mark_as_dependent(x);
                 return std::nullopt;
             }
-            reporter->error(x.offset, fmt::format("Can't find out what '{}' is in '{}' from the arguments, or from how the result is used", parameter.name, declaration.name));
+            reporter->error(x.offset, fmt::format("Can't find out what '{}' is in '{}' from the {}, or from how the result is used", parameter.name, name_of_generic, kind));
             reporter->note(parameter.offset, "declared here");
-            if(declaration.is_static)
+            if(hint)
             {
-                reporter->note(x.callee->offset, "or add the type arguments before the .");
+                reporter->note(hint->first, hint->second);
             }
             return std::nullopt;
         }
@@ -1733,7 +1823,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         FunctionInfo* info = nullptr;
         use_context(context.get(), [&]() { info = add_function(declaration, nullptr, arguments); });
-        add_generic_module(target);
+        add_generic_modules(target, arguments);
         generic->functions.emplace_back(std::move(arguments), info);
         generic_state->functions.insert({info, context});
         generic_state->unchecked_functions.emplace_back(info);
@@ -1803,6 +1893,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             unions.emplace_back(info, declaration);
         }
         resolve_structs_and_unions(std::move(structs), unions);
+        for(const auto& [info, declaration]: declared_structs)
+        {
+            resolve_collection(info, *declaration);
+        }
     }
 
     using Structs = std::vector<std::pair<StructInfo*, const std::vector<FieldDeclaration>*>>;
@@ -1887,6 +1981,103 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             info->fields.emplace_back(FieldInfo{field.name, type, field.offset, field.is_embedded, field.is_let});
         }
+    }
+
+    static std::string_view
+    kind_to_string(StructKind kind)
+    {
+        return kind == StructKind::array ? "#array" : kind == StructKind::dictionary ? "#dictionary" : "struct";
+    }
+
+    /// The function that decides what the types in a #array or #dictionary are. Returns null if there is none.
+    static const FunctionDeclaration*
+    find_get_function(const StructDeclaration& declaration)
+    {
+        const auto found = std::find_if(declaration.functions.begin(), declaration.functions.end(), is_get_function);
+        return found != declaration.functions.end() ? &*found : nullptr;
+    }
+
+    /// Find out how a #array or #dictionary is stored
+    void
+    resolve_collection(StructInfo* info, const StructDeclaration& declaration)
+    {
+        if(declaration.kind == StructKind::regular)
+        {
+            return;
+        }
+
+        auto collection = CollectionInfo{};
+        const auto kind = kind_to_string(declaration.kind);
+        auto* const old_failure = std::exchange(reporter->failure, &collection.error);
+        for(const auto& parameter: declaration.type_parameters)
+        {
+            collection.type_parameters.emplace_back(parameter.name);
+        }
+        for(const auto& attribute: declaration.attributes)
+        {
+            if(attribute.name != "cpp") { continue; }
+            for(const auto& argument: attribute.arguments)
+            {
+                const auto* value = std::get_if<std::string>(&argument.value);
+                if(argument.name != "type" && argument.name != "include")
+                {
+                    reporter->error(argument.offset, fmt::format("Unknown argument '{}', cpp has type and include for a {}", argument.name, kind));
+                }
+                else if(value == nullptr)
+                {
+                    reporter->error(argument.offset, fmt::format("'{}' needs to be a string", argument.name));
+                }
+                else if(argument.name == "type")
+                {
+                    collection.cpp_type = *value;
+                }
+                else if(value->starts_with('<') == false && value->starts_with('"') == false)
+                {
+                    reporter->error(argument.offset, "The include needs to be surrounded by <> or \"\"");
+                }
+                else
+                {
+                    collection.cpp_includes.emplace_back(*value);
+                }
+            }
+        }
+        if(collection.cpp_type.empty())
+        {
+            reporter->error(declaration.offset, fmt::format("'{}' needs a C++ type to store the values in, add [cpp(type: \"...\")] before it", declaration.name));
+        }
+
+        const auto* get = find_get_function(declaration);
+        if(get == nullptr || get->return_type.has_value() == false)
+        {
+            reporter->error(declaration.offset, fmt::format("'{}' needs a function named get with one argument, that returns the type of the values", declaration.name));
+        }
+        else if(get->return_type->kind != TypeNameKind::named || get->parameters[0].type.kind != TypeNameKind::named)
+        {
+            reporter->error(get->offset, fmt::format("The types in get need to have names, since they are the types in the {}", kind));
+        }
+        else
+        {
+            const auto key = resolve_type(get->parameters[0].type);
+            collection.value = resolve_type(*get->return_type);
+            if(declaration.kind == StructKind::dictionary)
+            {
+                collection.key = key;
+                if(key.is_error() == false && key.is_number() == false && key.kind != TypeKind::string && key.kind != TypeKind::boolean)
+                {
+                    reporter->error(declaration.offset, fmt::format("Only numbers, strings and bools can be keys, not {}", key.to_string()));
+                }
+            }
+            else if(key.is_error() == false && key != type_from_kind(TypeKind::i64))
+            {
+                reporter->error(get->parameters[0].offset, "The index in a #array needs to be a int");
+            }
+            if(key.is_error() || collection.value.is_error())
+            {
+                reporter->mark_as_failed(describe_error(declaration.offset, "This depends on something that has a error"));
+            }
+        }
+        reporter->failure = old_failure;
+        info->collection = std::move(collection);
     }
 
     /// For types that can be a anonymous struct. The name of what has the type is only used in the generated code.
@@ -2034,9 +2225,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 auto* info = add_struct(x.name, x.offset, nullptr, new_type_name("struct", x.name));
                 info->hint_variables = &x.hint_variables;
+                info->kind = x.kind;
                 structs.emplace_back(info, &x.fields);
                 declared.emplace_back(info, &x);
-                add_local_type("struct", x.name, x.offset, info, check_attributes(x.attributes));
+                add_local_type("struct", x.name, x.offset, info, check_attributes(x.attributes, x.kind != StructKind::regular));
             }
         }
 
@@ -2062,6 +2254,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         // they can contain each other, so all need to be complete before they are sorted
         output->can_sort_types = false;
         resolve_structs_and_unions(std::move(structs), unions);
+        for(const auto& [info, declaration]: declared)
+        {
+            resolve_collection(info, *declaration);
+        }
         output->can_sort_types = true;
 
         for(std::size_t index = first_struct; index < result->structs.size(); index += 1)
@@ -2295,6 +2491,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::variantname_expression:
         case ExpressionType::type_expression:
             break;
+        case ExpressionType::index_expression:
+            if(code->collections.contains(expression.uid.value) == false)
+            {
+                if(code->expression_types[expression.uid.value].is_error() == false)
+                {
+                    reporter->error(expression.offset, "A const can't call functions");
+                }
+                break;
+            }
+            for(const auto& value: static_cast<const IndexExpression&>(expression).values)
+            {
+                check_constant(*value);
+            }
+            break;
+        case ExpressionType::dictionary_expression:
+            for(const auto& entry: static_cast<const DictionaryExpression&>(expression).entries)
+            {
+                check_constant(*entry.key);
+                check_constant(*entry.value);
+            }
+            break;
         case ExpressionType::placeholder_expression:
             // the value is checked by the pipeline
             break;
@@ -2480,7 +2697,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             auto* info = add_function(x, structure);
             auto* const old_failure = std::exchange(reporter->failure, &info->error);
-            const auto is_unused = check_attributes(x.attributes, true);
+            const auto is_unused = check_attributes(x.attributes, true, x.is_static == false);
             check_name(x.name, x.offset);
 
             const auto found = std::find_if(structure->functions.begin(), structure->functions.end(), [&x](const MemberFunction& member)
@@ -2600,7 +2817,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 check_is_proc(x.offset);
             }
-            info->parameters.emplace_back(ParameterInfo{std::string{this_name}, type_from_struct(structure), x.is_this_mutable, ""});
+            info->parameters.emplace_back(ParameterInfo{std::string{this_name}, type_from_struct(structure), x.is_this_mutable, "", false, needs_empty(x.attributes)});
         }
 
         for(const auto& parameter: x.parameters)
@@ -2620,7 +2837,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 );
             }
             const auto type = resolve_or_declare_type(parameter.type, parameter.name);
-            info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable, parameter.argument_name, parameter.is_moved, needs_empty(parameter)});
+            info->parameters.emplace_back(ParameterInfo{parameter.name, type, parameter.is_mutable, parameter.argument_name, parameter.is_moved, needs_empty(parameter.attributes)});
         }
 
         resolve_hints(x, info);
@@ -2937,9 +3154,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     static bool
-    needs_empty(const ParameterDeclaration& parameter)
+    needs_empty(const std::vector<Attribute>& attributes)
     {
-        return std::any_of(parameter.attributes.begin(), parameter.attributes.end(), [](const Attribute& x) { return x.name == "owns_nothing"; });
+        return std::any_of(attributes.begin(), attributes.end(), [](const Attribute& x) { return x.name == "owns_nothing"; });
     }
 
     /// The path when it is used in the function itself
@@ -3584,16 +3801,32 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 for(const auto& variable: x.exports) { forget_changes(*variable->initializer); }
             }
             break;
+        case StatementType::break_statement:
+        case StatementType::continue_statement:
         case StatementType::error_statement:
             break;
         case StatementType::while_statement:
             forget_changes(*static_cast<const WhileStatement&>(statement).condition);
             forget_changes(*static_cast<const WhileStatement&>(statement).body);
             break;
+        case StatementType::for_statement:
+            {
+                const auto& x = static_cast<const ForStatement&>(statement);
+                if(x.initializer) { forget_changes(*x.initializer); }
+                if(x.condition) { forget_changes(*x.condition); }
+                if(x.step) { forget_changes(*x.step); }
+                forget_changes(*x.body);
+            }
+            break;
+        case StatementType::foreach_statement:
+            forget_changes(*static_cast<const ForEachStatement&>(statement).container);
+            forget_changes(*static_cast<const ForEachStatement&>(statement).body);
+            break;
         case StatementType::assign_statement:
             forget_changes(*static_cast<const AssignStatement&>(statement).target);
             forget_changes(*static_cast<const AssignStatement&>(statement).value);
             forget_written(*static_cast<const AssignStatement&>(statement).target);
+            if(const auto& set = static_cast<const AssignStatement&>(statement).set) { forget_changes(*set); }
             break;
         case StatementType::switch_statement:
             forget_changes(*static_cast<const SwitchStatement&>(statement).subject);
@@ -3651,6 +3884,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::pipeline_expression:
             forget_changes(*static_cast<const PipelineExpression&>(expression).left);
             forget_changes(*static_cast<const PipelineExpression&>(expression).right);
+            break;
+        case ExpressionType::index_expression:
+            // get is a func, so it can't change anything
+            forget_changes(*static_cast<const IndexExpression&>(expression).object);
+            for(const auto& value: static_cast<const IndexExpression&>(expression).values) { forget_changes(*value); }
+            break;
+        case ExpressionType::dictionary_expression:
+            for(const auto& entry: static_cast<const DictionaryExpression&>(expression).entries)
+            {
+                forget_changes(*entry.key);
+                forget_changes(*entry.value);
+            }
             break;
         case ExpressionType::getproperty_expression:
             forget_changes(*static_cast<const GetPropertyExpression&>(expression).object);
@@ -3895,9 +4140,25 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 has_cpp = has_cpp || argument.name != "name";
                 const auto* value = std::get_if<std::string>(&argument.value);
-                if(argument.name != "include" && argument.name != "code" && argument.name != "name")
+                if(argument.name != "include" && argument.name != "code" && argument.name != "name" && argument.name != "pure")
                 {
-                    reporter->error(argument.offset, fmt::format("Unknown argument '{}', cpp has include, code and name", argument.name));
+                    reporter->error(argument.offset, fmt::format("Unknown argument '{}', cpp has include, code, name and pure", argument.name));
+                }
+                else if(argument.name == "pure")
+                {
+                    const auto* is_pure = std::get_if<bool>(&argument.value);
+                    if(is_pure == nullptr)
+                    {
+                        reporter->error(argument.offset, "'pure' needs to be true or false");
+                    }
+                    else if(x.kind == FunctionKind::func)
+                    {
+                        reporter->error(argument.offset, "A func is always pure, this is for a proc that only changes its arguments");
+                    }
+                    else
+                    {
+                        info->is_cpp_pure = *is_pure;
+                    }
                 }
                 else if(value == nullptr)
                 {
@@ -3975,6 +4236,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::vector<Pipeline> old_pipelines;
         std::map<std::string, LocalType> old_local_types;
         const auto old_first_visible_scope = std::exchange(first_visible_scope, 0);
+        const auto old_loops = std::exchange(loops, {});
+        const auto old_switches = std::exchange(switches, 0);
         // swap, since there could be pointers to the locals
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
@@ -4035,7 +4298,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 const auto has_no_return = auto_return.type.is_error() && auto_return.has_error == false && x.syntax_error.has_value() == false;
                 info->return_type = has_no_return ? type_from_kind(TypeKind::nothing) : auto_return.type;
             }
-            if(info->return_type.kind != TypeKind::nothing && always_returns(*x.body) == false && x.syntax_error.has_value() == false)
+            if(info->return_type.kind != TypeKind::nothing && always_leaves(*x.body) == false && x.syntax_error.has_value() == false)
             {
                 reporter->failure = &info->missing_return;
                 reporter->error(x.offset, fmt::format("'{}' doesn't always return a value", x.name));
@@ -4055,6 +4318,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         ownership_errors = old_ownership_errors;
         errors_before = old_errors_before + (reporter->errors - errors_before);
         first_visible_scope = old_first_visible_scope;
+        loops = old_loops;
+        switches = old_switches;
         scopes.swap(old_scopes);
         pipelines.swap(old_pipelines);
         local_types.swap(old_local_types);
@@ -4193,6 +4458,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case LocalKind::this_parameter: return "only a proc with mut before its name can do that";
         case LocalKind::case_binding: return "it is a copy of the value in the switch";
         case LocalKind::pipeline_value: return "it is only the value from the left side of |>";
+        case LocalKind::loop_value: return "it is only the value in the loop";
         default: assert(false); return "???";
         }
     }
@@ -4306,6 +4572,37 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             return place;
         }
+        else if(expression.get_type() == ExpressionType::index_expression)
+        {
+            const auto& get = static_cast<const IndexExpression&>(expression).get;
+            return get != nullptr ? find_place(*get) : std::nullopt;
+        }
+        else if(expression.get_type() == ExpressionType::call_expression)
+        {
+            const auto call = code->calls.find(expression.uid.value);
+            if(call == code->calls.end() || call->second->is_returning_reference() == false)
+            {
+                return std::nullopt;
+            }
+            const auto& object = *static_cast<const GetPropertyExpression&>(*static_cast<const CallExpression&>(expression).callee).object;
+            auto place = find_place(object);
+            if(place)
+            {
+                const auto type = code->expression_types.at(object.uid.value);
+                const auto is_pointer = type.kind == TypeKind::pointer;
+                if(is_pointer)
+                {
+                    place->path.emplace_back(step_from(type));
+                }
+                const auto* structure = is_pointer ? type.pointer->type.structure : type.structure;
+                for(const auto* embedded: structure->find_extended_path(call->second->structure))
+                {
+                    place->path.emplace_back(embedded->name);
+                }
+                place->path.emplace_back(element_step);
+            }
+            return place;
+        }
         return std::nullopt;
     }
 
@@ -4350,7 +4647,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return std::nullopt;
         }
 
-        if(is_from_view(place->path))
+        if(is_in_collection(place->path))
+        {
+            reporter->error(expression.offset, fmt::format("Can't {} '{}', it is in a #array or #dictionary where only all of the value can be replaced", action, source_of(expression)));
+        }
+        else if(is_from_view(place->path))
         {
             reporter->error(expression.offset, fmt::format("Can't {} '{}', a pointer with * can only be used to look at things", action, source_of(expression)));
         }
@@ -4373,7 +4674,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     static std::string
     source_of(const Expression& expression)
     {
-        const auto& offset = expression.offset;
+        return source_of_offset(expression.offset);
+    }
+
+    static std::string
+    source_of_offset(const Offset& offset)
+    {
         return offset.source->source.substr(offset.start, offset.end - offset.start);
     }
 
@@ -4415,6 +4721,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->note(place->root->offset, "write move before this to give it to the pipeline");
             }
         }
+        else if(is_in_collection(place->path))
+        {
+            explain_owned_by_collection(expression.offset, type);
+        }
+        else if(place->root->kind == LocalKind::loop_value && place->path.empty())
+        {
+            reporter->note(place->root->offset, "write move before what is looped over to own the values");
+        }
         else if(place->path.empty() || (is_owned_here(*place->root) && is_from_view(place->path) == false))
         {
             const auto view = type.kind == TypeKind::pointer ? make_pointer(type.pointer->type, false, type.is_nullable()) : Type{};
@@ -4424,6 +4738,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         else if(type.is_nullable() && place->root->is_mutable && is_from_view(place->path) == false)
         {
             reporter->note(expression.offset, fmt::format("take(mut {}) in the memory module gives it away and leaves null", source));
+        }
+    }
+
+    void
+    explain_owned_by_collection(const Offset& offset, const Type& type)
+    {
+        if(type.kind == TypeKind::pointer)
+        {
+            const auto view = make_pointer(type.pointer->type, false, type.is_nullable());
+            reporter->note(offset, fmt::format("use the type {} to only look at it, or call a function that removes it like take", view.to_string()));
+        }
+        else
+        {
+            reporter->note(offset, "call a function that removes it, like take");
         }
     }
 
@@ -4449,7 +4777,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto path = place ? to_state_path(*place) : StatePath{};
         for(const auto& [other, moved]: state.moved)
         {
-            if(place.has_value() == false || other.size() == 1)
+            if(place.has_value() == false || other.size() == 1 || is_in_collection(path))
             {
                 continue;
             }
@@ -4538,7 +4866,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(is_not_null(expression) == false && is_moved(expression) == false)
         {
             const auto source = source_of(expression);
-            reporter->error(expression.offset, fmt::format("'{}' could be null, check that {} != null first", source, source));
+            const auto place = find_place(expression);
+            reporter->error
+            (
+                expression.offset,
+                place && is_in_collection(place->path)
+                    ? fmt::format("'{}' could be null, store it in a variable and check that first", source)
+                    : fmt::format("'{}' could be null, check that {} != null first", source, source)
+            );
         }
         return type.pointer->type;
     }
@@ -4562,9 +4897,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         reporter->failure = old_failure;
     }
 
-    /// Called when the variables in the scope, and all scopes inside of it, can't be used any more. Exit is null if it isn't a return.
+    /// Called when the variables in the scope, and all scopes inside of it, can't be used any more.
+    /// Exit is null if it isn't a return, break or continue.
     void
-    check_nothing_is_lost(std::size_t first_scope, const Offset* exit)
+    check_nothing_is_lost(std::size_t first_scope, const Statement* exit)
     {
         if(state.is_unreachable)
         {
@@ -4590,8 +4926,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    static std::string
+    explain_exit(const Statement* exit)
+    {
+        if(exit == nullptr) { return "at the end of its scope"; }
+        switch(exit->get_type())
+        {
+        case StatementType::break_statement: return "at this break";
+        case StatementType::continue_statement: return "at this continue";
+        default: return "at this return";
+        }
+    }
+
     void
-    check_is_not_lost(const std::string& name, const Local& local, const Offset* exit)
+    check_is_not_lost(const std::string& name, const Local& local, const Statement* exit)
     {
         if(local.type.is_owner() == false)
         {
@@ -4605,7 +4953,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 {
                     report_ownership
                     (
-                        exit != nullptr ? *exit : moved.offset,
+                        exit != nullptr ? exit->offset : moved.offset,
                         fmt::format("'{}' needs a new value before the function ends, since it belongs to the caller", state_path_to_string(path)),
                         moved.offset, "moved here"
                     );
@@ -4620,21 +4968,24 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 report_ownership
                 (
-                    exit != nullptr ? *exit : local.offset,
+                    exit != nullptr ? exit->offset : local.offset,
                     fmt::format
                     (
                         "'{}' isn't always moved, so it could still own something {}",
-                        state_path_to_string(moved->first), exit != nullptr ? "at this return" : "at the end of its scope"
+                        state_path_to_string(moved->first), explain_exit(exit)
                     ),
                     moved->second.offset, "moved here"
                 );
                 return;
             }
             const auto what = state_path_to_string(*owned);
+            const auto is_collection = owned->size() == 1 && local.type.kind == TypeKind::structure && local.type.structure->collection.has_value();
+            const auto names = is_collection && local.type.structure->kind == StructKind::dictionary ? "key, value" : "value";
+            const auto solution = is_collection ? fmt::format("move it or use for(move {} each {})", what, names) : "move or free it first";
             report_ownership
             (
-                exit != nullptr ? *exit : local.offset,
-                fmt::format("'{}' could still own something {}, move or free it first", what, exit != nullptr ? "at this return" : "at the end of its scope"),
+                exit != nullptr ? exit->offset : local.offset,
+                fmt::format("'{}' could still own something {}, {}", what, explain_exit(exit), solution),
                 local.offset, "declared here"
             );
         }
@@ -5263,6 +5614,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
 
+        if(is_in_collection(place->path))
+        {
+            reporter->error(x.offset, fmt::format("Can't move '{}', it would still be in the #array or #dictionary", source_of(*x.value)));
+            explain_owned_by_collection(x.offset, type);
+            return {};
+        }
+
         const auto& local = *place->root;
         const auto can_move = local.kind == LocalKind::var_variable || local.kind == LocalKind::let_variable || local.is_moved_here || local.is_mutable;
         if(can_move == false || local.is_read_only_in_use)
@@ -5761,6 +6119,237 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return {};
     }
 
+    // --------------------------------------------------------------------------------------------
+    // arrays and dictionaries
+
+    /// A value in a #array, or both parts of a entry in a #dictionary
+    struct CollectionValue
+    {
+        const Expression* key; // null if it is a array
+        const Expression* value;
+    };
+
+    void
+    check_without_type(const std::vector<CollectionValue>& values)
+    {
+        for(const auto& x: values)
+        {
+            if(x.key != nullptr) { check(*x.key, std::nullopt); }
+            check(*x.value, std::nullopt);
+        }
+    }
+
+    /// `Type[value]` or `Type{(key: value)}`. The type arguments are from the values if the type is generic.
+    Type
+    check_collection_literal
+    (
+        const Expression& x, StructKind kind, GenericInfo* generic, Type type, const std::vector<CollectionValue>& values, const std::optional<Type>& expected
+    )
+    {
+        const auto name = generic != nullptr ? generic->name : type.to_string();
+        const auto actual_kind =
+            generic != nullptr ? (generic->structure != nullptr ? generic->structure->kind : StructKind::regular) :
+            type.kind == TypeKind::structure ? type.structure->kind : StructKind::regular;
+        if(generic == nullptr && type.is_error())
+        {
+            check_without_type(values);
+            return {};
+        }
+        if(actual_kind != kind)
+        {
+            reporter->error(x.offset, fmt::format("{} isn't a {}", name, kind_to_string(kind)));
+            if(actual_kind == StructKind::array) { reporter->note(x.offset, fmt::format("write the values as {} [value, value]", name)); }
+            if(actual_kind == StructKind::dictionary) { reporter->note(x.offset, fmt::format("write the values as {} {{(key: value), (key: value)}}", name)); }
+            check_without_type(values);
+            return {};
+        }
+
+        if(generic != nullptr)
+        {
+            type = find_collection_type(x, *generic, values, expected);
+            if(type.is_error())
+            {
+                mark_as_dependent(x);
+                return {};
+            }
+        }
+
+        const auto& collection = *type.structure->collection;
+        if(collection.error)
+        {
+            mark_as_dependent(x);
+        }
+        std::set<std::string> known_keys;
+        for(const auto& entry: values)
+        {
+            if(entry.key != nullptr)
+            {
+                check_stored(*entry.key, collection.key);
+                const auto is_literal = skip_grouping(*entry.key).get_type() == ExpressionType::literal_expression;
+                if(is_literal && known_keys.insert(source_of(skip_grouping(*entry.key))).second == false)
+                {
+                    reporter->error(entry.key->offset, fmt::format("The key {} already has a value", source_of(*entry.key)));
+                }
+            }
+            check_stored(*entry.value, collection.value);
+        }
+        code->collections.insert({x.uid.value, type.structure});
+        return type;
+    }
+
+    Type
+    find_collection_type(const Expression& x, GenericInfo& generic, const std::vector<CollectionValue>& values, const std::optional<Type>& expected)
+    {
+        for(const auto& [arguments, made]: generic.types)
+        {
+            if(expected && expected->structure != nullptr && made.structure == expected->structure)
+            {
+                return made;
+            }
+        }
+
+        const auto* get = find_get_function(*generic.structure);
+        const auto is_ok = get != nullptr && get->return_type.has_value();
+        std::vector<ValueWithType> all;
+        for(const auto& entry: values)
+        {
+            if(entry.key != nullptr)
+            {
+                all.emplace_back(ValueWithType{entry.key, is_ok ? &get->parameters[0].type : nullptr, nullptr});
+            }
+            all.emplace_back(ValueWithType{entry.value, is_ok ? &*get->return_type : nullptr, nullptr});
+        }
+        auto types = find_types_for_values(*generic.checker, generic.name, "values", generic.parameters(), std::nullopt, all, x, std::nullopt,
+            std::pair{x.offset, fmt::format("or add the type arguments after {}", generic.name)});
+        if(types.has_value() == false)
+        {
+            return {};
+        }
+        return find_or_make_type(&generic, std::move(*types), x.offset);
+    }
+
+    Type
+    on_index_expression(const IndexExpression& x) override
+    {
+        const auto expected = expected_type;
+        auto* const generic = find_generic_before_dot(*x.object);
+        const auto type = generic == nullptr ? find_type_before_dot(*x.object) : std::nullopt;
+        if(generic != nullptr || type)
+        {
+            std::vector<CollectionValue> values;
+            for(const auto& value: x.values)
+            {
+                values.emplace_back(CollectionValue{nullptr, value.get()});
+            }
+            return check_collection_literal(x, StructKind::array, generic, type.value_or(Type{}), values, expected);
+        }
+
+        if(x.get == nullptr)
+        {
+            check(*x.object, std::nullopt);
+            for(const auto& value: x.values)
+            {
+                check(*value, std::nullopt);
+            }
+            reporter->error(x.offset, fmt::format("Expected one value between [ and ] but got {}", x.values.size()));
+            return {};
+        }
+
+        const auto ret = check(*x.get, expected);
+        if(const auto call = code->calls.find(x.get->uid.value); call != code->calls.end())
+        {
+            if(call->second->declaration->kind == FunctionKind::proc)
+            {
+                reporter->error(x.offset, "get needs to be a func to be used with []");
+            }
+            add_index_check(x, *call->second);
+        }
+        return ret;
+    }
+
+    /// Find the function that knows if there is something at the index. The object and index need to be checked.
+    void
+    add_index_check(const IndexExpression& x, const FunctionInfo& called)
+    {
+        const auto& callee = static_cast<const GetPropertyExpression&>(*static_cast<const CallExpression&>(*x.get).callee);
+        const auto* structure = find_structure(callee);
+        const auto index_type = called.parameters[1].type;
+        const auto found = structure != nullptr ? find_methods(*structure, "has") : std::vector<FoundFunction>{};
+        const auto has = std::find_if(found.begin(), found.end(), [](const FoundFunction& function)
+        {
+            const auto& parameters = function.member->declaration->parameters;
+            return parameters.size() == 1 && parameters[0].argument_name.empty();
+        });
+        const auto* function =
+            has == found.end() ? nullptr :
+            has->member->function != nullptr ? has->member->function :
+            declare_generic_function(has->structure, *has->member->declaration);
+        const auto is_ok = function != nullptr && function->declaration->kind == FunctionKind::func
+            && function->return_type.kind == TypeKind::boolean && function->parameters[1].type == index_type && function->parameters[1].is_moved == false;
+        if(is_ok == false)
+        {
+            if(index_type.is_error() == false)
+            {
+                reporter->error
+                (
+                    x.offset,
+                    fmt::format("To use [], {} needs to have func has(_: {}): bool", structure != nullptr ? type_from_struct(structure).to_string() : "this", index_type.to_string())
+                );
+            }
+            return;
+        }
+        if(current_function != nullptr)
+        {
+            current_function->calls.emplace_back(CallSite{function, x.offset, current_statement});
+        }
+        code->index_checks.insert_or_assign(x.uid.value, function);
+    }
+
+    /// `object[index] = value`
+    void
+    check_index_assign(const AssignStatement& x)
+    {
+        const auto& target = static_cast<const IndexExpression&>(*x.target);
+        if(find_generic_before_dot(*target.object) != nullptr || find_type_before_dot(*target.object))
+        {
+            reporter->error(target.offset, "Can't change this, it isn't a var");
+            return;
+        }
+
+        check(*x.set, std::nullopt);
+        const auto call = code->calls.find(x.set->uid.value);
+        if(call == code->calls.end())
+        {
+            return;
+        }
+        // a dictionary adds the key, and += has already used get
+        if(call->second->structure->kind != StructKind::dictionary && x.op == TokenType::EQUAL)
+        {
+            add_index_check(target, *call->second);
+        }
+    }
+
+    Type
+    on_dictionary_expression(const DictionaryExpression& x) override
+    {
+        const auto expected = expected_type;
+        std::vector<CollectionValue> values;
+        for(const auto& entry: x.entries)
+        {
+            values.emplace_back(CollectionValue{entry.key.get(), entry.value.get()});
+        }
+        auto* const generic = find_generic_without_arguments(x.type);
+        return check_collection_literal(x, StructKind::dictionary, generic, generic == nullptr ? resolve_type(x.type) : Type{}, values, expected);
+    }
+
+    /// Returns null if it isn't a generic type, or if it has arguments
+    GenericInfo*
+    find_generic_without_arguments(const TypeName& type)
+    {
+        const auto is_name = type.kind == TypeNameKind::named && type.scope.empty() && type.arguments.empty() && type.pointers.empty();
+        return is_name && type_arguments.contains(type.name) == false ? find_symbol<GenericInfo>(type.name) : nullptr;
+    }
+
     /// The struct that the current function is declared in, or null
     const StructInfo*
     current_structure() const
@@ -5945,10 +6534,31 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
+        const auto expected = expected_type;
+        const auto is_empty = x.fields.empty() && x.spread == nullptr;
+        auto* const generic = x.type ? find_generic_without_arguments(*x.type) : nullptr;
+        if(is_empty && generic != nullptr && generic->structure != nullptr && generic->structure->kind != StructKind::regular)
+        {
+            return check_collection_literal(x, StructKind::dictionary, generic, {}, {}, expected);
+        }
+
         const auto type =
             x.type.has_value() == false ? find_type_of_anonymous_literal(x) :
             x.type->kind == TypeNameKind::variant ? find_expected_variant(*x.type) :
             resolve_type(*x.type);
+        if(type.kind == TypeKind::structure && type.structure->kind != StructKind::regular)
+        {
+            if(is_empty)
+            {
+                return check_collection_literal(x, StructKind::dictionary, nullptr, type, {}, expected);
+            }
+            const auto is_array = type.structure->kind == StructKind::array;
+            reporter->error(x.offset, fmt::format("{} is a {}, so it has no fields", type.to_string(), kind_to_string(type.structure->kind)));
+            reporter->note(x.offset, fmt::format("write the values as {} {}", type.to_string(), is_array ? "[value, value]" : "{(key: value), (key: value)}"));
+            if(x.spread) { check(*x.spread, std::nullopt); }
+            for(const auto& field: x.fields) { check(*field.value, std::nullopt); }
+            return {};
+        }
         const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
 
         if(type.is_error() == false && structure == nullptr)
@@ -6107,6 +6717,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             // what is before the . is the argument for this, the type is already correct
             const auto& object = *member->object;
+            if(function->parameters[0].needs_empty)
+            {
+                check_owns_nothing(object, function->parameters[0].type, name);
+            }
             const auto is_mutable = function->parameters[0].is_mutable;
             auto place = is_mutable ? check_mutable(object, "modify") : find_place(skip_casts(object));
             if(place)
@@ -6327,6 +6941,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_owns_nothing(const Expression& value, const Type& type, const std::string& function)
     {
+        if(type.kind == TypeKind::structure && type.structure->collection)
+        {
+            if(type.is_owner())
+            {
+                const auto values = type.structure->collection->value.to_string();
+                reporter->error(value.offset, fmt::format("'{}' can only be used when the values own nothing, but {} could own something", function, values));
+            }
+            return;
+        }
         const auto known = find_known_in_argument(value);
         const auto is_pointer = type.kind == TypeKind::pointer;
         const auto owned =
@@ -6565,6 +7188,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             // the error is already reported
             mark_as_dependent(callee);
+        }
+        else if(source_of_offset(callee.name_offset).starts_with('['))
+        {
+            const auto signature = callee.name == "get" ? "func get(_:)" : "proc mut set(_:value:)";
+            reporter->error(callee.name_offset, fmt::format("{} can't be used with [], it has no {}", type.to_string(), signature));
         }
         else
         {
@@ -6891,7 +7519,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
         const auto outcome = find_outcome(*x.condition);
         state = outcome.when_true;
-        check_statement(*x.body);
+        const auto after_break = check_loop_body(*x.body, scopes.size(), std::nullopt);
+        check_moved_in_loop(before);
+        state = join_states(outcome.when_false, after_break);
+    }
+
+    /// Something that is moved can't be moved again the next time
+    void
+    check_moved_in_loop(const State& before)
+    {
         for(const auto& [path, moved]: state.moved)
         {
             if(state.is_unreachable == false && before.is_moved(path) == false && find_local(path[0]) != nullptr)
@@ -6902,7 +7538,140 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 );
             }
         }
-        state = outcome.when_false;
+    }
+
+    void
+    on_for_statement(const ForStatement& x) override
+    {
+        scopes.emplace_back();
+        if(x.initializer)
+        {
+            check_statement(*x.initializer);
+        }
+
+        // the initializer isn't a part of the loop
+        if(x.condition) { forget_changes(*x.condition); }
+        if(x.step) { forget_changes(*x.step); }
+        forget_changes(*x.body);
+        const auto before = state;
+        auto after = state;
+        after.is_unreachable = true;
+        if(x.condition)
+        {
+            check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
+            auto outcome = find_outcome(*x.condition);
+            state = std::move(outcome.when_true);
+            after = std::move(outcome.when_false);
+        }
+        const auto after_break = check_loop_body(*x.body, scopes.size(), std::nullopt);
+        if(x.step)
+        {
+            check_statement(*x.step);
+        }
+        check_moved_in_loop(before);
+        state = join_states(after, after_break);
+        check_nothing_is_lost(scopes.size() - 1, nullptr);
+        scopes.pop_back();
+    }
+
+    void
+    on_foreach_statement(const ForEachStatement& x) override
+    {
+        const auto type = check(*x.container, std::nullopt);
+        const auto* structure = type.kind == TypeKind::structure && type.structure->collection ? type.structure : nullptr;
+        if(structure == nullptr && type.is_error() == false)
+        {
+            report_wrong_type(*x.container, type, "a #array or #dictionary");
+            if(type.kind == TypeKind::pointer && type.pointer->type.kind == TypeKind::structure && type.pointer->type.structure->collection)
+            {
+                reporter->note(x.container->offset, fmt::format("write *{} to use what it points to", source_of(*x.container)));
+            }
+        }
+        if(structure != nullptr && structure->collection->error)
+        {
+            mark_as_dependent(*x.container);
+        }
+
+        const auto place = find_place(skip_casts(*x.container));
+        auto info = LoopInfo{structure, type.is_owner() && place.has_value() == false, false};
+        if(structure != nullptr && place)
+        {
+            info.is_reference = check_not_changed_in_loop(x, type, *place);
+        }
+
+        // the first is the key if there is one
+        std::vector<Type> types;
+        if(structure != nullptr && structure->kind == StructKind::dictionary) { types.emplace_back(structure->collection->key); }
+        if(structure != nullptr) { types.emplace_back(structure->collection->value); }
+        if(structure != nullptr && types.size() != x.variables.size())
+        {
+            reporter->error
+            (
+                x.variables[0].offset,
+                structure->kind == StructKind::dictionary
+                    ? fmt::format("Expected a key and a value after each but got {} name(s), use _ for the ones that aren't needed", x.variables.size())
+                    : fmt::format("A #array only has values, but got {} names after each", x.variables.size())
+            );
+        }
+
+        forget_changes(*x.body);
+        const auto before = state;
+        scopes.emplace_back();
+        for(std::size_t index = 0; index < x.variables.size(); index += 1)
+        {
+            const auto& variable = x.variables[index];
+            const auto variable_type = index < types.size() ? types[index] : Type{};
+            const auto is_owner = info.is_owning && variable_type.is_owner();
+            if(variable.name == ignored_name)
+            {
+                if(is_owner)
+                {
+                    reporter->error(variable.offset, fmt::format("{} could own something that would be lost, give it a name and move or free it", variable_type.to_string()));
+                }
+                continue;
+            }
+            const auto kind = is_owner ? LocalKind::let_variable : LocalKind::loop_value;
+            declare_local(variable.name, Local{kind, variable_type, variable.offset, false, std::nullopt, std::nullopt}, false);
+        }
+        const auto after_break = check_loop_body(*x.body, scopes.size() - 1, info.is_owning ? std::optional{x.container->offset} : std::nullopt);
+        scopes.pop_back();
+        check_moved_in_loop(before);
+        state = join_states(before, after_break);
+        code->loops.insert({x.uid.value, info});
+    }
+
+    /// Returns true if the loop can use the container directly, and false if it needs a copy.
+    bool
+    check_not_changed_in_loop(const ForEachStatement& x, const Type& type, const Place& place)
+    {
+        const auto path = to_state_path(place);
+        std::vector<StatePath> written;
+        auto* const old_paths = std::exchange(written_paths, &written);
+        forget_changes(*x.body);
+        written_paths = old_paths;
+
+        const auto is_changed = is_any_overlapping(written, path);
+        const auto could_be_changed = is_from_view(path)
+            && std::any_of(written.begin(), written.end(), [this](const StatePath& other) { return is_on_heap(other); });
+        if(is_changed == false && could_be_changed == false)
+        {
+            return true;
+        }
+        if(is_changed == false && type.is_owner() == false)
+        {
+            // it isn't visible in the code that it could be the same thing
+            return false;
+        }
+
+        const auto source = source_of(*x.container);
+        reporter->error(x.container->offset, fmt::format("'{}' {} changed in the loop, so it can't be looped over", source, is_changed ? "is" : "could be"));
+        reporter->note
+        (
+            x.container->offset,
+            type.is_owner() && is_from_view(path) ? "loop over the index instead" :
+            type.is_owner() ? fmt::format("loop over the index instead, or write move {} to own the values", source) : "store a copy in a variable and loop over that"
+        );
+        return true;
     }
 
     void
@@ -6914,8 +7683,80 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_result_hints(*x.value);
         }
         check_after_hints(x.offset, x.value.get());
-        check_nothing_is_lost(0, &x.offset);
+        check_nothing_is_lost(0, &x);
+        const auto owning = std::find_if(loops.rbegin(), loops.rend(), [](const Loop& loop) { return loop.owning.has_value(); });
+        if(owning != loops.rend())
+        {
+            check_loop_is_not_lost(*owning, x);
+        }
         state.is_unreachable = true;
+    }
+
+    /// Called when a loop is left before it is done
+    void
+    check_loop_is_not_lost(const Loop& loop, const Statement& exit)
+    {
+        if(loop.owning && state.is_unreachable == false)
+        {
+            report_ownership(exit.offset, fmt::format("The values that are left in the loop would be lost {}", explain_exit(&exit)), *loop.owning, "moved here");
+        }
+    }
+
+    void
+    on_break_statement(const BreakStatement& x) override
+    {
+        if(is_in_loop(x, "break"))
+        {
+            auto& loop = loops.back();
+            check_nothing_is_lost(loop.first_scope, &x);
+            check_loop_is_not_lost(loop, x);
+            loop.after_break = join_states(loop.after_break, state);
+        }
+        state.is_unreachable = true;
+    }
+
+    void
+    on_continue_statement(const ContinueStatement& x) override
+    {
+        if(is_in_loop(x, "continue"))
+        {
+            auto& loop = loops.back();
+            check_nothing_is_lost(loop.first_scope, &x);
+            loop.after_continue = join_states(loop.after_continue, state);
+        }
+        state.is_unreachable = true;
+    }
+
+    bool
+    is_in_loop(const Statement& x, const std::string& name)
+    {
+        if(loops.empty())
+        {
+            reporter->error(x.offset, fmt::format("There is no loop to {}", name == "break" ? "break out of" : "continue"));
+            if(name == "break" && switches > 0)
+            {
+                reporter->note(x.offset, "a case never continues in the next one, so it doesn't need a break");
+            }
+            return false;
+        }
+        return true;
+    }
+
+    /// Checks the body with the current state. After it, the state is the one at the end of the body or at a continue,
+    /// and the returned state is the one at a break.
+    State
+    check_loop_body(const Statement& body, std::size_t first_scope, const std::optional<Offset>& owning)
+    {
+        State never;
+        never.is_unreachable = true;
+        loops.emplace_back(Loop{first_scope, owning, never, never});
+        check_statement(body);
+        // what is declared in the loop doesn't exist after it
+        check_nothing_is_lost(first_scope, nullptr);
+        const auto loop = std::move(loops.back());
+        loops.pop_back();
+        state = join_states(state, loop.after_continue);
+        return loop.after_break;
     }
 
     void
@@ -7022,6 +7863,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->error(x.value->offset, "This doesn't return a value, so there is nothing to ignore");
             }
             check_not_lost(*x.value);
+            return;
+        }
+
+        if(x.set != nullptr)
+        {
+            check_index_assign(x);
             return;
         }
 
@@ -7177,7 +8024,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 narrowed.narrow_id = case_info.narrow_id;
                 scopes.back().insert({subject_name, narrowed});
             }
+            switches += 1;
             check_statements(c.body);
+            switches -= 1;
             check_nothing_is_lost(scopes.size() - 1, nullptr);
             scopes.pop_back();
 
@@ -7234,7 +8083,7 @@ find_impure_procs(const std::vector<const CheckedModule*>& modules)
                     continue;
                 }
 
-                if(function->cpp_code)
+                if(function->cpp_code && function->is_cpp_pure == false)
                 {
                     impure.insert({function.get(), nullptr});
                     has_changed = true;
@@ -7434,6 +8283,14 @@ find_main(const CheckedModule& module, Reporter* reporter)
 
 namespace cz
 {
+
+
+bool
+FunctionInfo::is_returning_reference() const
+{
+    return structure != nullptr && structure->collection.has_value() && cpp_code.has_value()
+        && is_get_function(*declaration) && structure->collection->value.is_owner();
+}
 
 
 std::string

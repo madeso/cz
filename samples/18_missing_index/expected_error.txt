@@ -1,0 +1,1 @@
+main.cz:11:32: There is nothing at ["Bo"] in 'ages'

@@ -62,6 +62,14 @@ struct SwitchInfo
     std::vector<SwitchCaseInfo> cases;
 };
 
+/// A loop over all values in a #array or #dictionary
+struct LoopInfo
+{
+    const StructInfo* structure;
+    bool is_owning; // are the values moved out of the container?
+    bool is_reference; // otherwise it is a copy or a new value
+};
+
 /// A struct that is used as a union
 struct Conversion
 {
@@ -125,8 +133,12 @@ struct CheckedCode
     /// Arguments that need to be copied since the function could change or free them. For `this` it is the id of the callee.
     std::unordered_set<u64> copied_arguments;
 
+    std::unordered_map<u64, const StructInfo*> collections; // for expressions that create a #array or #dictionary
+    std::unordered_map<u64, const FunctionInfo*> index_checks; // for `a[index]`, the function that knows if the index exists
+
     std::unordered_map<u64, Type> variable_types;
     std::unordered_map<u64, SwitchInfo> switches;
+    std::unordered_map<u64, LoopInfo> loops;
 
     std::unordered_map<u64, std::string> failed_statements; // that have a error, but not in a statement inside of it
 };
@@ -143,6 +155,7 @@ struct FunctionInfo
     // from the cpp attribute
     std::vector<std::string> cpp_includes;
     std::optional<std::string> cpp_code;
+    bool is_cpp_pure = false; // a proc in C++ that only changes its arguments, so a func can call it
     std::optional<std::string> cpp_name; // set if it isn't the default name
 
     std::vector<ResolvedHint> hints;
@@ -157,6 +170,9 @@ struct FunctionInfo
 
     /// Is it called on a value? Then the first parameter is `this`.
     bool has_this() const { return structure != nullptr && declaration->is_static == false; }
+
+    /// Values that own something can't be copied, so `get` in a #array or #dictionary returns a reference to them.
+    bool is_returning_reference() const;
 };
 
 /// The name and the names of the arguments, like `move(_:to:)`. This is what makes a function unique, the types are not a part of it.

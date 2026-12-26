@@ -39,6 +39,10 @@ The `cpp` attribute is used by the standard modules to describe how a function i
 export proc print(message: string);
 ```
 
+A `func` can't call a `proc` that is implemented in C++, since it could do anything. Add `pure: true` if it only changes its arguments: `[cpp(pure: true, code: "values.clear();")]`.
+
+On a `struct #array` or `struct #dictionary` the attribute has `type` instead of `code`, which is the C++ type that the values are stored in. See {{<link "built in types.md">}}.
+
 ### Names in C++
 
 The name of a function in the generated C++ code is the name and all argument names, so `distance(from:steps:)` is `distance__from__steps`. Arguments without a name before the first one that has a name aren't included: `write_log(_:prefix:)` is `write_log__prefix` and `add(_:_:)` is only `add`. The name only depends on the function itself, so it doesn't change when other functions are added.
@@ -54,7 +58,7 @@ The function is still in the namespace of the module. Using a name that already 
 
 ### Parameters that own nothing
 
-With `[owns_nothing]` before a parameter the argument can't own anything. If it is a pointer then this is about what it points to, so `free` uses it to not lose what is inside of the thing that is freed. See {{<link "Helpful memory management.md">}}.
+With `[owns_nothing]` before a parameter the argument can't own anything. If it is a pointer then this is about what it points to, so `free` uses it to not lose what is inside of the thing that is freed. Before a function in a struct it is about `this`, like for `clear` in a array. See {{<link "Helpful memory management.md">}}.
 
 Design thoughts:
 

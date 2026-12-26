@@ -38,11 +38,11 @@ If you only read one page, then these are the things that probably are different
 - Unused variables are errors, and so are variables with the same name as another one.
 - `T&` is a pointer that owns what it points to, and `T*` is one that doesn't. There is no garbage collector and nothing is freed automatically, but forgetting to free is a compile error.
 - The compiler remembers what you have checked. After `if(a != null)` you can use `a`, before it you can't.
-- There are no exceptions, classes with inheritance, overloading on types or macros. There are also no arrays or `for` loops yet.
+- There are no exceptions, classes with inheritance, overloading on types or macros. There are also no `++`.
 
 ## What is missing
 
-The largest things that don't exist yet are arrays, dictionaries, `for` loops, functions as values, open enums or interfaces, and reading from files or the console. Many of the {{<link "ideas/_index.md">}} aren't implemented either. If a page doesn't have a part about the proof of concept compiler, then it's most likely only a idea.
+The largest things that don't exist yet are functions as values, open enums or interfaces, and reading from files or the console. Many of the {{<link "ideas/_index.md">}} aren't implemented either. If a page doesn't have a part about the proof of concept compiler, then it's most likely only a idea.
 
 The folder `samples` in the repository has more and larger examples, and `syntax.bnf` has the whole grammar.
 

@@ -33,13 +33,15 @@ proc main()
 - Two modules can't import each other.
 - Private things that never are used are warnings.
 
-There are only three modules in the standard library:
+There are only five modules in the standard library:
 
 | Module | |
 | --- | --- |
 | `io` | `print` |
 | `convert` | conversions between the built in types, like `string_from_int` and `f64_from_i64` |
 | `memory` | `new`, `free` and `take` |
+| `array` | `Array` |
+| `dictionary` | `Dictionary` |
 
 See {{<link "no include files.md">}}.
 
@@ -52,6 +54,6 @@ Attributes are written in `[]` before a declaration. With the `cpp` attribute a 
 func square_root(value: f64): f64;
 ```
 
-The compiler can't see what the C++ code does, so it trusts you that a `func` doesn't have side effects. `name` in the same attribute changes what the function is called in the generated C++. See {{<link "Attributes.md">}}.
+The compiler can't see what the C++ code does, so it trusts you that a `func` doesn't have side effects. A `func` can't call a `proc` in C++, unless the attribute has `pure: true` to say that it only changes its arguments. `name` in the same attribute changes what the function is called in the generated C++. See {{<link "Attributes.md">}}.
 
 Next: {{<link "help from the compiler.md">}}

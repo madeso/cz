@@ -62,4 +62,62 @@ func count_down(start: int): int
 
 The condition has to be a `bool`, so `if(value)` is a error for a number. There is also a `switch`, but only for unions, see {{<link "structs and unions.md">}}.
 
+`for` is the same as in C, and `each` goes through everything in a array or a dictionary:
+
+```c
+from array import Array;
+
+func sum_squares(count: int): int
+{
+    var ret = 0;
+    for(var i = 0; i < count; i += 1)
+    {
+        ret += i * i;
+    }
+    return ret;
+}
+
+func sum(values: Array<int>): int
+{
+    var ret = 0;
+    for(values each value) ret += value;
+    return ret;
+}
+```
+
+All parts of the first one are optional, so `for(;;)` loops until something leaves it. For more about `each`, see {{<link "arrays and dictionaries.md">}}.
+
+`break` leaves the closest loop, and `continue` goes to the next value (after the last part of a `for`, if there is one):
+
+```c
+func first_power_of_two_above(limit: int): int
+{
+    var ret = 1;
+    while(true)
+    {
+        if(ret > limit) break;
+        ret *= 2;
+    }
+    return ret;
+}
+
+func sum_odd(count: int): int
+{
+    var ret = 0;
+    for(var i = 0; i < count; i += 1)
+    {
+        if(i % 2 == 0) continue;
+        ret += i;
+    }
+    return ret;
+}
+
+func outside()
+{
+    break; // error
+}
+```
+
+Unlike in C, a `break` in a `switch` also leaves the loop, since a `case` never needs one.
+
 Next: {{<link "functions and procedures.md">}}

@@ -1,0 +1,112 @@
+from io import print;
+from convert import string_from_int;
+from memory import new, free;
+from array import Array;
+from dictionary import Dictionary;
+
+enum union Order { Move { steps: int }, Wait {}, Stop {} }
+struct Ship { name: string; fuel: int; }
+
+proc print_int(name: string, value: int)
+{
+    print(name + ": " + string_from_int(value) + "\n");
+}
+
+func make_ship(name: string, fuel: int): Ship&
+{
+    return new(Ship{name: name, fuel: fuel});
+}
+
+// only looks at the ships
+func total_fuel(ships: Array<Ship&>): int
+{
+    var ret = 0;
+    for(ships each ship)
+    {
+        ret += ship.fuel;
+    }
+    return ret;
+}
+
+// owns the ships, so it has to do something with all of them
+func scrap(move ships: Array<Ship&>)
+{
+    for(move ships each ship)
+    {
+        free(move ship);
+    }
+}
+
+func first_above(numbers: Array<int>, limit: int): int
+{
+    for(var i = 0; i < numbers.size(); i += 1)
+    {
+        if(numbers[i] > limit)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// break in a switch leaves the loop, since a case never needs one
+func count_until_stop(orders: Array<Order>): int
+{
+    var ret = 0;
+    for(orders each order)
+    {
+        switch(order)
+        {
+            case Move: ret += order.steps;
+            case Wait: continue;
+            case Stop: break;
+        }
+    }
+    return ret;
+}
+
+proc main()
+{
+    for(var i = 3; i > 0; i -= 1)
+    {
+        print(string_from_int(i) + " ");
+    }
+    print("go\n");
+
+    for(var i = 0; ; i += 1)
+    {
+        if(i % 3 != 0) continue;
+        if(i > 9) break;
+        print(string_from_int(i) + " ");
+    }
+    print("done\n");
+    print_int("steps", value: count_until_stop(Array<Order> [.Move{steps: 2}, .Wait{}, .Move{steps: 3}, .Stop{}, .Move{steps: 9}]));
+
+    print_int("first above 4", value: first_above(Array [1, 3, 5, 7], limit: 4));
+
+    let ages = Dictionary {("Bo": 7), ("Anna": 42)};
+    for(ages each name, age)
+    {
+        print_int(name, value: age);
+    }
+
+    var sum = 0;
+    for(ages each _, age) sum += age;
+    print_int("sum", value: sum);
+
+    var ships = Array [make_ship("Enterprise", fuel: 10), make_ship("Voyager", fuel: 20)];
+    ships.add(make_ship("Defiant", fuel: 5));
+    print_int("fuel", value: total_fuel(ships));
+
+    // there is only one owner, but anything can look
+    let last: Ship* = ships[2];
+    print(last.name + " and " + ships[0].name + "\n");
+
+    // take removes the ship from the array
+    let old = ships.take(0);
+    print(old.name + " is gone\n");
+    free(move old);
+    print_int("left", value: ships.size());
+
+    scrap(move ships);
+}

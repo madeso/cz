@@ -17,20 +17,42 @@ bool Type::is_number() const { return is_int() || is_float(); }
 bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::boolean || is_view(); }
 
 
-bool
-Type::is_owner() const
+/// A array can be inside of the type of its values, so remember the arrays that are being checked
+static bool
+is_owner_inside(const Type& type, std::vector<const StructInfo*>* collections)
 {
-    switch(kind)
+    const auto is_inside = [collections](const FieldInfo& field) { return is_owner_inside(field.type, collections); };
+    switch(type.kind)
     {
     case TypeKind::pointer:
-        return pointer->is_owning;
+        return type.pointer->is_owning;
     case TypeKind::structure:
-        return std::any_of(structure->fields.begin(), structure->fields.end(), [](const FieldInfo& field) { return field.type.is_owner(); });
+        if(type.structure->collection)
+        {
+            if(std::find(collections->begin(), collections->end(), type.structure) != collections->end())
+            {
+                return false;
+            }
+            collections->emplace_back(type.structure);
+            return is_owner_inside(type.structure->collection->value, collections);
+        }
+        return std::any_of(type.structure->fields.begin(), type.structure->fields.end(), is_inside);
     case TypeKind::onion:
-        return std::any_of(onion->variants.begin(), onion->variants.end(), [](const StructInfo* variant) { return type_from_struct(variant).is_owner(); });
+        return std::any_of(type.onion->variants.begin(), type.onion->variants.end(), [&](const StructInfo* variant)
+        {
+            return std::any_of(variant->fields.begin(), variant->fields.end(), is_inside);
+        });
     default:
         return false;
     }
+}
+
+
+bool
+Type::is_owner() const
+{
+    std::vector<const StructInfo*> collections;
+    return is_owner_inside(*this, &collections);
 }
 
 

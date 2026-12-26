@@ -423,3 +423,35 @@ TEST_CASE("parser static is a keyword", "[parser]")
     CHECK(StringEq(parse("struct S { static: int; }").errors, {"main.cz:1:18 Expected func or proc after static but found ':'"}));
     CHECK(StringEq(parse("static func f() {}").errors, {"main.cz:1:1 Expected a declaration but found 'static'"}));
 }
+
+TEST_CASE("parser arrays and dictionaries", "[parser]")
+{
+    const auto parsed = parse("func f() { let a = Array [1, 2]; let b = Array<int> []; a[0] = b[1]; a[0][1] += 2; let d = D {(1: 2), (a: b),}; let e = D<int, A&> {(1: 2)}; }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast, "(module (func f (params) ({} (let a ([] (get Array) 1 2)) (let b ([] (type Array<int>))) (= ([] (get a) 0) ([] (get b) 1)) (+= ([] ([] (get a) 0) 1) 2) (let d (dictionary D (: 1 2) (: (get a) (get b)))) (let e (dictionary D<int, A&> (: 1 2))))))"));
+
+    CHECK(StringEq(parse("func f() { a[1; }").errors, {"main.cz:1:15 Expected ',' or ']' after value but found ';'"}));
+    CHECK(StringEq(parse("func f() { let a = D {(1, 2)}; }").errors, {"main.cz:1:25 Expected ':' after the key but found ','", "main.cz:1:30 Expected a declaration but found ';'"}));
+    CHECK(StringEq(parse("func f() { let a = {(1: 2)}; }").errors, {"main.cz:1:20 Expected the name of a #dictionary before the values", "main.cz:1:28 Expected a declaration but found ';'"}));
+    CHECK(StringEq(parse("func f() { let a = A.B {(1: 2)}; }").errors, {"main.cz:1:20 Expected the name of a #dictionary before the values", "main.cz:1:32 Expected a declaration but found ';'"}));
+    CHECK(StringEq(parse("struct #array A { x: int; }").errors, {"main.cz:1:19 A #array can't have fields or extend a struct, only have functions"}));
+    CHECK(StringEq(parse("struct #dictionary A #extend B {}").errors, {"main.cz:1:30 A #dictionary can't have fields or extend a struct, only have functions"}));
+}
+
+TEST_CASE("parser for loops", "[parser]")
+{
+    const auto parsed = parse("func f() { for(var a = 0; a < 1; a += 1) {} for(;;) {} for(a = 1; b; c()) d(); for(a each b) {} for(move a.b each _, each) {} for(each each a) {} }");
+    CHECK(StringEq(parsed.errors, {}));
+    CHECK(StringEq(parsed.ast, "(module (func f (params) ({} (for (var a 0) (< (get a) 1) (+= (get a) 1) ({})) (for none none none ({})) (for (= (get a) 1) (get b) (expr (call (get c))) (expr (call (get d)))) (each (get a) (as b) ({})) (each (move (. (get a) b)) (as _ each) ({})) (each (get each) (as a) ({})))))"));
+
+    const auto jumps = parse("func f() { while(a) { if(b) break; continue; } }");
+    CHECK(StringEq(jumps.errors, {}));
+    CHECK(StringEq(jumps.ast, "(module (func f (params) ({} (while (get a) ({} (if (get b) (break)) (continue))))))"));
+    CHECK(StringEq(parse("func f() { while(a) { break } }").errors, {"main.cz:1:28 Missing ';' after break"}));
+    CHECK(StringEq(parse("func f() { let continue = 1; }").errors, {"main.cz:1:16 Expected variable name but found 'continue'", "main.cz:1:24 Missing ';' after continue"}));
+
+    CHECK(StringEq(parse("func f() { for(var a = 0; a < 1) {} }").errors, {"main.cz:1:32 Expected ';' after for condition but found ')'", "main.cz:1:37 Expected a declaration but found '}'"}));
+    CHECK(StringEq(parse("func f() { for(a in b) {} }").errors, {"main.cz:1:17 Missing ';' after expression", "main.cz:1:27 Expected a declaration but found '}'"}));
+    CHECK(StringEq(parse("func f() { for(a each 1) {} }").errors, {"main.cz:1:23 Expected a variable name after each but found '1'", "main.cz:1:29 Expected a declaration but found '}'"}));
+    CHECK(StringEq(parse("func f() { for a {} }").errors, {"main.cz:1:16 Expected '(' after for but found 'a'", "main.cz:1:21 Expected a declaration but found '}'"}));
+}

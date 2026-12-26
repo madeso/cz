@@ -1,0 +1,11 @@
+3 2 1 go
+0 3 6 9 done
+steps: 5
+first above 4: 2
+Anna: 42
+Bo: 7
+sum: 49
+fuel: 35
+Defiant and Enterprise
+Enterprise is gone
+left: 2

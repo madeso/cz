@@ -86,6 +86,12 @@ struct FieldDeclaration
     bool is_let = false; // can only change if the whole struct is replaced, the default is `var`
 };
 
+/// `struct Name`, `struct #array Name` or `struct #dictionary Name`
+enum class StructKind
+{
+    regular, array, dictionary
+};
+
 /// The T in `struct Name<T>`
 struct TypeParameter
 {
@@ -157,6 +163,20 @@ struct FieldInitializer
     std::string name;
     Offset name_offset;
     std::shared_ptr<Expression> value;
+};
+
+/// `(key: value)` in a dictionary
+struct DictionaryEntry
+{
+    std::shared_ptr<Expression> key;
+    std::shared_ptr<Expression> value;
+};
+
+/// The key or value in `for(container each key, value)`, or _ if it isn't used
+struct LoopVariable
+{
+    std::string name;
+    Offset offset;
 };
 
 /// A variable that can be used inside of a use section

@@ -40,7 +40,7 @@ let b: Var = Var.AnotherFloat{f: 4.2};
 
 The value only needs a name if the switch isn't on a variable and the value is used.
 
-Cases don't fall through so there is no `break`.
+Cases don't fall through so they don't need a `break`. If the `switch` is in a loop then `break` leaves the loop.
 
 The proof of concept compiler supports closed enums.
 

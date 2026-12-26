@@ -146,7 +146,7 @@ proc unions()
 ```
 
 - Forgetting a variant in a `switch` is a error.
-- There is no `break`, since a case never continues in the next one.
+- A case doesn't need a `break`, since it never continues in the next one. In a loop, `break` leaves the loop and not only the `switch`.
 
 See {{<link "Support both open and closed enum structures.md">}}.
 

@@ -1,0 +1,12 @@
+// Using a key that doesn't exist stops the program.
+
+from io import print;
+from convert import string_from_int;
+from dictionary import Dictionary;
+
+proc main()
+{
+    let ages = Dictionary {("Anna": 42)};
+    print(string_from_int(ages["Anna"]) + "\n");
+    print(string_from_int(ages["Bo"]) + "\n");
+}

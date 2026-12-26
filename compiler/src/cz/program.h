@@ -40,6 +40,7 @@ struct StructDeclaration
     std::vector<FunctionDeclaration> functions = {};
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
     std::vector<HintVariable> hint_variables = {};
+    StructKind kind = StructKind::regular;
 };
 
 /// `type Name = type;` or `alias Name = type;`

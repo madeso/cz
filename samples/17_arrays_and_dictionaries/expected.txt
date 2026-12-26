@@ -1,0 +1,10 @@
+sum: 6
+changed: 24
+size: 3
+size of the copy: 4
+y: 4
+grid: 3
+squares: 124
+has Bo: true
+Anna and Bo
+row: 42

@@ -700,3 +700,78 @@ TEST_CASE("generate static functions", "[generator]")
     CHECK(source.find("cz_main::cz_static_A_same(cz_main::cz_static_A_make(std::int64_t{1}))") != std::string::npos);
     CHECK(source.find("return cz_main::cz_method_A_same(a);") != std::string::npos);
 }
+
+TEST_CASE("generate arrays", "[generator]")
+{
+    const auto files = generate({{"main.cz",
+        "[cpp(type: \"std::vector<T>\", include: \"<vector>\")] struct #array Array<T> { [cpp(code: \"a\")] func has(i: int): bool; [cpp(code: \"b\")] func get(i: int): T; "
+        "[cpp(code: \"c\")] proc mut set(i: int, value: T); } "
+        "proc main() { var a = Array [1, 2]; a[0] = 3; }"
+    }});
+    const auto header = find_file(files, "main.hpp");
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(header, source);
+    CHECK(header.find("#include <vector>\n") != std::string::npos);
+    CHECK(header.find("using cz_storage_cz_generic_0_Array = std::vector<T>;") != std::string::npos);
+    CHECK(header.find("struct cz_generic_0_Array : cz_main::cz_storage_cz_generic_0_Array<std::int64_t>") != std::string::npos);
+    CHECK(source.find("(std::initializer_list<std::int64_t>{std::int64_t{1}, std::int64_t{2}})}") != std::string::npos);
+    CHECK(source.find("There is nothing at [0] in 'a'") != std::string::npos);
+}
+
+
+// new is in a module that doesn't import the one with the type
+TEST_CASE("generate includes for type arguments", "[generator]")
+{
+    const auto files = generate
+    ({
+        {"main.cz", "from a import A; from b import f; func main() { _ = f(A<int>{x: 1}); }"},
+        {"a.cz", "export struct A<T> { x: T; }"},
+        {"b.cz", "export func f<T>(t: T): T { return t; }"}
+    });
+    const auto header = find_file(files, "b.hpp");
+    CAPTURE(header);
+    CHECK(header.find("#include \"a.hpp\"\n") != std::string::npos);
+}
+
+TEST_CASE("generate loops", "[generator]")
+{
+    const auto files = generate({{"main.cz",
+        "[cpp(code: \"\")] func new<T>(move value: T): T&; [cpp(code: \"\")] func free<T>([owns_nothing] move p: T&?); "
+        "[cpp(type: \"std::vector<T>\")] struct #array Array<T> { [cpp(code: \"\")] func has(i: int): bool; [cpp(code: \"\")] func get(i: int): T; } "
+        "func main() { for(var i = 0; i < 2; i += 1) {} let a = Array [1]; for(a each x) { _ = x; } let b = Array [new(1)]; _ = *b[0]; for(move b each y) free(move y); }"
+    }});
+    const auto header = find_file(files, "main.hpp");
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(header, source);
+    CHECK(source.find("while((i < std::int64_t{2}))") != std::string::npos);
+    CHECK(source.find("const cz_main::cz_generic_0_Array& cz_loop_") != std::string::npos);
+    CHECK(source.find("[[maybe_unused]] const std::int64_t& x = cz_item_") != std::string::npos);
+    CHECK(source.find("[[maybe_unused]] std::shared_ptr<std::int64_t>& y = cz_item_") != std::string::npos);
+    CHECK(source.find("std::make_move_iterator(std::begin(") != std::string::npos);
+    // values that can't be copied are returned as a reference
+    CHECK(header.find("const std::shared_ptr<std::int64_t>& cz_method_Array_get(") != std::string::npos);
+    CHECK(header.find("std::int64_t cz_method_Array_get(const cz_main::cz_generic_0_Array&") == std::string::npos);
+}
+
+TEST_CASE("generate break and continue", "[generator]")
+{
+    const auto generate_main = [](const std::string& code)
+    {
+        const auto files = generate({{"main.cz", "enum union U { A {}, B {} } func f(u: U) { " + code + " } func main() { f(.A{}); }"}});
+        return find_file(files, "main.cpp");
+    };
+
+    const auto simple = generate_main("while(true) { if(u == .A) continue; break; }");
+    CHECK(simple.find("continue;") != std::string::npos);
+    CHECK(simple.find("goto") == std::string::npos);
+
+    // break in a switch leaves the loop
+    const auto in_switch = generate_main("while(true) { switch(u) { case A: break; case B: continue; } }");
+    CHECK(in_switch.find("goto cz_break_") != std::string::npos);
+    CHECK(in_switch.find("goto cz_continue_") == std::string::npos);
+
+    // the step is always done
+    const auto with_step = generate_main("for(var i = 0; i < 2; i += 1) { if(i == 1) { continue; } break; }");
+    CHECK(with_step.find("goto cz_continue_") != std::string::npos);
+    CHECK(with_step.find("i += ") != std::string::npos);
+}

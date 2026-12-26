@@ -322,6 +322,18 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_break_statement(const BreakStatement&) override
+    {
+        return "(break)";
+    }
+
+    std::string
+    on_continue_statement(const ContinueStatement&) override
+    {
+        return "(continue)";
+    }
+
+    std::string
     on_return_statement(const ReturnStatement& x) override
     {
         if(x.value)
@@ -370,6 +382,32 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_while_statement(const WhileStatement& x) override
     {
         return parenthesize("while", {x.condition->accept(this), x.body->accept(this)});
+    }
+
+    std::string
+    on_for_statement(const ForStatement& x) override
+    {
+        return parenthesize
+        (
+            "for",
+            {
+                x.initializer ? x.initializer->accept(this) : "none",
+                x.condition ? x.condition->accept(this) : "none",
+                x.step ? x.step->accept(this) : "none",
+                x.body->accept(this)
+            }
+        );
+    }
+
+    std::string
+    on_foreach_statement(const ForEachStatement& x) override
+    {
+        std::vector<std::string> variables;
+        for(const auto& variable: x.variables)
+        {
+            variables.emplace_back(variable.name);
+        }
+        return parenthesize("each", {x.container->accept(this), parenthesize("as", variables), x.body->accept(this)});
     }
 
     std::string
@@ -485,6 +523,28 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_index_expression(const IndexExpression& x) override
+    {
+        std::vector<std::string> children = {x.object->accept(this)};
+        for(const auto& value: x.values)
+        {
+            children.emplace_back(value->accept(this));
+        }
+        return parenthesize("[]", children);
+    }
+
+    std::string
+    on_dictionary_expression(const DictionaryExpression& x) override
+    {
+        std::vector<std::string> children = {type_to_string(x.type)};
+        for(const auto& entry: x.entries)
+        {
+            children.emplace_back(parenthesize(":", {entry.key->accept(this), entry.value->accept(this)}));
+        }
+        return parenthesize("dictionary", children);
+    }
+
+    std::string
     on_getproperty_expression(const GetPropertyExpression& x) override
     {
         return parenthesize(".", {x.object->accept(this), x.name});
@@ -534,33 +594,77 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
 };
 
 
+/// Is there a break for the loop that the statement is the body of?
 bool
-always_returns(const Statement& statement)
+has_break(const Statement& statement)
+{
+    const auto is_any = [](const std::vector<std::shared_ptr<Statement>>& statements)
+    {
+        return std::any_of(statements.begin(), statements.end(), [](const std::shared_ptr<Statement>& x) { return has_break(*x); });
+    };
+    switch(statement.get_type())
+    {
+    case StatementType::break_statement:
+        return true;
+    case StatementType::block_statement:
+        return is_any(static_cast<const BlockStatement&>(statement).statements);
+    case StatementType::use_statement:
+        return is_any(static_cast<const UseStatement&>(statement).body);
+    case StatementType::if_statement:
+        {
+            const auto& x = static_cast<const IfStatement&>(statement);
+            return has_break(*x.then_branch) || (x.else_branch != nullptr && has_break(*x.else_branch));
+        }
+    case StatementType::switch_statement:
+        {
+            const auto& cases = static_cast<const SwitchStatement&>(statement).cases;
+            return std::any_of(cases.begin(), cases.end(), [&is_any](const SwitchCase& c) { return is_any(c.body); });
+        }
+    default:
+        // a break in another loop is for that loop
+        return false;
+    }
+}
+
+
+bool
+always_leaves(const Statement& statement)
 {
     switch(statement.get_type())
     {
     case StatementType::return_statement:
+    case StatementType::break_statement:
+    case StatementType::continue_statement:
         return true;
     case StatementType::error_statement:
         // it could have been a return, and the program can't continue after it
         return true;
     case StatementType::block_statement:
-        return cz::always_returns(static_cast<const BlockStatement&>(statement).statements);
+        return cz::always_leaves(static_cast<const BlockStatement&>(statement).statements);
     case StatementType::use_statement:
-        return cz::always_returns(static_cast<const UseStatement&>(statement).body);
+        return cz::always_leaves(static_cast<const UseStatement&>(statement).body);
     case StatementType::if_statement:
         {
             const auto& x = static_cast<const IfStatement&>(statement);
             return x.else_branch != nullptr
-                && always_returns(*x.then_branch)
-                && always_returns(*x.else_branch);
+                && always_leaves(*x.then_branch)
+                && always_leaves(*x.else_branch);
         }
     case StatementType::while_statement:
         {
-            // there is no break, so a while(true) can only be left with a return
-            const auto& condition = skip_grouping(*static_cast<const WhileStatement&>(statement).condition);
-            return condition.get_type() == ExpressionType::literal_expression
+            // without a break, a while(true) can only be left with a return
+            const auto& x = static_cast<const WhileStatement&>(statement);
+            const auto& condition = skip_grouping(*x.condition);
+            return has_break(*x.body) == false && condition.get_type() == ExpressionType::literal_expression
                 && static_cast<const LiteralExpression&>(condition).value == Literal{true};
+        }
+    case StatementType::for_statement:
+        {
+            const auto& x = static_cast<const ForStatement&>(statement);
+            const auto* condition = x.condition ? &skip_grouping(*x.condition) : nullptr;
+            const auto is_forever = condition == nullptr || (condition->get_type() == ExpressionType::literal_expression
+                && static_cast<const LiteralExpression&>(*condition).value == Literal{true});
+            return is_forever && has_break(*x.body) == false;
         }
     case StatementType::switch_statement:
         {
@@ -568,7 +672,7 @@ always_returns(const Statement& statement)
             const auto& cases = static_cast<const SwitchStatement&>(statement).cases;
             return std::all_of(cases.begin(), cases.end(), [](const SwitchCase& c)
             {
-                return cz::always_returns(c.body);
+                return cz::always_leaves(c.body);
             });
         }
     default:
@@ -592,11 +696,11 @@ print_ast(const Module& module)
 
 
 bool
-always_returns(const std::vector<std::shared_ptr<Statement>>& statements)
+always_leaves(const std::vector<std::shared_ptr<Statement>>& statements)
 {
     return std::any_of(statements.begin(), statements.end(), [](const std::shared_ptr<Statement>& statement)
     {
-        return always_returns(*statement);
+        return always_leaves(*statement);
     });
 }
 
