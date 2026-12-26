@@ -47,11 +47,21 @@ See {{<link "no include files.md">}}.
 
 ## Calling C++
 
-Attributes are written in `[]` before a declaration. With the `cpp` attribute a function is implemented in C++, and this is how the standard library is made:
+Attributes are written in `[]` before a declaration, or after it with `#attribute`. With the `cpp` attribute a function is implemented in C++, and this is how the standard library is made:
 
 ```c
-[cpp(include: "<cmath>", code: "return std::sqrt(value);")]
 func square_root(value: f64): f64;
+#attribute [cpp(include: "<cmath>", code: "return std::sqrt(value);")]
+
+func count_spaces(text: string): int;
+#attribute [cpp(code: """
+    std::int64_t ret = 0;
+    for(const char c: text)
+    {
+        if(c == ' ') { ret += 1; }
+    }
+    return ret;
+""")]
 ```
 
 The compiler can't see what the C++ code does, so it trusts you that a `func` doesn't have side effects. A `func` can't call a `proc` in C++, unless the attribute has `pure: true` to say that it only changes its arguments. `name` in the same attribute changes what the function is called in the generated C++. See {{<link "Attributes.md">}}.

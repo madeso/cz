@@ -30,16 +30,16 @@ In the proof of concept compiler arrays and dictionaries are types in the standa
 [cpp(type: "std::vector<T>", include: "<vector>")]
 struct #array Array<T>
 {
-    [cpp(code: "return static_cast<std::int64_t>(cz_this.size());")]
     func size(): int;
+    #attribute [cpp(code: "return static_cast<std::int64_t>(cz_this.size());")]
 
     func has(index: int): bool { return index >= 0 && index < this.size(); }
 
-    [cpp(code: "return cz_this[static_cast<std::size_t>(index)];")]
     func get(index: int): T;
+    #attribute [cpp(code: "return cz_this[static_cast<std::size_t>(index)];")]
 
-    [cpp(pure: true, code: "cz_this[static_cast<std::size_t>(index)] = value;")]
     proc mut set(index: int, value: T);
+    #attribute [cpp(pure: true, code: "cz_this[static_cast<std::size_t>(index)] = value;")]
 }
 ```
 

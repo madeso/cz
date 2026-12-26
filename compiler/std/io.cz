@@ -1,4 +1,4 @@
 // Input and output.
 
-[cpp(include: "<iostream>", code: "std::cout << message;")]
 export proc print(message: string);
+#attribute [cpp(include: "<iostream>", code: "std::cout << message;")]

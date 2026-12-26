@@ -2415,3 +2415,13 @@ TEST_CASE("checker format", "[checker]")
     CHECK(StringEq(check_files({{"main.cz", "func main() { _ = t\"\"; }"}, {"std/template.cz", "export struct Template { strings: string; }"}}).errors, {"main.cz:1:19 t-strings can't be used, the module 'template' isn't the one from the standard library"}));
     CHECK(StringEq(check_files({{"main.cz", "func main() { _ = t\"\"; }"}, {"std/template.cz", "struct Template { strings: string; }"}, {"template.cz", ""}}).errors, {"main.cz:1:19 t-strings can't be used, the module 'template' isn't the one from the standard library"}));
 }
+
+
+TEST_CASE("checker attributes after", "[checker]")
+{
+    // both before and after
+    CHECK(StringEq(check_errors("[cpp(name: 'g')] func f(a: int): int; #attribute [cpp(code: '''\n    return a;\n''')] func h([unused] b: int): int { let c = 1; #attribute [unused] return 2; }"), {"main.cz:1:1 There is no 'main' function"}));
+    CHECK(StringEq(check_errors("[cpp(code: '')] func f(); #attribute [cpp(code: '')]"), {"main.cz:1:43 There is already code for this function", "main.cz:1:1 There is no 'main' function"}));
+    CHECK(StringEq(check_errors("func f(); #attribute [unused] func g() { } #attribute [cpp(code: '')]"), {"main.cz:1:6 'f' needs a body, or a cpp attribute with code", "main.cz:1:36 'g' can't have a body, since it is implemented in C++", "main.cz:1:1 There is no 'main' function"}));
+    CHECK(StringEq(check_files({{"main.cz", "proc main() { } func f() { } #attribute [unused] func g() { } struct A { } #attribute [unused] const b = 1; #attribute [unused] type C = int;"}}).warnings, {"main.cz:1:55 The func 'g' is never used", "main.cz:1:134 The type 'C' is never used"}));
+}

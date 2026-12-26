@@ -64,7 +64,8 @@ Everything above works in the proof of concept compiler, and it uses libfmt in t
 - A width or precision that is negative stops the program.
 - `L` uses the locale in C++, and nothing in CZ changes that, so it makes no difference.
 - They can't be used in a `const`.
-- A string has to end on the same line, and so does what is inside of `{}`.
+- A string with a single quote has to end on the same line, and so does what is inside of `{}`. With `"""` or `'''` both can have several lines, like in python.
+- A `r` before or after the `f` or `t` means that there are no escape sequences: `rf"C:\{folder}"`.
 
 ### Left for later
 

@@ -1,5 +1,5 @@
 module         -> declaration* EOF ;
-declaration    -> import | attributes* "export"? ( struct | trait | union | typedef | constDecl | function | macro ) ;
+declaration    -> import | attributes* "export"? ( struct | trait | union | typedef | constDecl | function | macro ) attributesAfter* ;
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* ( IDENTIFIER | MACRO ) ;
@@ -9,7 +9,7 @@ typeParameters -> "<" typeParameter ( "," typeParameter )* ">" ;
 typeParameter  -> IDENTIFIER ( ":" traitName ( "+" traitName )* )? ; # a trait can't have traits here
 traitName      -> IDENTIFIER typeArguments? ;
 trait          -> "trait" IDENTIFIER typeParameters? "{" ( "static"? ( "func" | "proc" ) "mut"? IDENTIFIER functionRest )* "}" ; # without body and hints
-structFunction -> attributes* ( "static" ( "func" | "proc" ) | ( "func" | "proc" ) "mut"? ) IDENTIFIER functionRest ;
+structFunction -> attributes* ( "static" ( "func" | "proc" ) | ( "func" | "proc" ) "mut"? ) IDENTIFIER functionRest attributesAfter* ;
 union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
 variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
@@ -32,6 +32,7 @@ newType        -> type | anonymous | "#auto" ;
 parameters     -> parameter ( "," parameter )* ;
 parameter      -> attributes* ( "mut" | "move" )? WORD? IDENTIFIER ":" ( type | anonymous ) ;
 attributes     -> "[" attribute ( "," attribute )* "]" ;
+attributesAfter -> "#attribute" attributes ; # the same as attributes before the declaration
 attribute      -> IDENTIFIER ( "(" ( attributeArg ( "," attributeArg )* )? ")" )? ;
 attributeArg   -> ( IDENTIFIER | "type" ) ":" literal ;
 
@@ -47,7 +48,7 @@ macroCall      -> MACRO ( "(" ( macroArgument ( "," macroArgument )* )? ")" )? (
 macroArgument  -> ( WORD ":" )? "#many"? "mut"? expression ;
 
 block          -> "{" blockItem* "}" ;
-blockItem      -> attributes* ( varDecl | constDecl | struct | union | typedef ) | useSection | statement ;
+blockItem      -> attributes* ( varDecl | constDecl | struct | union | typedef ) attributesAfter* | useSection | statement ;
 useSection     -> "use" "(" ( usedVariable ( "," usedVariable )* )? ")" block ( "with" "(" useExport* ")" ";" )? ;
 usedVariable   -> attributes* "mut"? IDENTIFIER ;
 useExport      -> attributes* "export" IDENTIFIER ( ":" newType )? "=" ( "..." | expression ) ";" ;
@@ -91,6 +92,6 @@ variantName    -> "." IDENTIFIER ; # only next to == or !=
 structLiteral  -> ( type | "." IDENTIFIER )? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;
 spread         -> "..." expression ;
 fieldValue     -> IDENTIFIER ":" expression ;
-literal        -> "true" | "false" | NUMBER | STRING ;
-formatString   -> ( "f" | "t" ) QUOTE ( TEXT | "{{" | "}}" | formatValue )* QUOTE ; # no space after the f or t, and the same QUOTE (" or ') at both ends
+literal        -> "true" | "false" | NUMBER | STRING ; # a STRING starts and ends with ', ", ''' or """, where the last two can have several lines. with a r before it there are no escape sequences
+formatString   -> ( "f" | "t" | "rf" | "fr" | "rt" | "tr" ) QUOTE ( TEXT | "{{" | "}}" | formatValue )* QUOTE ; # no space before the first QUOTE, and the same QUOTE (", ', """ or ''') at both ends
 formatValue    -> "{" expression ( ":" ( TEXT | "{" expression "}" )* )? "}" ; # what is after the : is the same as in libfmt for a f

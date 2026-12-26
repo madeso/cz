@@ -1,0 +1,66 @@
+// Strings with several lines or without escape sequences, and attributes after a declaration.
+
+from io import print;
+from template import Template;
+
+// #attribute is the same as writing the attributes before the function, but the name is first
+func count_lines(text: string): int;
+#attribute [cpp(code: r"""
+    std::int64_t lines = 1;
+    for(const char c: text)
+    {
+        if(c == '\n') { lines += 1; }
+    }
+    return lines;
+""")]
+
+// both can be used at the same time
+[unused]
+func never_used(): int { return 1; }
+#attribute [cpp(name: "not_used")]
+
+func letter(name: string, ships: int): string
+{
+    // a \ removes the new line, and " doesn't need a \
+    return f"""\
+Dear {name},
+
+We have "{ships}" ship{
+    // a value can have several lines too
+    plural(ships)
+} for you.
+""";
+}
+
+func plural(count: int): string
+{
+    if(count == 1) { return ''; }
+    return 's';
+}
+
+func first_text(t: Template): string { return t.strings[0]; }
+
+struct Ship { name: string; }
+#attribute [unused]
+
+proc main()
+{
+    let not_needed = 1;
+    #attribute [unused]
+
+    print(letter("Alfa", ships: 1));
+    print(letter("Bravo", ships: 3));
+
+    let text = '''one
+  "two" and """three"""
+four''';
+    print(f'{text}\n{count_lines(text)} lines\n');
+    // nothing is escaped with a r before the string
+    let folder = "temp";
+    print(r'C:\new\"folder"' + "\n" + rf"C:\{folder}\{{1}}" + "\n");
+    print(r"""\d+ \
+""");
+
+    print(first_text(t"""first
+second {text}""") + "\n");
+}

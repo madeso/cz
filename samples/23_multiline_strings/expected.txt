@@ -1,0 +1,15 @@
+Dear Alfa,
+
+We have "1" ship for you.
+Dear Bravo,
+
+We have "3" ships for you.
+one
+  "two" and """three"""
+four
+3 lines
+C:\new\"folder"
+C:\temp\{1}
+\d+ \
+first
+second 

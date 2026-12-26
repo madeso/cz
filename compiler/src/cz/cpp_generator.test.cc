@@ -841,3 +841,13 @@ TEST_CASE("cpp generator format errors", "[cpp_generator]")
     CHECK(files.back().content.find("{:q}") == std::string::npos);
     CHECK(files.back().content.find("{:f}") == std::string::npos);
 }
+
+
+TEST_CASE("cpp generator multiline code", "[cpp_generator]")
+{
+    const auto checked = check_files({{"main.cz", "func main() { a(); b(); } func a(); #attribute [cpp(code: \"\"\"\n        if(true)\r\n        {\n\n            return;\n        }\n    \"\"\")] func b(); #attribute [cpp(code: '''\n    R\"(\n    )\";\n''')]"}});
+    CHECK(StringEq(checked.errors, {}));
+    const auto code = cz::generate_cpp(checked.checked).back().content;
+    CHECK(code.find("    {\n        if(true)\n        {\n\n            return;\n        }\n    }\n") != std::string::npos);
+    CHECK(code.find("\n    R\"(\n    )\";\n") != std::string::npos);
+}

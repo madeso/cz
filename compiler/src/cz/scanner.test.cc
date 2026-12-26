@@ -113,3 +113,38 @@ TEST_CASE("scanner format", "[scanner]")
     }
     CHECK(StringEq(errors, {"main.cz:1:1 Unterminated string", "main.cz:1:1 Unterminated string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:6 There is no } for this {, write {{ to get a { in the string", "main.cz:1:6 There is no } for this {, write {{ to get a { in the string", "main.cz:1:4 Write }} to get a } in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:6 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 There is no } for this {, write {{ to get a { in the string", "main.cz:1:3 Unknown escape sequence"}));
 }
+
+
+TEST_CASE("scanner multiline strings", "[scanner]")
+{
+    // new lines are always \n, and a \ last on a line removes it
+    const auto tokens = scan("\"\"\"a\r\n  \"b\" \"\"\\\"\"\"c\\\r\nd\\\ne\\n\"\"\" '''\"\"\"''' '' \"\" 'a\"' \"'''\" \"\"\"\"\"\" 1");
+    CHECK(StringEq(tokens.errors, {}));
+    CHECK(StringEq(tokens.tokens, {"string \"\\\"\\\"\\\"a\\r\\n  \\\"b\\\" \\\"\\\"\\\\\\\"\\\"\\\"c\\\\\\r\\nd\\\\\\ne\\\\n\\\"\\\"\\\"\" \"a\\n  \\\"b\\\" \\\"\\\"\\\"\\\"\\\"cde\\n\"", "string \"'''\\\"\\\"\\\"'''\" \"\\\"\\\"\\\"\"", "string \"''\" \"\"", "string \"\\\"\\\"\" \"\"", "string \"'a\\\"'\" \"a\\\"\"", "string \"\\\"'''\\\"\" \"'''\"", "string \"\\\"\\\"\\\"\\\"\\\"\\\"\" \"\"", "int number \"1\" 1", "end of file \"\""}));
+
+    const auto format = scan("f\"\"\"a \"b\"\n{\nc\n}{d(\"\"):>{\n1}}\"\"\" t'''{f'{1}'}\n''' f\"{'''a\nb'''}\" f\"\"\"{f'''{1}\n'''}\"\"\" 1");
+    CHECK(StringEq(format.errors, {}));
+    CHECK(StringEq(format.tokens, {"start of format \"f\\\"\\\"\\\"\" false", "format text \"a \\\"b\\\"\\n\" \"a \\\"b\\\"\\n\"", "format { \"{\"", "identifier \"c\"", "format } \"}\"", "format text \"\" \"\"", "format { \"{\"", "identifier \"d\"", "( \"(\"", "string \"\\\"\\\"\" \"\"", ") \")\"", "format : \":\"", "format text \">\" \">\"", "format { \"{\"", "int number \"1\" 1", "format } \"}\"", "format text \"\" \"\"", "format } \"}\"", "format text \"\" \"\"", "end of format \"\\\"\\\"\\\"\"", "start of format \"t'''\" true", "format text \"\" \"\"", "format { \"{\"", "start of format \"f'\" false", "format text \"\" \"\"", "format { \"{\"", "int number \"1\" 1", "format } \"}\"", "format text \"\" \"\"", "end of format \"'\"", "format } \"}\"", "format text \"\\n\" \"\\n\"", "end of format \"'''\"", "start of format \"f\\\"\" false", "format text \"\" \"\"", "format { \"{\"", "string \"'''a\\nb'''\" \"a\\nb\"", "format } \"}\"", "format text \"\" \"\"", "end of format \"\\\"\"", "start of format \"f\\\"\\\"\\\"\" false", "format text \"\" \"\"", "format { \"{\"", "start of format \"f'''\" false", "format text \"\" \"\"", "format { \"{\"", "int number \"1\" 1", "format } \"}\"", "format text \"\\n\" \"\\n\"", "end of format \"'''\"", "format } \"}\"", "format text \"\" \"\"", "end of format \"\\\"\\\"\\\"\"", "int number \"1\" 1", "end of file \"\""}));
+
+    const std::vector<std::string> wrong = {"a\n \"\"\"b\nc\"\"\nd", "'''a\"\"\"", "\"\"\"a\n\\q\"\"\"", "\"\"\"a\"\"\"\"", "f\"\"\"a\nb", "f\"\"\"{a\nb\"\"\" c", "f\"\"\"{a:\nb\"\"\" c", "f\"\"\"{a:{b\"\"\" c", "f'''{", "f\"\"\"{f\"{a}\n\"\"\"", "\"\"\"\\", "'''a\\\r"};
+    std::vector<std::string> errors;
+    for(const auto& code: wrong)
+    {
+        const auto scanned = scan(code);
+        errors.insert(errors.end(), scanned.errors.begin(), scanned.errors.end());
+        errors.emplace_back("-");
+    }
+    CHECK(StringEq(errors, {"main.cz:2:2 Unterminated string, there is no \"\"\" that ends it", "-", "main.cz:1:1 Unterminated string, there is no ''' that ends it", "-", "main.cz:2:1 Unknown escape sequence", "-", "main.cz:1:8 Unterminated string", "-", "main.cz:1:1 Unterminated string, there is no \"\"\" that ends it", "-", "main.cz:1:5 There is no } for this {, write {{ to get a { in the string", "-", "main.cz:1:5 There is no } for this {, write {{ to get a { in the string", "-", "main.cz:1:8 There is no } for this {, write {{ to get a { in the string", "-", "main.cz:1:5 There is no } for this {, write {{ to get a { in the string", "-", "main.cz:1:6 Unterminated string", "-", "main.cz:1:1 Unterminated string, there is no \"\"\" that ends it", "-", "main.cz:1:5 Unknown escape sequence", "main.cz:1:1 Unterminated string, there is no ''' that ends it", "-"}));
+}
+
+
+TEST_CASE("scanner raw strings", "[scanner]")
+{
+    const auto tokens = scan("r\"\\n\\\"\\\\\" r'\\q\"' r\"\"\"a\\\r\nb\\\"\"\"\" rf\"\\{a}\\n{{\" fr'{b:\\d}' tr\"\\\\\" rt\"\"\"\n\\\"{r'\\d'}\"\"\" r rr f1 fr rrf");
+    CHECK(StringEq(tokens.errors, {}));
+    CHECK(StringEq(tokens.tokens, {"string \"r\\\"\\\\n\\\\\\\"\\\\\\\\\\\"\" \"\\\\n\\\\\\\"\\\\\\\\\"", "string \"r'\\\\q\\\"'\" \"\\\\q\\\"\"", "string \"r\\\"\\\"\\\"a\\\\\\r\\nb\\\\\\\"\\\"\\\"\\\"\" \"a\\\\\\nb\\\\\\\"\"", "start of format \"rf\\\"\" false", "format text \"\\\\\" \"\\\\\"", "format { \"{\"", "identifier \"a\"", "format } \"}\"", "format text \"\\\\n{{\" \"\\\\n{\"", "end of format \"\\\"\"", "start of format \"fr'\" false", "format text \"\" \"\"", "format { \"{\"", "identifier \"b\"", "format : \":\"", "format text \"\\\\d\" \"\\\\d\"", "format } \"}\"", "format text \"\" \"\"", "end of format \"'\"", "start of format \"tr\\\"\" true", "format text \"\\\\\\\\\" \"\\\\\\\\\"", "end of format \"\\\"\"", "start of format \"rt\\\"\\\"\\\"\" true", "format text \"\\n\\\\\\\"\" \"\\n\\\\\\\"\"", "format { \"{\"", "string \"r'\\\\d'\" \"\\\\d\"", "format } \"}\"", "format text \"\" \"\"", "end of format \"\\\"\\\"\\\"\"", "identifier \"r\"", "identifier \"rr\"", "identifier \"f1\"", "identifier \"fr\"", "identifier \"rrf\"", "end of file \"\""}));
+
+    // a \ before the quote is a part of the string
+    CHECK(StringEq(scan("r\"\\\"").errors, {"main.cz:1:1 Unterminated string"}));
+    CHECK(StringEq(scan("a r\"\"\"b\n\\\"\"\"").errors, {"main.cz:1:3 Unterminated string, there is no \"\"\" that ends it"}));
+}

@@ -22,6 +22,19 @@ fun fun_b([out][in] f32 x);
 fun fun_c([in, out] f32 x);
 ```
 
+### Attributes after a declaration
+
+A long attribute hides the name of the function. In the proof of concept compiler attributes can be written after a declaration too, with `#attribute`. It means the same thing as before it:
+
+```c
+export proc print(message: string);
+#attribute [cpp(include: "<iostream>", code: "std::cout << message;")]
+```
+
+- It works for everything outside of functions, functions in structs, and types and variables in functions. Parameters, imports and variables in a `use` section can only have them before the name.
+- There is one list for each `#attribute`, so in `func a(); #attribute [b] [c] func d();` the `c` belongs to `d`. Write `#attribute [b, c]` or several `#attribute` for more.
+- Both can be used for the same declaration.
+
 ### Unused things
 
 The proof of concept compiler warns about private things that are never used: functions, types, consts and imports. Parameters and local variables that are never used are errors. The `[unused]` attribute removes both.
@@ -35,9 +48,25 @@ func on_click(x: int, [unused] y: int): bool { return x > 10; }
 The `cpp` attribute is used by the standard modules to describe how a function is implemented in the generated C++ code. `code` is the body of the C++ function and `include` is optional.
 
 ```c
-[cpp(include: "<iostream>", code: "std::cout << message;")]
 export proc print(message: string);
+#attribute [cpp(include: "<iostream>", code: "std::cout << message;")]
 ```
+
+Use a string with several lines for longer code. The indentation is removed in the generated C++:
+
+```c
+func count_spaces(text: string): int;
+#attribute [cpp(code: """
+    std::int64_t ret = 0;
+    for(const char c: text)
+    {
+        if(c == ' ') { ret += 1; }
+    }
+    return ret;
+""")]
+```
+
+With a `r` before the string the `\` in the C++ code don't need to be escaped: `r"""std::puts("a\n");"""`.
 
 A `func` can't call a `proc` that is implemented in C++, since it could do anything. Add `pure: true` if it only changes its arguments: `[cpp(pure: true, code: "values.clear();")]`.
 

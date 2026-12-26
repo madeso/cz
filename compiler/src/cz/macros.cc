@@ -1267,6 +1267,7 @@ struct Expander
                         // show what the caller wrote, and not #(name)
                         const auto& where = value.value->offset;
                         value.source = where.source->source.substr(where.start, where.end - where.start);
+                        std::erase(value.source, '\r');
                     }
                     for(auto& format_value: value.format_values) { format_value = copy_child(format_value); }
                 }

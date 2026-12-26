@@ -183,14 +183,14 @@ proc main()
 [cpp(type: "std::deque<T>", include: "<deque>")]
 struct #array Queue<T>
 {
-    [cpp(code: "return index >= 0 && index < static_cast<std::int64_t>(cz_this.size());")]
     func has(index: int): bool;
+    #attribute [cpp(code: "return index >= 0 && index < static_cast<std::int64_t>(cz_this.size());")]
 
-    [cpp(code: "return cz_this[static_cast<std::size_t>(index)];")]
     func get(index: int): T;
+    #attribute [cpp(code: "return cz_this[static_cast<std::size_t>(index)];")]
 
-    [cpp(pure: true, code: "cz_this.push_back(value);")]
     proc mut push(value: T);
+    #attribute [cpp(pure: true, code: "cz_this.push_back(value);")]
 }
 
 proc main()

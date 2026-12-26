@@ -17,7 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR, QUESTION,
-        HASH_ARRAY, HASH_AS, HASH_AUTO, HASH_BASE, HASH_BODY, HASH_DEFINE, HASH_DICTIONARY, HASH_EMIT, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR, HASH_MANY, HASH_PAREN,
+        HASH_ARRAY, HASH_AS, HASH_ATTRIBUTE, HASH_AUTO, HASH_BASE, HASH_BODY, HASH_DEFINE, HASH_DICTIONARY, HASH_EMIT, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR, HASH_MANY, HASH_PAREN,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -66,6 +66,7 @@ namespace cz
         case TokenType::DOLLAR:         return "$";
         case TokenType::QUESTION:       return "?";
         case TokenType::HASH_AS:        return "#as";
+        case TokenType::HASH_ATTRIBUTE: return "#attribute";
         case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::HASH_BASE:      return "#base";
         case TokenType::HASH_BODY:      return "#body";

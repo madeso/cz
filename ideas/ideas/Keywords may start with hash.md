@@ -20,6 +20,7 @@ These exist so far:
 
 - `#auto`, see {{<link "Functions may return anonymous structs.md">}}
 - `#as` and `#base`, see {{<link "Strong typedefs.md">}}
+- `#attribute`, see {{<link "Attributes.md">}}
 - `#array` and `#dictionary`, see {{<link "built in types.md">}}
 - `#define`, `#emit`, `#body` and `#many`, see {{<link "Macros changes.md">}}
 - `#extend`, see {{<link "extend keyword.md">}}

@@ -132,9 +132,19 @@ std::string export_name(std::size_t id) { return fmt::format("cz_export_{}", id)
 std::string
 c_string_literal(const std::string& value)
 {
+    // msvc has a limit for each literal, but not for several after each other
+    constexpr std::size_t max_length = 4000;
+
     std::string ret = "\"";
+    std::size_t length = 0;
     for(const char c: value)
     {
+        if(length == max_length)
+        {
+            ret += "\" \"";
+            length = 0;
+        }
+        length += 1;
         const auto code = static_cast<unsigned char>(c);
         if(c == '\n') { ret += "\\n"; }
         else if(c == '"' || c == '\\') { ret += '\\'; ret += c; }
@@ -168,6 +178,42 @@ float_literal(double value, TypeKind kind)
         ret += ".0";
     }
     return kind == TypeKind::f32 ? ret + "f" : ret;
+}
+
+
+/// The lines in the code of a cpp attribute, without the indentation that all of them have and the empty lines around them.
+std::vector<std::string_view>
+find_code_lines(std::string_view code)
+{
+    // the spaces could be a part of a raw string
+    if(code.find("R\"") != std::string_view::npos)
+    {
+        return {code};
+    }
+
+    std::vector<std::string_view> lines;
+    auto indent = std::string_view::npos;
+    while(true)
+    {
+        const auto end = code.find('\n');
+        const auto line = code.substr(0, end);
+        const auto first = line.find_first_not_of(" \t");
+        lines.emplace_back(first == std::string_view::npos ? std::string_view{} : line);
+        indent = std::min(indent, first);
+        if(end == std::string_view::npos)
+        {
+            break;
+        }
+        code.remove_prefix(end + 1);
+    }
+
+    while(lines.empty() == false && lines.back().empty()) { lines.pop_back(); }
+    while(lines.empty() == false && lines.front().empty()) { lines.erase(lines.begin()); }
+    for(auto& line: lines)
+    {
+        line.remove_prefix(std::min(indent, line.size()));
+    }
+    return lines;
 }
 
 
@@ -569,7 +615,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                         out.line(fmt::format("using {} [[maybe_unused]] = {};", cpp_name(names[index]), type_name(x->structure->arguments[index])));
                     }
                 }
-                out.line(*x->cpp_code);
+                for(const auto& line: find_code_lines(*x->cpp_code))
+                {
+                    out.line(line);
+                }
             }
             else
             {

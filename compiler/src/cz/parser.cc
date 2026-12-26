@@ -129,7 +129,11 @@ struct Parser
         auto attributes = parse_attributes();
         const auto is_exported = match({TokenType::EXPORT});
 
-        if(match({TokenType::STRUCT}))
+        if(check(TokenType::HASH_ATTRIBUTE))
+        {
+            throw error(peek().offset, wrong_attribute_message);
+        }
+        else if(match({TokenType::STRUCT}))
         {
             add_if_ok(&module->structs, parse_struct(std::move(attributes), is_exported));
         }
@@ -147,7 +151,9 @@ struct Parser
         }
         else if(match({TokenType::HASH_DEFINE}))
         {
-            module->macros.emplace_back(parse_macro(std::move(attributes), is_exported));
+            auto macro = parse_macro(std::move(attributes), is_exported);
+            parse_attributes_after(&macro->attributes, &macro->error);
+            module->macros.emplace_back(std::move(macro));
         }
         else if(match({TokenType::CONST}))
         {
@@ -158,7 +164,9 @@ struct Parser
         }
         else if(match({TokenType::FUNC, TokenType::PROC}))
         {
-            module->functions.emplace_back(parse_function(std::move(attributes), is_exported));
+            auto function = parse_function(std::move(attributes), is_exported);
+            parse_attributes_after(&function.attributes, &function.syntax_error);
+            module->functions.emplace_back(std::move(function));
         }
         else if(check(TokenType::LET) || check(TokenType::VAR))
         {
@@ -175,10 +183,25 @@ struct Parser
     void
     add_if_ok(std::vector<T>* declarations, T declaration)
     {
-        if(take_scan_error().has_value() == false)
+        std::optional<std::string> error;
+        parse_attributes_after(get_attributes(&declaration), &error);
+        if(take_scan_error().has_value() == false && error.has_value() == false)
         {
             declarations->emplace_back(std::move(declaration));
         }
+    }
+
+    template<typename T>
+    static std::vector<Attribute>*
+    get_attributes(T* declaration)
+    {
+        return &declaration->attributes;
+    }
+
+    static std::vector<Attribute>*
+    get_attributes(ConstDeclaration* declaration)
+    {
+        return &declaration->variable->attributes;
     }
 
     /// Returns the first scan error in what is parsed so far, and forgets all of them.
@@ -358,6 +381,10 @@ struct Parser
         {
             report(x.offset, fmt::format("'{}' is in a trait, so it can't have a body", x.name));
         }
+        if(x.attributes.empty() == false)
+        {
+            report(x.attributes[0].offset, "Attributes can't be used in a trait");
+        }
         if(x.hints.empty() == false)
         {
             report(x.hints[0].offset, "State hints can't be used in a trait");
@@ -412,6 +439,7 @@ struct Parser
             }
             ret = parse_function(std::move(attributes), false, true);
             ret->is_static = is_static;
+            parse_attributes_after(&ret->attributes, &ret->syntax_error);
         }
         catch(const ParseError&)
         {
@@ -421,6 +449,7 @@ struct Parser
                 throw;
             }
             current = *end;
+            skip_attributes_after();
             take_scan_error();
         }
         scan_errors.insert(scan_errors.begin(), field_errors.begin(), field_errors.end());
@@ -960,13 +989,72 @@ struct Parser
         std::vector<Attribute> ret;
         while(match({TokenType::LEFT_BRACKET}))
         {
-            do
-            {
-                ret.emplace_back(parse_attribute());
-            } while(match({TokenType::COMMA}));
-            consume(TokenType::RIGHT_BRACKET, "Expected ']' after attribute");
+            parse_attribute_list(&ret);
         }
         return ret;
+    }
+
+    /// The part after the [
+    void
+    parse_attribute_list(std::vector<Attribute>* attributes)
+    {
+        do
+        {
+            attributes->emplace_back(parse_attribute());
+        } while(match({TokenType::COMMA}));
+        consume(TokenType::RIGHT_BRACKET, "Expected ']' after attribute");
+    }
+
+    static constexpr auto wrong_attribute_message = "#attribute has to be directly after a declaration that can have attributes";
+
+    /// `#attribute [...]` after a declaration is the same as `[...]` before it. There is only one list after each #attribute,
+    /// since the next one belongs to the next declaration. If something is wrong then it is added to syntax_error.
+    void
+    parse_attributes_after(std::vector<Attribute>* attributes, std::optional<std::string>* syntax_error)
+    {
+        const auto add_error = [syntax_error](const std::optional<std::string>& message)
+        {
+            if(syntax_error->has_value() == false) { *syntax_error = message; }
+        };
+        while(match({TokenType::HASH_ATTRIBUTE}))
+        {
+            try
+            {
+                consume(TokenType::LEFT_BRACKET, "Expected '[' after #attribute");
+                parse_attribute_list(attributes);
+            }
+            catch(const ParseError&)
+            {
+                add_error(last_error);
+                skip_attribute_list();
+            }
+            add_error(take_scan_error());
+        }
+    }
+
+    void
+    skip_attributes_after()
+    {
+        while(match({TokenType::HASH_ATTRIBUTE}))
+        {
+            skip_attribute_list();
+        }
+    }
+
+    /// Continue after the ], or before something that can't be in the list
+    void
+    skip_attribute_list()
+    {
+        while(match({TokenType::RIGHT_BRACKET}) == false)
+        {
+            const auto is_argument = check(TokenType::TYPE) && current + 1 < tokens.size() && tokens[current + 1].type == TokenType::COLON;
+            const auto is_after = check(TokenType::SEMICOLON) || check(TokenType::RIGHT_BRACE) || check(TokenType::HASH_ATTRIBUTE);
+            if(is_after || (is_argument == false && is_at_declaration_or_end()))
+            {
+                return;
+            }
+            advance();
+        }
     }
 
     Attribute
@@ -1498,16 +1586,53 @@ struct Parser
         );
     }
 
+    std::shared_ptr<Statement>
+    make_error_statement(const std::string& message)
+    {
+        return std::make_shared<ErrorStatement>(previous_offset(), new_stmt(), message);
+    }
+
+    /// The variable and the attributes after it
+    std::shared_ptr<Statement>
+    parse_local_variable(std::vector<Attribute> attributes, VariableKind kind)
+    {
+        auto ret = parse_var_declaration(std::move(attributes), kind);
+        std::optional<std::string> error;
+        parse_attributes_after(&ret->attributes, &error);
+        if(error) { return make_error_statement(*error); }
+        return ret;
+    }
+
+    /// Adds a type to the function, and returns null if it is ok
+    template<typename T>
+    std::shared_ptr<Statement>
+    add_local_type(std::vector<T>* types, T type)
+    {
+        check_is_not_generic(type.type_parameters);
+        std::optional<std::string> error;
+        parse_attributes_after(&type.attributes, &error);
+        types->emplace_back(std::move(type));
+        if(error) { return make_error_statement(*error); }
+        return nullptr;
+    }
+
     /// Returns null if it was a struct or union, those belong to the function
     std::shared_ptr<Statement>
     parse_statement_or_declaration()
     {
+        if(check(TokenType::HASH_ATTRIBUTE))
+        {
+            error(peek().offset, wrong_attribute_message);
+            skip_attributes_after();
+            return make_error_statement(last_error);
+        }
+
         auto attributes = parse_attributes();
         const auto has_attributes = attributes.empty() == false;
 
-        if(match({TokenType::VAR})) { return parse_var_declaration(std::move(attributes), VariableKind::var_variable); }
-        if(match({TokenType::LET})) { return parse_var_declaration(std::move(attributes), VariableKind::let_variable); }
-        if(match({TokenType::CONST})) { return parse_var_declaration(std::move(attributes), VariableKind::const_variable); }
+        if(match({TokenType::VAR})) { return parse_local_variable(std::move(attributes), VariableKind::var_variable); }
+        if(match({TokenType::LET})) { return parse_local_variable(std::move(attributes), VariableKind::let_variable); }
+        if(match({TokenType::CONST})) { return parse_local_variable(std::move(attributes), VariableKind::const_variable); }
 
         if(macro_level != MacroLevel::none && (check(TokenType::STRUCT) || check(TokenType::ENUM) || check(TokenType::TYPE) || check(TokenType::ALIAS)))
         {
@@ -1517,24 +1642,15 @@ struct Parser
         }
         if(match({TokenType::STRUCT}))
         {
-            auto structure = parse_struct(std::move(attributes), false);
-            check_is_not_generic(structure.type_parameters);
-            local_structs.emplace_back(std::move(structure));
-            return nullptr;
+            return add_local_type(&local_structs, parse_struct(std::move(attributes), false));
         }
         if(match({TokenType::ENUM}))
         {
-            auto onion = parse_union(std::move(attributes), false);
-            check_is_not_generic(onion.type_parameters);
-            local_unions.emplace_back(std::move(onion));
-            return nullptr;
+            return add_local_type(&local_unions, parse_union(std::move(attributes), false));
         }
         if(match({TokenType::TYPE, TokenType::ALIAS}))
         {
-            auto definition = parse_typedef(std::move(attributes), false);
-            check_is_not_generic(definition.type_parameters);
-            local_typedefs.emplace_back(std::move(definition));
-            return nullptr;
+            return add_local_type(&local_typedefs, parse_typedef(std::move(attributes), false));
         }
 
         if(has_attributes)
@@ -1838,6 +1954,7 @@ struct Parser
             {
                 auto message = last_error;
                 synchronize_to_statement();
+                skip_attributes_after();
                 message = take_scan_error().value_or(message);
                 statements.emplace_back(std::make_shared<ErrorStatement>(previous_offset(), new_stmt(), std::move(message)));
             }
@@ -2375,6 +2492,7 @@ struct Parser
         auto value = parse_value_in_format();
         const auto& offset = value->offset;
         auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
+        std::erase(source, '\r');
         auto ret = FormatValue{std::move(value), std::move(source), "", peek().offset, {}, {}};
         if(match({TokenType::FORMAT_COLON}))
         {
@@ -2612,6 +2730,11 @@ struct Parser
         // the declaration may start with attributes
         while(is_at_declaration_or_end() == false && check(TokenType::LEFT_BRACKET) == false)
         {
+            if(check(TokenType::HASH_ATTRIBUTE))
+            {
+                skip_attributes_after();
+                continue;
+            }
             advance();
         }
         last_synchronize = current;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <charconv>
+#include <optional>
 #include <unordered_map>
 
 #include <fmt/format.h>
@@ -73,6 +74,7 @@ keyword_or_identifier(std::string_view str)
         {"while", TokenType::WHILE},
         {"with", TokenType::WITH},
         {"#as", TokenType::HASH_AS},
+        {"#attribute", TokenType::HASH_ATTRIBUTE},
         {"#auto", TokenType::HASH_AUTO},
         {"#base", TokenType::HASH_BASE},
         {"#array", TokenType::HASH_ARRAY},
@@ -90,6 +92,45 @@ keyword_or_identifier(std::string_view str)
 
     const auto found = keywords.find(str);
     return found != keywords.end() ? found->second : TokenType::IDENTIFIER;
+}
+
+
+/// How a string starts and ends
+struct Quote
+{
+    std::string_view text; // the same quote 1 or 3 times
+    bool is_raw; // no escape sequences
+
+    bool is_multiline() const { return text.size() == 3; }
+};
+
+
+/// The letters before a string
+struct StringPrefix
+{
+    std::size_t size = 0;
+    bool is_raw = false;
+    bool is_format = false;
+    bool is_template = false;
+};
+
+
+/// Returns nullopt if it isn't a string with a prefix. The r can be both before and after the f or t.
+std::optional<StringPrefix>
+find_string_prefix(std::string_view source)
+{
+    StringPrefix ret;
+    for(const char c: source.substr(0, 3))
+    {
+        const auto is_first_format = ret.is_format == false && ret.is_template == false;
+        if((c == '"' || c == '\'') && ret.size > 0) { return ret; }
+        else if(c == 'r' && ret.is_raw == false) { ret.is_raw = true; }
+        else if(c == 'f' && is_first_format) { ret.is_format = true; }
+        else if(c == 't' && is_first_format) { ret.is_template = true; }
+        else { return std::nullopt; }
+        ret.size += 1;
+    }
+    return std::nullopt;
 }
 
 
@@ -223,7 +264,7 @@ struct Scanner
 
         // string literal
         case '"': case '\'':
-            scan_string(first_char);
+            scan_string(scan_quote(false));
             break;
 
         default:
@@ -231,9 +272,12 @@ struct Scanner
             {
                 scan_number();
             }
-            else if((first_char == 'f' || first_char == 't') && (peek() == '"' || peek() == '\''))
+            else if(const auto prefix = find_string_prefix(source.substr(start)))
             {
-                scan_format(first_char == 't');
+                current = start + prefix->size + 1;
+                const auto quote = scan_quote(prefix->is_raw);
+                if(prefix->is_format || prefix->is_template) { scan_format(prefix->is_template, quote); }
+                else { scan_string(quote); }
             }
             else if(is_alpha_char(first_char))
             {
@@ -307,24 +351,67 @@ struct Scanner
         add_token(type, value);
     }
 
+    /// The first character is already consumed. Returns what ends the string: the same quote, or 3 of them if it can have several lines.
+    Quote
+    scan_quote(bool is_raw)
+    {
+        const auto quote_start = current - 1;
+        const auto quote = source[quote_start];
+        if(peek() == quote && peek_next() == quote)
+        {
+            current += 2;
+        }
+        return {source.substr(quote_start, current - quote_start), is_raw};
+    }
+
+    bool
+    is_at_quote(const Quote& quote) const
+    {
+        return source.substr(current).starts_with(quote.text);
+    }
+
+    bool
+    match_quote(const Quote& quote)
+    {
+        if(is_at_quote(quote) == false)
+        {
+            return false;
+        }
+        current += quote.text.size();
+        return true;
+    }
+
+    bool
+    is_at_end_of_line_or_file(const Quote& quote) const
+    {
+        return is_at_end() || (quote.is_multiline() == false && peek() == '\n');
+    }
+
     void
-    scan_string(char end_char)
+    report_unterminated(std::size_t string_start, const Quote& quote)
+    {
+        if(quote.is_multiline() == false)
+        {
+            report_error(Offset{file, string_start, current}, "Unterminated string");
+            return;
+        }
+        const auto quote_end = source.find(quote.text, string_start) + quote.text.size();
+        report_error(Offset{file, string_start, quote_end}, fmt::format("Unterminated string, there is no {} that ends it", quote.text));
+    }
+
+    void
+    scan_string(const Quote& quote)
     {
         std::string value;
 
-        while(true)
+        while(match_quote(quote) == false)
         {
-            if(is_at_end() || peek() == '\n')
+            if(is_at_end_of_line_or_file(quote))
             {
-                report_error("Unterminated string");
+                report_unterminated(start, quote);
                 return;
             }
-
-            if(match(end_char))
-            {
-                break;
-            }
-            scan_character(&value);
+            scan_character(&value, quote);
         }
 
         add_token(TokenType::STRING, std::move(value));
@@ -332,10 +419,35 @@ struct Scanner
 
     /// A single character in a string, or a escape sequence
     void
-    scan_character(std::string* value)
+    scan_character(std::string* value, const Quote& quote)
     {
         const auto char_start = current;
         const auto c = advance();
+        if(quote.is_multiline())
+        {
+            // a new line is the same in all files
+            if(c == '\r' && peek() == '\n')
+            {
+                return;
+            }
+            // a \ last on the line joins it with the next
+            if(quote.is_raw == false && c == '\\' && (peek() == '\n' || (peek() == '\r' && peek_next() == '\n')))
+            {
+                match('\r');
+                match('\n');
+                return;
+            }
+        }
+        if(quote.is_raw)
+        {
+            // the string can't end after a \, but it is still a part of it
+            *value += c;
+            if(c == '\\' && (peek() == '\\' || peek() == quote.text[0]))
+            {
+                *value += advance();
+            }
+            return;
+        }
         if(c != '\\' || is_at_end() || peek() == '\n')
         {
             *value += c;
@@ -361,51 +473,58 @@ struct Scanner
 
     /// The tokens are always complete, even if there is a error. Then the ones that are missing are empty.
     void
-    scan_format(bool is_template)
+    scan_format(bool is_template, const Quote& quote)
     {
         const auto string_start = start;
-        const auto end_char = advance();
         add_token(TokenType::FORMAT_START, is_template);
 
         while(true)
         {
-            scan_format_text(end_char, false);
+            scan_format_text(quote, false);
             start = current;
-            if(match(end_char))
+            if(match_quote(quote))
             {
                 break;
             }
             if(peek() != '{')
             {
-                report_error(Offset{file, string_start, current}, "Unterminated string");
+                report_unterminated(string_start, quote);
                 break;
             }
-            if(scan_format_value(end_char) == false)
+            if(scan_format_value(quote) == false)
             {
                 start = current;
                 add_token(TokenType::FORMAT_TEXT, std::string{});
-                match(end_char);
+                match_quote(quote);
                 break;
             }
         }
         add_token(TokenType::FORMAT_END);
     }
 
-    /// Is this the last quote on the line? Then it is the end of the string and not a string in the value.
+    /// Is this the end of the string, and not a string in the value? For a single quote it is if it's the last on the line.
     bool
-    is_last_on_line(char quote) const
+    is_end_of_format(const Quote& quote) const
     {
+        if(is_at_end_of_line_or_file(quote))
+        {
+            return true;
+        }
+        if(quote.is_multiline())
+        {
+            return is_at_quote(quote);
+        }
         const auto line = source.substr(current, source.find('\n', current) - current);
-        return peek() == quote && line.find(quote, 1) == std::string_view::npos;
+        return is_at_quote(quote) && line.find(quote.text, 1) == std::string_view::npos;
     }
 
     /// Ends at a value, the end of the string or the end of the format after a :
     void
-    scan_format_text(char end_char, bool is_after_colon)
+    scan_format_text(const Quote& quote, bool is_after_colon)
     {
         start = current;
         std::string text;
-        while(is_at_end() == false && peek() != '\n' && peek() != end_char)
+        while(is_at_end_of_line_or_file(quote) == false && is_at_quote(quote) == false)
         {
             const auto c = peek();
             if(is_after_colon && (c == '{' || c == '}')) { break; }
@@ -416,14 +535,14 @@ struct Scanner
                 if(is_escaped == false) { report_error(Offset{file, current, current + 1}, "Write }} to get a } in the string"); }
                 else { advance(); }
             }
-            scan_character(&text);
+            scan_character(&text, quote);
         }
         add_token(TokenType::FORMAT_TEXT, std::move(text));
     }
 
     /// `{value}` or `{value:format}`. Returns false if the end is missing, that is already reported.
     bool
-    scan_format_value(char end_char)
+    scan_format_value(const Quote& quote)
     {
         const auto value_start = current;
         const auto old_errors = result.errors;
@@ -445,9 +564,9 @@ struct Scanner
         std::vector<TokenType> open;
         while(true)
         {
-            while(peek() == ' ' || peek() == '\t' || peek() == '\r') { advance(); }
+            while(peek() == ' ' || peek() == '\t' || peek() == '\r' || (quote.is_multiline() && peek() == '\n')) { advance(); }
             start = current;
-            if(is_at_end() || peek() == '\n' || is_last_on_line(end_char)) { return fail(); }
+            if(is_end_of_format(quote)) { return fail(); }
             if(peek() == ':' && open.empty()) { break; }
             if(peek() == '}' && std::find(open.begin(), open.end(), TokenType::LEFT_BRACE) == open.end()) { break; }
 
@@ -472,10 +591,10 @@ struct Scanner
             add_token(TokenType::FORMAT_COLON);
             while(true)
             {
-                scan_format_text(end_char, true);
+                scan_format_text(quote, true);
                 if(peek() == '}') { break; }
                 if(peek() != '{') { return fail(); }
-                if(scan_format_value(end_char) == false)
+                if(scan_format_value(quote) == false)
                 {
                     start = current;
                     add_token(TokenType::FORMAT_TEXT, std::string{});

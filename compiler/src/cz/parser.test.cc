@@ -492,3 +492,20 @@ TEST_CASE("parser format", "[parser]")
     CHECK(StringEq(parsed.errors, {}));
     CHECK(StringEq(parsed.ast, "(module (import template) (func f (params) ({} (let a (f \"\")) (let b (f \"{a} \" ({} (+ (get a) 1) \">5\") \"\" ({} (call (get g) f:1)) \"\")) (let c (+ (t \"\" ({} (. (new S (x 1)) x) \"any {} {}!\" (get a) (get b)) \"\") (f \"\" ({} \"}\") \"\"))))))"));
 }
+
+TEST_CASE("parser attributes after", "[parser]")
+{
+    // the same as before
+    CHECK(StringEq(parse("export func a(): int; #attribute [cpp(code: '''1''')] #attribute [unused, b] [c] func d() { } #attribute [unused] struct E { [f] func g(); #attribute [h] x: int; } #attribute [i] trait J { } #attribute [k] const l = 1; #attribute [m]").errors, {}));
+    CHECK(StringEq(parse("func f() { let a = 1; #attribute [unused] [unused] var b = 2; struct C { } #attribute [unused] type D = int; #attribute [unused] enum union E { } #attribute [unused] }").errors, {}));
+
+    CHECK(StringEq(parse("#attribute [a] func f() { }").errors, {"main.cz:1:1 #attribute has to be directly after a declaration that can have attributes"}));
+    CHECK(StringEq(parse("from a import b; #attribute [unused] func f() { }").errors, {"main.cz:1:18 #attribute has to be directly after a declaration that can have attributes"}));
+    CHECK(StringEq(parse("func f() { a = 1; #attribute [unused] b = ; #attribute [unused] c = ; }").errors, {"main.cz:1:19 #attribute has to be directly after a declaration that can have attributes", "main.cz:1:43 Expected expression but found ';'", "main.cz:1:69 Expected expression but found ';'"}));
+    CHECK(StringEq(parse("func f(: int; #attribute [cpp(type: 1)] func g(): int { return ; } #attribute [a] func h( { }").errors, {"main.cz:1:8 Expected parameter name but found ':'", "main.cz:1:91 Expected parameter name but found '{'"}));
+    CHECK(StringEq(parse("func f(); #attribute a func g(); #attribute [1] func h(); #attribute [cpp(type: a)] func i(").errors, {"main.cz:1:22 Expected '[' after #attribute but found 'a'", "main.cz:1:46 Expected attribute name but found '1'", "main.cz:1:81 Expected a string, number or bool but found 'a'", "main.cz:1:92 Expected parameter name but found end of file"}));
+    CHECK(StringEq(parse("struct A { func f(: int; #attribute [a] func g(); #attribute [1, b] func h(; } #attribute [b] func i(").errors, {"main.cz:1:19 Expected parameter name but found ':'", "main.cz:1:63 Expected attribute name but found '1'", "main.cz:1:76 Expected parameter name but found ';'", "main.cz:1:102 Expected parameter name but found end of file"}));
+    CHECK(StringEq(parse("struct A { #attribute [a] x: int; }").errors, {"main.cz:1:12 Expected field name but found '#attribute'"}));
+    CHECK(StringEq(parse("struct A { x: int; #attribute [a] }").errors, {"main.cz:1:20 Expected field name but found '#attribute'"}));
+    CHECK(StringEq(parse("trait A { func f(); #attribute [a] func g(); }").errors, {"main.cz:1:33 Attributes can't be used in a trait"}));
+}

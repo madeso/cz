@@ -1,8 +1,34 @@
 ---
-title: 'String formatting'
-summary: '`f"{name:>10}"` and `t"{name}"`'
+title: 'Strings and formatting'
+summary: '`f"{name:>10}"` and `t"{name}"`, and `"""` for several lines, `r"\d"` without escape sequences'
 weight: 35
 ---
+
+## Strings
+
+A string starts and ends with `"` or `'`, there is no difference between them. Use three of them for a string with several lines, like in python:
+
+```c
+func help(): string
+{
+    return """\
+usage: "program" [options]
+    --help    show this
+""";
+}
+```
+
+Everything between the quotes is a part of the string, also the indentation and the first new line. A `\` last on a line removes the new line after it. `\n`, `\t` and the other escape sequences work as usual.
+
+With a `r` before the string there are no escape sequences, so a `\` is only a `\`. It can be used together with the `f` and `t` below, like `rf"C:\{folder}"`:
+
+```c
+func pattern(): string { return r"\d+\.\d+"; }
+```
+
+As in python, a `\"` doesn't end the string but both characters are a part of it. So a raw string can't end with a single `\`.
+
+## Values in strings
 
 Put a `f` before a string to insert values in it. Anything can be written inside of `{}`, also strings with the same quotes. Write `{{` and `}}` to get `{` and `}`.
 
