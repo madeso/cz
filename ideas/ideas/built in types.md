@@ -64,5 +64,6 @@ squares[4] = 16;
 - The same key twice in a dictionary is a error, if they are literals.
 - `for(array each value)` and `for(dictionary each key, value)` loop over the values. `each` is only a keyword there, so it can still be used as a name. The C++ type needs `begin` and `end`, and `first` and `second` in the values of a dictionary.
 - `for(a each value)` also works for a regular struct with `func size(): int` and `func get(index: int)`. `size` is only called once, since the struct can't be changed inside of the loop. If `get` returns something that owns something, then the loop owns it and has to move or free it each time.
+- A struct with `proc mut next()` also works, see {{<link "Sequence-oriented programming.md">}}.
 - The values can own something, as in `Array<int&>`. The array then owns everything in it: it can't be copied, and has to be moved, or emptied with `for(move array each value)` where each value has to be moved or freed. `array[0]` can be looked at but not moved, since the compiler doesn't know which values that are left.
 - The compiler can't see what the C++ code does with values that own something. A function that throws away values should be marked with `[owns_nothing]`, like `clear` and `set` in the standard library, and a function that keeps a value should have a `move` parameter and use `std::move`.

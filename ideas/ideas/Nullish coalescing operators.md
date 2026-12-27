@@ -51,7 +51,7 @@ struct Setting: Nullish
 }
 ```
 
-- `get` is only called when `has_value` has returned `true`. With {{<link "state-hints.md">}} on them this is checked too, like for the `Optional<T>` in `samples/12_optional`.
+- `get` is only called when `has_value` has returned `true`. With {{<link "state-hints.md">}} on them this is checked too, like for the `Optional<T>` in the standard library.
 - `get` returns `#auto` in the trait, which means that it can be any type. For a `Optional<int&>` it is a `int*`, since the struct still owns it.
 - The right side of `??` has the same type as `get`, so `optional ?? other_optional` doesn't work.
 

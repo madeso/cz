@@ -99,6 +99,52 @@ func sum_range(): int
 }
 ```
 
+If the values aren't known until they are needed, then the struct can have a `next` instead. It returns a `Optional`, or a pointer, and the loop ends when that is empty. The loop uses a copy of the struct:
+
+```c
+from optional import Optional;
+
+struct Countdown
+{
+    left: int;
+
+    proc mut next(): Optional<int>
+    {
+        if(this.left == 0) { return Optional<int>.none(); }
+        this.left -= 1;
+        return Optional.of(this.left);
+    }
+}
+
+func sum_countdown(): int
+{
+    var ret = 0;
+    let countdown = Countdown{left: 4};
+    for(countdown each value) ret += value;
+    return ret; // 6
+}
+```
+
+The module `sequence` has functions for these, that only calculate the values that are used:
+
+```c
+from io import print;
+from array import Array;
+from sequence import sequence, count_from, filter, map, first, to_array, reduce;
+
+proc main()
+{
+    count_from(1) |> filter([](x) => x % 2 == 0) |> first(3) |> reduce(from: 0, [](sum, x) => sum + x) |> print(f"{$}\n"); // 12
+
+    let lengths = Array [1, 2, 3] |> sequence |> map([](x) => x * 2) |> to_array;
+    print(f"{lengths[2]}\n"); // 6
+
+    let wrong = Array [1, 2] |> map([](x: int) => x); // error: a array isn't a sequence
+}
+```
+
+See {{<link "Sequence-oriented programming.md">}}.
+
 The variables can't be changed, and neither can the container inside of the loop. Loop over the index, or a copy, to do that:
 
 ```c

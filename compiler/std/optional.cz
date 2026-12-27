@@ -1,3 +1,5 @@
+// A value that could be missing.
+
 from nullish import Nullish;
 
 // The compiler knows nothing about this type, everything is described with state hints.
@@ -7,6 +9,17 @@ export struct Optional<T>: Nullish
 
     // only for the other hints, when it is true data has to be a Value
     #imply_var {has: bool => .data == .Value;}
+
+    /// Without a value. The type needs to be written, like in Optional<int>.none().
+    static func none(): Optional<T>
+    {
+        return Optional<T>{data: .None{}};
+    }
+
+    static func of(move value: T): Optional<T>
+    {
+        return Optional<T>{data: .Value{value: move value}};
+    }
 
     func has_value(): bool
     #imply_result(return == true => has == true)

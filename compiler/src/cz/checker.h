@@ -72,7 +72,7 @@ struct SwitchInfo
     std::vector<SwitchCaseInfo> cases;
 };
 
-/// A loop over all values in a #array or #dictionary, or in a struct with `size` and `get`
+/// A loop over all values in a #array or #dictionary, or in a struct with `size` and `get` or with `next`
 struct LoopInfo
 {
     const StructInfo* structure;
@@ -81,8 +81,12 @@ struct LoopInfo
 
     // null for a #array or #dictionary
     const FunctionInfo* size = nullptr;
-    const FunctionInfo* get = nullptr;
-    Type value = {}; // from get
+    const FunctionInfo* get = nullptr; // called on what next returns if there is a next
+    Type value = {}; // from get, or what next returns if that is a pointer
+
+    // only if there is no size
+    const FunctionInfo* next = nullptr;
+    const FunctionInfo* has_value = nullptr; // null if next returns a pointer
 };
 
 /// A struct that is used as a union

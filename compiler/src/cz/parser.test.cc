@@ -104,7 +104,12 @@ TEST_CASE("parser pipeline", "[parser]")
 {
     CHECK(StringEq(parse_body("let a = b |> c($, 1) |> $ + 2;"), "(let a (|> (|> (get b) (call (get c) $ 1)) (+ $ 2)))"));
     CHECK(StringEq(parse_body("a || b |> c;"), "(expr (|> (|| (get a) (get b)) (call (get c) $)))"));
-    CHECK(StringEq(parse_body("a |> b(1 |> $.c);"), "(expr (|> (get a) (call (get b) (|> 1 (. $ c)))))"));
+    CHECK(StringEq(parse_body("a |> b(1 |> $.c);"), "(expr (|> (get a) (call (get b) $ (|> 1 (. $ c)))))"));
+    // the value is the first argument if $ isn't used
+    CHECK(StringEq(parse_body("a |> b; a |> b(); a |> b($);"), "(expr (|> (get a) (call (get b) $))) (expr (|> (get a) (call (get b) $))) (expr (|> (get a) (call (get b) $)))"));
+    CHECK(StringEq(parse_body("a |> b(1, c: 2) |> d.e(3) |> d.f |> .g(4) |> h(1)(2) |> i($ + 1) |> j(k($)) |> l(f\"{$}\");"), "(expr (|> (|> (|> (|> (|> (|> (|> (|> (get a) (call (get b) $ 1 c:2)) (call (. (get d) e) $ 3)) (call (. (get d) f) $)) (.g $ 4)) (call (call (get h) 1) $ 2)) (call (get i) (+ $ 1))) (call (get j) (call (get k) $))) (call (get l) (f \"\" ({} $) \"\"))))"));
+    CHECK(StringEq(parse_body("a |> b($ |> c(1)) |> d(e |> $) |> f(1) + 2 |> (g(1)) |> h([](x) => x + $) |> i([x = $]() => x);"), "(expr (|> (|> (|> (|> (|> (|> (get a) (call (get b) (|> $ (call (get c) $ 1)))) (call (get d) $ (|> (get e) $))) (+ (call (get f) 1) 2)) (group (call (get g) 1))) (call (get h) $ (lambda [] (params x) (=> (return (+ (get x) $)))))) (call (get i) (lambda [x=$] (params) (=> (return (get x)))))))"));
+    CHECK(StringEq(parse_body("a |> b(1 switch { #case $ == 1 => 2, default => 3 }) |> b(1 switch { default => $ });"), "(expr (|> (|> (get a) (call (get b) $ (value (switch 1 (#case (== $ 1) (=> 2)) (default (=> 3)))))) (call (get b) (value (switch 1 (default (=> $)))))))"));
     CHECK(StringEq(parse_body("a |> ;"), "main.cz:1:16 Expected expression but found ';'\n"));
 }
 

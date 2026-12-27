@@ -53,7 +53,7 @@ See {{<link "required argument names.md">}}.
 
 ## Pipelines
 
-`|>` sends a value to the next step, where it is called `$`. If the step is only the name of a function then the value is the argument:
+`|>` sends a value to the next step, where it is called `$`. If `$` isn't used and the step is a function or a call, then the value is the first argument:
 
 ```c
 func double(value: int): int { return value * 2; }
@@ -62,6 +62,12 @@ proc pipeline()
 {
     // the same as print(string_from_int(double(20) + 1) + "\n")
     20 |> double |> string_from_int($ + 1) |> print($ + "\n");
+
+    // these are the same
+    let a = 20 |> double;
+    let b = 20 |> double();
+    let c = 20 |> double($);
+    _ = a + b + c;
 }
 ```
 

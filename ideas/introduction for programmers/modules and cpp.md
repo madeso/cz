@@ -43,6 +43,8 @@ There are only a few modules in the standard library:
 | `array` | `Array` |
 | `dictionary` | `Dictionary` |
 | `nullish` | `Nullish`, the trait for `??` and `?.` |
+| `optional` | `Optional`, a value that could be missing |
+| `sequence` | `range`, `map`, `filter` and other functions for pipelines |
 
 See {{<link "no include files.md">}}.
 

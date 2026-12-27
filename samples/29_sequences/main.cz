@@ -1,0 +1,111 @@
+from io import print;
+from array import Array;
+from memory import new, free;
+from optional import Optional;
+from sequence import range, count_from, sequence, view, map, filter, first, first_while, skip, zip, flat_map, sort, to_array, reduce, count, any, find, group, for_each;
+
+struct Person
+{
+    name: string;
+    age: int;
+}
+
+// Everything with next is a sequence
+struct Fibonacci
+{
+    current: int;
+    after: int;
+
+    proc mut next(): Optional<int>
+    {
+        let ret = this.current;
+        this.current = this.after;
+        this.after += ret;
+        return Optional.of(ret);
+    }
+}
+
+proc show(value: int)
+{
+    print(f"{value} ");
+}
+
+// Nothing outside of the function is changed, so this can be a func
+func sum_of_squares(end: int): int
+{
+    var ret = 0;
+    for(range(1, to: end) |> map([](x) => x * x) each square)
+    {
+        ret += square;
+    }
+    return ret;
+}
+
+proc main()
+{
+    // nothing is calculated until it is needed, so it is fine that this never ends
+    count_from(1)
+        |> filter([](x) => x % 2 == 0)
+        |> map([](x) => x * x)
+        |> first(4)
+        |> for_each(show);
+    print("\n");
+
+    let fibonacci = Fibonacci{current: 0, after: 1};
+    for(fibonacci each x)
+    {
+        if(x > 50) { break; }
+        show(x);
+    }
+    print("\n");
+
+    // the loop used a copy, so it starts from the beginning
+    fibonacci |> skip(5) |> first_while([](x) => x < 100) |> for_each(show);
+    print("\n");
+
+    print(f"{sum_of_squares(4)} {range(0, to: 10) |> count} {range(0, to: 10) |> any([](x) => x == 10)}\n");
+
+    let people = Array
+    [
+        Person{name: "Ann", age: 30},
+        Person{name: "Bo", age: 20},
+        Person{name: "Cy", age: 30},
+        Person{name: "Di", age: 20}
+    ];
+
+    for(people |> sequence |> sort(by: [](a, b) => a.age < b.age) each person)
+    {
+        print(person.name + " ");
+    }
+    print("\n");
+
+    for(people |> sequence |> group(by: [](x) => x.age) each age, group)
+    {
+        let names = group |> sequence |> reduce(from: "", [](result, x) => result + " " + x.name);
+        print(f"{age}:{names}\n");
+    }
+
+    // $ is only needed when the value isn't the first argument
+    people
+        |> sequence
+        |> zip(count_from(1))
+        |> map([](x) => f"{x.second}. {x.first.name}")
+        |> reduce(from: "", [](result, x) => result + x + "\n")
+        |> print;
+
+    let oldest = people |> sequence |> find([](x) => x.age > 40);
+    print((oldest?.name ?? "nobody") + "\n");
+
+    let triangle = range(1, to: 4) |> flat_map([](x) => range(0, to: x)) |> to_array;
+    for(triangle each x) { show(x); }
+    print("\n");
+
+    // the array owns the people, and the sequence only looks at them
+    let owned = Array [new(Person{name: "Ed", age: 50}), new(Person{name: "Flo", age: 40})];
+    for(owned |> view |> sort(by: [](a, b) => a.age < b.age) each person)
+    {
+        print(person.name + " ");
+    }
+    print("\n");
+    for(move owned each person) { free(move person); }
+}

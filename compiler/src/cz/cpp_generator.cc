@@ -1098,12 +1098,54 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.end();
     }
 
+    /// The container is a copy, since next changes it
+    void
+    generate_loop_with_next(const ForEachStatement& x, const LoopInfo& info, const std::string& container, std::size_t id)
+    {
+        const auto item = fmt::format("cz_item_{}", id);
+        const auto& item_type = info.next->return_type;
+        const auto generate_call_to = [&](const FunctionInfo& function, const StructInfo& structure, const std::string& object)
+        {
+            return fmt::format("{}::{}({}{})", namespace_name(function.module_name), function_name(function), object, generate_path(structure.find_extended_path(function.structure)));
+        };
+
+        out.begin();
+        out.line(fmt::format("{} {} = {};", type_name(type_from_struct(info.structure)), container, generate(*x.container)));
+        out.line("while(true)");
+        out.begin();
+        const auto is_missing =
+            info.has_value != nullptr ? generate_call_to(*info.has_value, *item_type.structure, item) + " == false" :
+            dangling == DanglingPointers::stop && item_type.is_view() ? fmt::format("{}::cz_is_null({})", namespace_name(name), item) :
+            item + " == nullptr";
+        out.line(fmt::format("{}{} {} = {};", item_type.is_owner() ? "" : "const ", type_name(item_type), item, generate_call_to(*info.next, *info.structure, container)));
+        out.line(fmt::format("if({}) {{ break; }}", is_missing));
+        if(const auto& variable = x.variables[0].name; variable != ignored_name)
+        {
+            out.line(fmt::format
+            (
+                "[[maybe_unused]] {}{} {} = {};",
+                info.value.is_owner() ? "" : "const ", type_name(info.value), cpp_name(variable),
+                info.get == nullptr ? (item_type.is_owner() ? fmt::format("std::move({})", item) : item) : generate_call_to(*info.get, *item_type.structure, item)
+            ));
+        }
+        loops.emplace_back();
+        generate_body(*x.body);
+        out.end();
+        loops.pop_back();
+        out.end();
+    }
+
     void
     on_foreach_statement(const ForEachStatement& x) override
     {
         const auto& info = code->loops.at(x.uid.value);
         const auto id = next_value_id++;
         const auto container = fmt::format("cz_loop_{}", id);
+        if(info.next != nullptr)
+        {
+            generate_loop_with_next(x, info, container, id);
+            return;
+        }
         if(info.get != nullptr)
         {
             generate_loop_with_get(x, info, container, id);

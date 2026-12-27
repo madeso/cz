@@ -805,6 +805,28 @@ TEST_CASE("generate each with size and get", "[generator]")
     CHECK(source.find("[[maybe_unused]] const std::int64_t x = cz_main::cz_method_A_get(cz_loop_") != std::string::npos);
 }
 
+TEST_CASE("generate each with next", "[generator]")
+{
+    const auto files = generate({{"main.cz",
+        "struct A { p: int*?; proc mut next(): int*? { let r = this.p; this.p = null; return r; } } func main() { let a = A{p: null}; for(a each x) { _ = *x; } }"
+    }});
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("cz_main::A cz_loop_0 = a;") != std::string::npos);
+    CHECK(source.find("cz_item_0 = cz_main::cz_method_A_next(cz_loop_0);") != std::string::npos);
+    CHECK(source.find("{ break; }") != std::string::npos);
+}
+
+TEST_CASE("generate static functions in generic types", "[generator]")
+{
+    // nothing else in C++ says that they are different
+    const auto files = generate({{"main.cz", "struct A<T> { static func f(): int { return 1; } x: T; } func main() { _ = A<int>.f() + A<string>.f(); }"}});
+    const auto source = find_file(files, "main.cpp");
+    CAPTURE(source);
+    CHECK(source.find("cz_static_A_f__i64()") != std::string::npos);
+    CHECK(source.find("cz_static_A_f__string()") != std::string::npos);
+}
+
 TEST_CASE("generate generic typedefs", "[generator]")
 {
     // they are the same type in C++, so the functions need different names

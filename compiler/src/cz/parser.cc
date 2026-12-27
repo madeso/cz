@@ -65,6 +65,7 @@ struct Parser
         Offset offset;
     };
     std::vector<ParsedName> used_variables; // everything that could be a variable, for functions that capture all they use
+    std::size_t placeholder_count = 0; // how many $ there are on the right side of the current |>
     std::optional<std::size_t> pipeline_step; // the first token of what is after the last |>
 
     u64 next_statement_uid = 0;
@@ -2066,7 +2067,9 @@ struct Parser
         if(kind == TokenType::HASH_CASE)
         {
             ret.kind = SwitchLabelKind::condition;
+            const auto old_count = placeholder_count;
             ret.value = parse_expression();
+            placeholder_count = old_count; // $ is the value of the switch
         }
         else if(kind == TokenType::CASE)
         {
@@ -2404,22 +2407,57 @@ struct Parser
         while(match({TokenType::PIPE}))
         {
             pipeline_step = current;
+            // the ones on the right side aren't for a pipeline around this
+            const auto old_count = std::exchange(placeholder_count, 0);
             auto right = parse_nullish();
+            const auto is_using_placeholder = std::exchange(placeholder_count, old_count) > 0;
             const auto offset = offset_start_end(left->offset, right->offset);
-
-            // `a |> f` is the same as `a |> f($)`
-            if(right->get_type() == ExpressionType::variable_expression || right->get_type() == ExpressionType::lambda_expression)
+            if(is_using_placeholder == false)
             {
-                const auto function = right->offset;
-                std::vector<Argument> arguments;
-                arguments.emplace_back(Argument{std::nullopt, std::nullopt, std::make_shared<PlaceholderExpression>(function, new_expr()), true});
-                right = std::make_shared<CallExpression>(function, new_expr(), std::move(right), std::move(arguments));
+                right = add_placeholder(std::move(right));
             }
 
             left = std::make_shared<PipelineExpression>(offset, new_expr(), std::move(left), std::move(right));
         }
 
         return left;
+    }
+
+    /// `a |> f` and `a |> f()` is the same as `a |> f($)`
+    std::shared_ptr<Expression>
+    add_placeholder(std::shared_ptr<Expression> right)
+    {
+        const auto function = right->offset;
+        const auto make_argument = [&](const Offset& offset)
+        {
+            return Argument{std::nullopt, std::nullopt, std::make_shared<PlaceholderExpression>(offset, new_expr()), true};
+        };
+        switch(right->get_type())
+        {
+        case ExpressionType::variable_expression:
+        case ExpressionType::getproperty_expression:
+        case ExpressionType::lambda_expression:
+            {
+                std::vector<Argument> arguments;
+                arguments.emplace_back(make_argument(function));
+                return std::make_shared<CallExpression>(function, new_expr(), std::move(right), std::move(arguments));
+            }
+        case ExpressionType::call_expression:
+            {
+                auto& call = static_cast<CallExpression&>(*right);
+                call.arguments.insert(call.arguments.begin(), make_argument(call.callee->offset));
+                return right;
+            }
+        case ExpressionType::unnamedcall_expression:
+            {
+                auto& call = static_cast<UnnamedCallExpression&>(*right);
+                call.arguments.insert(call.arguments.begin(), make_argument(function));
+                return right;
+            }
+        default:
+            // the checker reports that the value isn't used
+            return right;
+        }
     }
 
     using ParseFunction = std::shared_ptr<Expression> (Parser::*)();
@@ -2857,6 +2895,7 @@ struct Parser
 
         if(match({TokenType::DOLLAR}))
         {
+            placeholder_count += 1;
             return std::make_shared<PlaceholderExpression>(previous_offset(), new_expr());
         }
 
@@ -2935,6 +2974,7 @@ struct Parser
         }
 
         const auto head = offset_start_end(start, previous_offset());
+        const auto old_count = placeholder_count;
         function->is_lambda = true;
         function->name = lambda_name(captures, *function);
         function->offset = head;
@@ -2960,6 +3000,7 @@ struct Parser
             advance();
             function->body = parse_block_to_statements();
         }
+        placeholder_count = old_count; // $ from the outside can't be used in the function
 
         if(all)
         {

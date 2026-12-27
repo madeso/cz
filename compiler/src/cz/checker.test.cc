@@ -986,8 +986,8 @@ TEST_CASE("checker pipeline", "[checker]")
 
     CHECK(StringEq(check_pipeline("let a = $;"), {"main.cz:4:9 $ can only be used on the right side of |> and in a #case"}));
     CHECK(StringEq(check_pipeline("let a = $ |> add($, 1);"), {"main.cz:4:9 $ can only be used on the right side of |> and in a #case"}));
-    CHECK(StringEq(check_pipeline("let a = 1 |> add(1, 2);"),
-        {"main.cz:4:14 The right side of |> needs to use the value, write $ where it should be"}));
+    CHECK(StringEq(check_pipeline("let a: int = 1 |> add(2) |> add(3) |> add(4, $); let b = P{x: 1, y: 2} |> add($.x, 1); const c = 1 |> $ + 1;"), {}));
+    CHECK(StringEq(check_pipeline("let a = 1 |> add(1, 2); let b = 1 |> add(1) + 1; let c = 1 |> (add(1, 2)); let d = 1 |> add([](x: int) => $);"), {"main.cz:4:14 'add' needs 2 argument(s) but got 3", "main.cz:4:14 note: the value before |> is the first argument, write $ to use it somewhere else", "main.cz:4:38 'add' needs 2 argument(s) but got 1", "main.cz:4:38 The right side of |> needs to use the value, write $ where it should be", "main.cz:4:63 The right side of |> needs to use the value, write $ where it should be", "main.cz:4:107 $ can only be used on the right side of |> and in a #case"}));
     CHECK(StringEq(check_pipeline("nothing() |> add($, 1);"), {"main.cz:4:1 This doesn't return a value"}));
     CHECK(StringEq(check_pipeline("1 |> $ + 1;"), {"main.cz:4:1 This does nothing, only calls can be used as statements"}));
     CHECK(StringEq(check_pipeline("true |> add($, 1);"), {"main.cz:4:13 Expected i64 but found bool"}));
@@ -2144,11 +2144,11 @@ TEST_CASE("checker for each", "[checker]")
     const std::string empty = " for(move a each p) free(move p);";
     const Wrong wrong =
     {
-        {"for(1 each x) { _ = x; }", {"main.cz:2:19 Expected a #array, #dictionary or struct with size and get but found i64"}},
+        {"for(1 each x) { _ = x; }", {"main.cz:2:19 Expected a #array, #dictionary or struct with next, or with size and get but found i64"}},
         {"for(Array [1] each a, b) { _ = a + b; }", {"main.cz:2:34 A #array only has values, but got 2 names after each"}},
         {"for(Map {(1: 1)} each a) { _ = a; }", {"main.cz:2:37 Expected a key and a value after each but got 1 name(s), use _ for the ones that aren't needed"}},
         {"for(Array [1] each x) { x = 2; }", {"main.cz:2:39 Can't change 'x', it is only the value in the loop"}},
-        {"let a = new(Array [1]); for(a each x) { _ = x; } free(move a);", {"main.cz:2:43 Expected a #array, #dictionary or struct with size and get but found Array<i64>&", "main.cz:2:43 note: write *a to use what it points to"}},
+        {"let a = new(Array [1]); for(a each x) { _ = x; } free(move a);", {"main.cz:2:43 Expected a #array, #dictionary or struct with next, or with size and get but found Array<i64>&", "main.cz:2:43 note: write *a to use what it points to"}},
         {"var a = Array [1]; for(a each x) { a.add(x); }", {"main.cz:2:38 'a' is changed in the loop, so it can't be looped over", "main.cz:2:38 note: store a copy in a variable and loop over that"}},
         {"var a = Array [new(1)]; for(a each x) { a.add(new(*x)); }" + empty, {"main.cz:2:43 'a' is changed in the loop, so it can't be looped over", "main.cz:2:43 note: loop over the index instead, or write move a to own the values"}},
         {"let a = Array [new(1)]; for(a each p) free(move p);" + empty, {"main.cz:2:58 Can't move 'p', it is only the value in the loop"}},
@@ -2263,6 +2263,56 @@ TEST_CASE("checker traits", "[checker]")
         {"other.cz", "export trait A { func a(): int; } export func f<T: A>(t: T): int { return t.a(); }"}}).warnings, {"main.cz:1:19 The import 'A' is never used"}));
 }
 
+TEST_CASE("checker for each with next", "[checker]")
+{
+    const auto check = [](const std::string& code)
+    {
+        const std::string nullish = "export trait Nullish { func has_value(): bool; func get(): #auto; }";
+        const std::string memory =
+            "[cpp(code: \"\")] export func new<T>(move value: T): T& #imply_after(*return == value);"
+            "[cpp(code: \"\")] export func free<T>([owns_nothing] move pointer: T&?);";
+        const std::string start =
+            "from nullish import Nullish; from memory import new, free; [cpp(code: \";\")] proc print(s: string); "
+            "struct May<T>: Nullish { value: T; has: bool; func has_value(): bool { return this.has; } func get(): #auto #imply_require(this.has == true) { return this.value; } }\n"
+            "struct Up { at: int; proc mut next(): May<int> { this.at += 1; return May<int>{value: this.at, has: this.at < 5}; } } trait Sequence<T> { proc mut next(): May<T>; }\n"
+            "struct Map<S: Sequence<T>, T, R> { s: S; f: (x: T) => R; proc mut next(): May<R> { let x = this.s.next(); return May<R>{value: this.f(x.value), has: x.has}; } }\n";
+        return check_files({{"nullish.cz", nullish}, {"memory.cz", memory}, {"main.cz", start + code}}).errors;
+    };
+    const std::string ok[] =
+    {
+        // the loop changes a copy
+        "func main() { let a = Up{at: 1}; for(a each x) { let y: int = x; _ = y; } for(a each _) { break; } for(Up{at: 1} each x) { if(x == 2) { continue; } } }",
+        "func sum<S: Sequence<int>>(s: S): int { var r = 0; for(s each x) { r += x; } return r; } func main() { _ = Up{at: 1} |> sum; }",
+        "func map<S: Sequence<T>, T, R>(s: S, _ f: (x: T) => R): Map<S, T, R> { return Map<S, T, R>{s: s, f: f}; } func main() { for(Up{at: 1} |> map([](x) => \"a\") |> map([](x) => x + \"b\") each x) { let y: string = x; _ = y; } }",
+        "struct A #extend Up { } func main() { for(A{at: 1} each x) { _ = x; } }",
+        // a pointer, that the loop owns if it is a T&
+        "struct A { proc mut next(): int&? { return new(1); } } func main() { for(A{} each x) { let y = *x; free(move x); if(y == 1) { break; } } }",
+        "struct A { p: int*?; proc mut next(): int*? { let r = this.p; this.p = null; return r; } } func main() { let n = new(1); for(A{p: n} each x) { _ = *x; } free(move n); }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), std::vector<std::string>{}));
+    }
+    const Wrong wrong =
+    {
+        {"struct A { proc mut next(): int { return 1; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:4:67 Expected a #array, #dictionary or struct with next, or with size and get but found A", "main.cz:4:21 note: 'next()' needs to return a pointer that can be null or a struct with the trait Nullish, but it returns i64"}},
+        {"struct A { proc mut next() { } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:4:52 Expected a #array, #dictionary or struct with next, or with size and get but found A", "main.cz:4:21 note: 'next()' needs to return a pointer that can be null or a struct with the trait Nullish, but it returns nothing"}},
+        {"struct A { proc mut next(x: int): int*? { _ = x; return null; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:4:85 Expected a #array, #dictionary or struct with next, or with size and get but found A", "main.cz:4:85 note: there is no func 'next()' in A"}},
+        {"struct A { proc mut next(): May<int&> { return May<int&>{value: new(1), has: true}; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:4:107 Expected a #array, #dictionary or struct with next, or with size and get but found A", "main.cz:4:21 note: 'next()' returns May<i64&>, that could own something that would be lost"}},
+        {"struct A { proc mut next(): int&? { return new(1); } } func main() { for(A{} each x) { } for(A{} each _) { } }", {"main.cz:4:83 'x' could still own something at the end of its scope, move or free it first", "main.cz:4:103 i64& could own something that would be lost, give it a name and move or free it"}},
+        {"struct A { p: int&; proc mut next(): int*? { return null; } } func main() { let a = A{p: new(1)}; for(a each x) { _ = x; } for(A{p: new(2)} each x) { _ = x; } free(move a.p); }", {"main.cz:4:103 The loop uses a copy of 'a', and it can't be copied since it could own something", "main.cz:4:128 This A could own something that would be lost, store it in a variable first"}},
+        {"struct A { proc mut next(): int*? { print(\"\"); return null; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:4:83 func 'main' can't call proc 'A.next', since it affects more than its arguments", "main.cz:4:21 note: 'A.next' calls 'print'"}},
+        {"func main() { for(Up{at: 1} each a, b) { _ = a; } }", {"main.cz:4:34 Up only has values, but got 2 names after each"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+}
+
+
 TEST_CASE("checker for each with size and get", "[checker]")
 {
     CHECK(StringEq(check_traits("func f<T: ArrayLike<int>>(t: T): int { var r = 0; for(t each x) { r += x; } return r; } struct E #extend Range { } func main() { _ = f(Range{n: 1}); let e = E{n: 1}; for(e each x) { let y: int = x; _ = y; } for(Range{n: 2} each _) { break; } }"), {}));
@@ -2272,12 +2322,12 @@ TEST_CASE("checker for each with size and get", "[checker]")
 
     const Wrong wrong =
     {
-        {"func main() { for(Dolly{} each x) { _ = x; } }", {"main.cz:2:19 Expected a #array, #dictionary or struct with size and get but found Dolly", "main.cz:2:19 note: there is no func 'size()' in Dolly", "main.cz:2:19 note: there is no func 'get(_:)' in Dolly"}},
+        {"func main() { for(Dolly{} each x) { _ = x; } }", {"main.cz:2:19 Expected a #array, #dictionary or struct with next, or with size and get but found Dolly", "main.cz:2:19 note: there is no func 'size()' in Dolly", "main.cz:2:19 note: there is no func 'get(_:)' in Dolly"}},
         {"func main() { for(Range{n: 1} each a, b) { _ = a + b; } }", {"main.cz:2:36 Range only has values, but got 2 names after each"}},
-        {"struct A { proc size(): int { return 1; } func get(i: string) { _ = i; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:2:94 Expected a #array, #dictionary or struct with size and get but found A", "main.cz:2:17 note: 'size()' needs to be a func", "main.cz:2:48 note: 'get(_:)' needs to have i64 as the type of 'i'", "main.cz:2:48 note: 'get(_:)' needs to return a value"}},
-        {"struct A { func size(): bool { return true; } func get(at i: int): int { return i; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:2:106 Expected a #array, #dictionary or struct with size and get but found A", "main.cz:2:106 note: there is no func 'get(_:)' in A", "main.cz:2:17 note: 'size()' needs to return i64"}},
+        {"struct A { proc size(): int { return 1; } func get(i: string) { _ = i; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:2:94 Expected a #array, #dictionary or struct with next, or with size and get but found A", "main.cz:2:17 note: 'size()' needs to be a func", "main.cz:2:48 note: 'get(_:)' needs to have i64 as the type of 'i'", "main.cz:2:48 note: 'get(_:)' needs to return a value"}},
+        {"struct A { func size(): bool { return true; } func get(at i: int): int { return i; } } func main() { for(A{} each x) { _ = x; } }", {"main.cz:2:106 Expected a #array, #dictionary or struct with next, or with size and get but found A", "main.cz:2:106 note: there is no func 'get(_:)' in A", "main.cz:2:17 note: 'size()' needs to return i64"}},
         {"func main() { var r = Range{n: 1}; for(r each x) { r.n += x; } }", {"main.cz:2:40 'r' is changed in the loop, so it can't be looped over", "main.cz:2:40 note: store a copy in a variable and loop over that"}},
-        {"func f<T: Sized>(t: T) { for(t each x) { _ = x; } } func main() {}", {"main.cz:2:30 Expected a #array, #dictionary or struct with size and get but found T", "main.cz:2:30 note: there is no func 'get(_:)' in T", "main.cz:2:30 note: only the functions in the traits of T can be used"}},
+        {"func f<T: Sized>(t: T) { for(t each x) { _ = x; } } func main() {}", {"main.cz:2:30 Expected a #array, #dictionary or struct with next, or with size and get but found T", "main.cz:2:30 note: there is no func 'get(_:)' in T", "main.cz:2:30 note: only the functions in the traits of T can be used"}},
         {"func main() { for(Range{n: 1} each x) { x = 1; } }", {"main.cz:2:41 Can't change 'x', it is only the value in the loop"}}
     };
     for(const auto& [code, errors]: wrong)

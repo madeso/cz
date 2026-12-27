@@ -1,0 +1,423 @@
+// Values that are calculated one at a time, when something asks for the next one.
+//
+//     range(0, to: 10) |> filter([](x) => x % 2 == 0) |> map([](x) => x * x) |> to_array
+//
+// Nothing happens until something uses the values, like to_array or for(values each value). A sequence is a regular value, so
+// a copy continues from the same place but doesn't change the original. The values can't own something, use view for a array that does.
+
+from array import Array;
+from dictionary import Dictionary;
+from optional import Optional;
+
+/// Everything with this can be used in the functions below, and in a for each.
+export trait Sequence<T>
+{
+    /// Nothing means that there are no more values.
+    proc mut next(): Optional<T>;
+}
+
+
+// ------------------------------------------------------------------------------------------------
+// Where the values come from
+
+export struct Range
+{
+    at: int;
+    end: int;
+
+    proc mut next(): Optional<int>
+    {
+        if(this.at >= this.end) { return Optional<int>.none(); }
+        this.at += 1;
+        return Optional.of(this.at - 1);
+    }
+}
+
+/// The end isn't included.
+export func range(start: int, to end: int): Range
+{
+    return Range{at: start, end: end};
+}
+
+export struct Counter
+{
+    at: int;
+
+    proc mut next(): Optional<int>
+    {
+        this.at += 1;
+        return Optional.of(this.at - 1);
+    }
+}
+
+/// This never ends, so use it with something like first.
+export func count_from(start: int): Counter
+{
+    return Counter{at: start};
+}
+
+/// The values are only copied once, and not each time the sequence is.
+func share<T>(values: Array<T>): (index: int) => T;
+#attribute [cpp(include: "<memory>", code: r"""
+    return [cz_values = std::make_shared<const std::vector<T>>(values)](std::int64_t cz_index) -> T { return (*cz_values)[static_cast<std::size_t>(cz_index)]; };
+""")]
+
+export struct ArraySequence<T>
+{
+    get_value: (index: int) => T;
+    at: int;
+    end: int;
+
+    proc mut next(): Optional<T>
+    {
+        if(this.at >= this.end) { return Optional<T>.none(); }
+        this.at += 1;
+        return Optional.of(this.get_value(this.at - 1));
+    }
+}
+
+/// The values in a array.
+export func sequence<T>(values: Array<T>): ArraySequence<T>
+{
+    return ArraySequence<T>{get_value: share(values), at: 0, end: values.size()};
+}
+
+/// Look at the values in a array that owns them. The array still owns them, so it has to exist for as long as the sequence is used.
+export func view<T>(values: Array<T&>): ArraySequence<T*>
+{
+    var ret = Array<T*> [];
+    for(values each value) { ret.add(value); }
+    return sequence(ret);
+}
+
+
+// ------------------------------------------------------------------------------------------------
+// From one sequence to another
+
+export struct Map<S: Sequence<T>, T, R>
+{
+    source: S;
+    change: (value: T) => R;
+
+    proc mut next(): Optional<R>
+    {
+        let value = this.source.next();
+        if(value.has_value() == false) { return Optional<R>.none(); }
+        return Optional.of(this.change(value.get()));
+    }
+}
+
+/// Change each value to something else.
+export func map<S: Sequence<T>, T, R>(source: S, _ change: (value: T) => R): Map<S, T, R>
+{
+    return Map<S, T, R>{source: source, change: change};
+}
+
+export struct Filter<S: Sequence<T>, T>
+{
+    source: S;
+    is_wanted: (value: T) => bool;
+
+    proc mut next(): Optional<T>
+    {
+        while(true)
+        {
+            let value = this.source.next();
+            if(value.has_value() == false || this.is_wanted(value.get())) { return value; }
+        }
+    }
+}
+
+/// Only the values where the function returns true.
+export func filter<S: Sequence<T>, T>(source: S, _ is_wanted: (value: T) => bool): Filter<S, T>
+{
+    return Filter<S, T>{source: source, is_wanted: is_wanted};
+}
+
+export struct First<S: Sequence<T>, T>
+{
+    source: S;
+    left: int;
+
+    proc mut next(): Optional<T>
+    {
+        if(this.left <= 0) { return Optional<T>.none(); }
+        this.left -= 1;
+        return this.source.next();
+    }
+}
+
+/// Stop after some values, or earlier if there aren't that many.
+export func first<S: Sequence<T>, T>(source: S, _ count: int): First<S, T>
+{
+    return First<S, T>{source: source, left: count};
+}
+
+export struct FirstWhile<S: Sequence<T>, T>
+{
+    source: S;
+    is_wanted: (value: T) => bool;
+    is_done: bool;
+
+    proc mut next(): Optional<T>
+    {
+        if(this.is_done) { return Optional<T>.none(); }
+        let value = this.source.next();
+        if(value.has_value() && this.is_wanted(value.get())) { return value; }
+        this.is_done = true;
+        return Optional<T>.none();
+    }
+}
+
+/// Stop at the first value where the function returns false.
+export func first_while<S: Sequence<T>, T>(source: S, _ is_wanted: (value: T) => bool): FirstWhile<S, T>
+{
+    return FirstWhile<S, T>{source: source, is_wanted: is_wanted, is_done: false};
+}
+
+export struct Skip<S: Sequence<T>, T>
+{
+    source: S;
+    left: int;
+
+    proc mut next(): Optional<T>
+    {
+        while(this.left > 0)
+        {
+            this.left -= 1;
+            if(this.source.next().has_value() == false) { this.left = 0; }
+        }
+        return this.source.next();
+    }
+}
+
+/// Everything except for the first values.
+export func skip<S: Sequence<T>, T>(source: S, _ count: int): Skip<S, T>
+{
+    return Skip<S, T>{source: source, left: count};
+}
+
+export struct SkipWhile<S: Sequence<T>, T>
+{
+    source: S;
+    is_skipped: (value: T) => bool;
+    is_started: bool;
+
+    proc mut next(): Optional<T>
+    {
+        while(true)
+        {
+            let value = this.source.next();
+            if(this.is_started || value.has_value() == false || this.is_skipped(value.get()) == false)
+            {
+                this.is_started = true;
+                return value;
+            }
+        }
+    }
+}
+
+/// Everything from the first value where the function returns false.
+export func skip_while<S: Sequence<T>, T>(source: S, _ is_skipped: (value: T) => bool): SkipWhile<S, T>
+{
+    return SkipWhile<S, T>{source: source, is_skipped: is_skipped, is_started: false};
+}
+
+export struct Pair<A, B>
+{
+    first: A;
+    second: B;
+}
+
+export struct Zip<S: Sequence<A>, O: Sequence<B>, A, B>
+{
+    source: S;
+    other: O;
+
+    proc mut next(): Optional<Pair<A, B>>
+    {
+        let a = this.source.next();
+        if(a.has_value() == false) { return Optional<Pair<A, B>>.none(); }
+        let b = this.other.next();
+        if(b.has_value() == false) { return Optional<Pair<A, B>>.none(); }
+        return Optional.of(Pair<A, B>{first: a.get(), second: b.get()});
+    }
+}
+
+/// Pairs with one value from each, until one of them ends.
+export func zip<S: Sequence<A>, O: Sequence<B>, A, B>(source: S, _ other: O): Zip<S, O, A, B>
+{
+    return Zip<S, O, A, B>{source: source, other: other};
+}
+
+export struct Chain<S: Sequence<T>, O: Sequence<T>, T>
+{
+    source: S;
+    other: O;
+    is_first_done: bool;
+
+    proc mut next(): Optional<T>
+    {
+        if(this.is_first_done == false)
+        {
+            let value = this.source.next();
+            if(value.has_value()) { return value; }
+            this.is_first_done = true;
+        }
+        return this.other.next();
+    }
+}
+
+/// The values from one and then the values from the other.
+export func chain<S: Sequence<T>, O: Sequence<T>, T>(source: S, _ other: O): Chain<S, O, T>
+{
+    return Chain<S, O, T>{source: source, other: other, is_first_done: false};
+}
+
+export struct FlatMap<S: Sequence<T>, I: Sequence<R>, T, R>
+{
+    source: S;
+    change: (value: T) => I;
+    inner: Optional<I>;
+
+    proc mut next(): Optional<R>
+    {
+        while(true)
+        {
+            if(this.inner.data == .Value)
+            {
+                let value = this.inner.data.value.next();
+                if(value.has_value()) { return value; }
+            }
+            let outer = this.source.next();
+            if(outer.has_value() == false)
+            {
+                this.inner.clear();
+                return Optional<R>.none();
+            }
+            this.inner.set(this.change(outer.get()));
+        }
+    }
+}
+
+/// Change each value to a sequence, and use all of the values in those.
+export func flat_map<S: Sequence<T>, I: Sequence<R>, T, R>(source: S, _ change: (value: T) => I): FlatMap<S, I, T, R>
+{
+    return FlatMap<S, I, T, R>{source: source, change: change, inner: Optional<I>.none()};
+}
+
+/// Goes through all of the values directly. Values that are the same keep their order.
+export func sort<S: Sequence<T>, T>(source: S, by is_before: (a: T, b: T) => bool): ArraySequence<T>
+{
+    // merge parts that are twice as long each time
+    var values = to_array(source);
+    for(var size = 1; size < values.size(); size *= 2)
+    {
+        var merged = Array<T> [];
+        for(var start = 0; start < values.size(); start += size * 2)
+        {
+            let middle = smallest(start + size, values.size());
+            let end = smallest(start + size * 2, values.size());
+            var a = start;
+            var b = middle;
+            while(a < middle || b < end)
+            {
+                if(b >= end || (a < middle && is_before(values[b], values[a]) == false))
+                {
+                    merged.add(values[a]);
+                    a += 1;
+                }
+                else
+                {
+                    merged.add(values[b]);
+                    b += 1;
+                }
+            }
+        }
+        values = merged;
+    }
+    return sequence(values);
+}
+
+func smallest(a: int, _ b: int): int
+{
+    if(a < b) { return a; }
+    return b;
+}
+
+
+// ------------------------------------------------------------------------------------------------
+// Use the values
+
+export func to_array<S: Sequence<T>, T>(source: S): Array<T>
+{
+    var ret = Array<T> [];
+    for(source each value) { ret.add(value); }
+    return ret;
+}
+
+/// Combine all values to one, starting with a value and the first one in the sequence.
+export func reduce<S: Sequence<T>, T, R>(source: S, from start: R, _ combine: (result: R, value: T) => R): R
+{
+    var ret = start;
+    for(source each value) { ret = combine(ret, value); }
+    return ret;
+}
+
+export func count<S: Sequence<T>, T>(source: S): int
+{
+    var ret = 0;
+    for(source each _) { ret += 1; }
+    return ret;
+}
+
+/// Is the function true for at least one of the values?
+export func any<S: Sequence<T>, T>(source: S, _ is_true: (value: T) => bool): bool
+{
+    for(source each value)
+    {
+        if(is_true(value)) { return true; }
+    }
+    return false;
+}
+
+/// Is the function true for all values? It is if there are none.
+export func all<S: Sequence<T>, T>(source: S, _ is_true: (value: T) => bool): bool
+{
+    for(source each value)
+    {
+        if(is_true(value) == false) { return false; }
+    }
+    return true;
+}
+
+/// The first value where the function returns true.
+export func find<S: Sequence<T>, T>(source: S, _ is_wanted: (value: T) => bool): Optional<T>
+{
+    for(source each value)
+    {
+        if(is_wanted(value)) { return Optional.of(value); }
+    }
+    return Optional<T>.none();
+}
+
+/// All values with the same key, in the same order as before.
+export func group<S: Sequence<T>, T, K>(source: S, by find_key: (value: T) => K): Dictionary<K, Array<T>>
+{
+    var ret = Dictionary<K, Array<T>> {};
+    for(source each value)
+    {
+        let key = find_key(value);
+        var values = Array<T> [];
+        if(ret.has(key)) { values = ret.replace(key, value: Array<T> []); }
+        values.add(value);
+        ret[key] = values;
+    }
+    return ret;
+}
+
+/// The same as a for each, but at the end of a pipeline.
+export proc for_each<S: Sequence<T>, T>(source: S, _ action: (value: T) => void)
+{
+    for(source each value) { action(value); }
+}

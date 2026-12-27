@@ -75,7 +75,7 @@ assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "
 exprStmt       -> expression ";" ;
 
 expression     -> pipeline ;
-pipeline       -> nullish ( "|>" nullish )* ;
+pipeline       -> nullish ( "|>" nullish )* ; # without a $ on the right side the value is the first argument, a |> b(c) is b(a, c)
 nullish        -> logic_or ( "??" nullish )? ; # && and || on either side needs ()
 logic_or       -> logic_and ( "||" logic_and )* ;
 logic_and      -> equality ( "&&" equality )* ;

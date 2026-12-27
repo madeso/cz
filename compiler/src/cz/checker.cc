@@ -6353,7 +6353,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     static std::string
     source_of(const Expression& expression)
     {
-        return source_of_offset(expression.offset);
+        // it could have been added by the parser, and then the offset is the function
+        return expression.get_type() == ExpressionType::placeholder_expression ? "$" : source_of_offset(expression.offset);
     }
 
     static std::string
@@ -9145,6 +9146,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 x.offset,
                 fmt::format("'{}' needs {} argument(s) but got {}", name, parameter_count, x.arguments.size())
             );
+            if(x.arguments.size() > 1 && x.arguments[0].is_implicit)
+            {
+                reporter->note(x.offset, "the value before |> is the first argument, write $ to use it somewhere else");
+            }
         }
 
         std::vector<Reference> references;
@@ -9865,8 +9870,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 }
             }
 
-            const auto& source = value.offset.source->source;
-            auto text = source.substr(value.offset.start, value.offset.end - value.offset.start);
+            auto text = source_of(value);
             if(text.find('\n') != std::string::npos)
             {
                 text = "...";
@@ -10454,7 +10458,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             // get makes a new value, so nothing can be moved from the struct
             check_not_lost(*x.container);
         }
-        if(structure != nullptr && place)
+        if(info.next != nullptr)
+        {
+            // next changes a copy, so the same struct can be used in many loops
+            if(place && type.is_owner())
+            {
+                reporter->error(x.container->offset, fmt::format("The loop uses a copy of '{}', and it can't be copied since it could own something", source_of(*x.container)));
+            }
+        }
+        else if(structure != nullptr && place)
         {
             info.is_reference = check_not_changed_in_loop(x, type, *place);
         }
@@ -10511,16 +10523,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         std::vector<TraitProblem> problems;
         const auto int_type = type_from_kind(TypeKind::i64);
-        const auto find = [&](const StructInfo& structure, const std::string& name, const std::string& signature, std::size_t parameters) -> const FunctionInfo*
+        const auto find = [&](const Type& owner, const std::string& name, const std::string& signature, std::size_t parameters) -> const FunctionInfo*
         {
-            const auto methods = find_methods(structure, name);
+            const auto methods = find_methods(*owner.structure, name);
             const auto found = std::find_if(methods.begin(), methods.end(), [&](const FoundFunction& x)
             {
                 return signature_to_string(*x.member->declaration) == signature;
             });
             if(found == methods.end())
             {
-                problems.emplace_back(TraitProblem{container.offset, fmt::format("there is no func '{}' in {}", signature, type.to_string())});
+                problems.emplace_back(TraitProblem{container.offset, fmt::format("there is no func '{}' in {}", signature, owner.to_string())});
                 return nullptr;
             }
             const auto* function = get_function(*found);
@@ -10529,7 +10541,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 return nullptr;
             }
             const auto& offset = function->declaration->offset;
-            if(function->declaration->kind != FunctionKind::func)
+            if(function->declaration->kind != FunctionKind::func && name != "next")
             {
                 problems.emplace_back(TraitProblem{offset, fmt::format("'{}' needs to be a func", signature)});
             }
@@ -10538,7 +10550,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 problems.emplace_back(TraitProblem{offset, fmt::format("'{}' needs to have {} as the type of '{}'", signature, int_type.to_string(), function->parameters[1].name)});
             }
             const auto needs_hint = std::any_of(function->hints.begin(), function->hints.end(), [](const ResolvedHint& x) { return x.declaration->kind == HintKind::require; });
-            if(needs_hint)
+            if(needs_hint && info->has_value == nullptr)
             {
                 problems.emplace_back(TraitProblem{offset, fmt::format("'{}' can't have #imply_require", signature)});
             }
@@ -10547,8 +10559,40 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(type.kind == TypeKind::structure)
         {
-            info->size = find(*type.structure, "size", "size()", 0);
-            info->get = find(*type.structure, "get", "get(_:)", 1);
+            if(find_methods(*type.structure, "size").empty() && find_methods(*type.structure, "next").empty() == false)
+            {
+                info->next = find(type, "next", "next()", 0);
+            }
+            else
+            {
+                info->size = find(type, "size", "size()", 0);
+                info->get = find(type, "get", "get(_:)", 1);
+            }
+        }
+        if(info->next != nullptr)
+        {
+            const auto item = find_return_type(info->next, container.offset);
+            if(item.is_nullable())
+            {
+                info->value = make_pointer(item.pointer->type, item.pointer->is_owning, false);
+            }
+            else if(item.kind == TypeKind::structure && is_nullish(*item.structure))
+            {
+                info->has_value = find(item, "has_value", "has_value()", 0);
+                info->get = find(item, "get", "get()", 0);
+                if(item.is_owner())
+                {
+                    problems.emplace_back(TraitProblem{info->next->declaration->offset, fmt::format("'next()' returns {}, that could own something that would be lost", item.to_string())});
+                }
+            }
+            else if(item.is_error() == false)
+            {
+                problems.emplace_back(TraitProblem
+                {
+                    info->next->declaration->offset,
+                    fmt::format("'next()' needs to return a pointer that can be null or a struct with the trait {}, but it returns {}", nullish_trait_name, item.kind == TypeKind::nothing ? "nothing" : item.to_string())
+                });
+            }
         }
         if(info->size != nullptr)
         {
@@ -10558,18 +10602,26 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 problems.emplace_back(TraitProblem{info->size->declaration->offset, fmt::format("'size()' needs to return {}", int_type.to_string())});
             }
         }
+        if(info->has_value != nullptr)
+        {
+            const auto test_type = find_return_type(info->has_value, container.offset);
+            if(test_type.is_error() == false && test_type.kind != TypeKind::boolean)
+            {
+                problems.emplace_back(TraitProblem{info->has_value->declaration->offset, "'has_value()' needs to return bool"});
+            }
+        }
         if(info->get != nullptr)
         {
             info->value = find_return_type(info->get, container.offset);
             if(info->value.kind == TypeKind::nothing)
             {
-                problems.emplace_back(TraitProblem{info->get->declaration->offset, "'get(_:)' needs to return a value"});
+                problems.emplace_back(TraitProblem{info->get->declaration->offset, fmt::format("'{}' needs to return a value", info->next != nullptr ? "get()" : "get(_:)")});
             }
         }
 
-        if(info->size == nullptr || info->get == nullptr || problems.empty() == false)
+        if((info->next == nullptr && (info->size == nullptr || info->get == nullptr)) || problems.empty() == false)
         {
-            report_wrong_type(container, type, "a #array, #dictionary or struct with size and get");
+            report_wrong_type(container, type, "a #array, #dictionary or struct with next, or with size and get");
             for(const auto& problem: problems)
             {
                 reporter->note(problem.offset, problem.message);
@@ -10582,8 +10634,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return false;
         }
 
-        for(const auto* function: {info->size, info->get})
+        for(const auto* function: {info->size, info->next, info->has_value, info->get})
         {
+            if(function == nullptr)
+            {
+                continue;
+            }
             if(function->parameters[0].needs_empty)
             {
                 check_owns_nothing(container, function->parameters[0].type, function->declaration->name);

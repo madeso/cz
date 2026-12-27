@@ -134,6 +134,12 @@ function_name(const FunctionInfo& x)
     {
         ret += "__" + encode_name(parameter->argument_name);
     }
+    if(x.structure != nullptr && declaration.is_static)
+    {
+        // without a this there could be nothing else that is different
+        for(const auto& type: x.structure->arguments) { ret += "__" + name_from_type(type); }
+        if(x.structure->is_local()) { ret += "__" + encode_name(x.structure->generated_name); }
+    }
     for(const auto& type: x.type_arguments)
     {
         ret += "__" + name_from_type(type);

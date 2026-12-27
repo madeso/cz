@@ -58,6 +58,6 @@ proc gates()
 | `#imply_result` | is true if the function returned `true`, or `false` |
 | `#imply_var` | a name for a condition, that can be used in other hints |
 
-The first one is checked in each call, and the promises are checked in the function. This is how a `Optional<T>` can be a regular struct, there is one in `samples/12_optional`. See {{<link "state-hints.md">}}.
+The first one is checked in each call, and the promises are checked in the function. This is how a `Optional<T>` can be a regular struct, it is in the module `optional` in the standard library. See {{<link "state-hints.md">}}.
 
 Next: {{<link "modules and cpp.md">}}

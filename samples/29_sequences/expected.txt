@@ -1,0 +1,14 @@
+4 16 36 64 
+0 1 1 2 3 5 8 13 21 34 
+5 8 13 21 34 55 89 
+14 10 false
+Bo Di Ann Cy 
+20: Bo Di
+30: Ann Cy
+1. Ann
+2. Bo
+3. Cy
+4. Di
+nobody
+0 0 1 0 1 2 
+Flo Ed 
