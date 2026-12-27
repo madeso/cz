@@ -131,7 +131,7 @@ add_includes(std::string* text, std::size_t position)
     {
         includes += "#include <memory>\n";
     }
-    if(is_using("std::add_pointer_t<") && is_using("#include <type_traits>\n") == false)
+    if((is_using("std::add_pointer_t<") || is_using("std::is_same_v<")) && is_using("#include <type_traits>\n") == false)
     {
         includes += "#include <type_traits>\n";
     }
@@ -150,6 +150,10 @@ add_includes(std::string* text, std::size_t position)
     if(is_using("::fmt::format(") && is_using("#include <fmt/format.h>\n") == false)
     {
         includes += "#include <fmt/format.h>\n";
+    }
+    if(is_using("std::to_chars(") && is_using("#include <charconv>\n") == false)
+    {
+        includes += "#include <charconv>\n";
     }
     if(text->find("std::move(") != std::string::npos && text->find("#include <utility>\n") == std::string::npos)
     {
@@ -762,7 +766,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
         const auto helpers = generate_pointer_functions("static") + (has_errors ? generate_error_function() : "");
         out.text.insert(start, helpers + (helpers.empty() || module.functions.empty() ? "" : "\n"));
-        if(has_errors)
+        // what is after a call that always stops the program is unreachable if the call is inlined
+        const auto can_stop = has_errors || helpers.find("[[noreturn]]") != std::string::npos;
+        if(can_stop)
         {
             out.text.insert
             (
@@ -775,7 +781,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         if(helpers.find("std::fprintf") != std::string::npos)
         {
-            out.text.insert(before_namespace, "#include <cstdio>\n" + std::string{has_errors ? "" : "\n"});
+            out.text.insert(before_namespace, "#include <cstdio>\n" + std::string{can_stop ? "" : "\n"});
         }
         add_includes(&out.text, after_includes);
         return std::move(out.text);
@@ -829,6 +835,28 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line("std::fflush(stdout);");
             ret.line("std::fprintf(stderr, \"Stopped at a index or key that doesn't exist:\\n%s\\n\", message);");
             ret.line("std::exit(EXIT_FAILURE);");
+            ret.end();
+        }
+        if(is_needed("cz_assert_failed"))
+        {
+            ret.line(fmt::format("[[noreturn]] {} void cz_assert_failed(const std::string& message)", linkage));
+            ret.begin();
+            ret.line("std::fflush(stdout);");
+            ret.line("std::fprintf(stderr, \"Stopped at a assert that isn't true:\\n%s\\n\", message.c_str());");
+            ret.line("std::exit(EXIT_FAILURE);");
+            ret.end();
+        }
+        if(is_needed("cz_assert_value"))
+        {
+            ret.line(fmt::format("template<typename T> {} std::string cz_assert_value(const T& value)", linkage));
+            ret.begin();
+            ret.line("if constexpr(std::is_same_v<T, bool>) { return value ? \"true\" : \"false\"; }");
+            ret.line("else if constexpr(std::is_same_v<T, std::string>) { return \"\\\"\" + value + \"\\\"\"; }");
+            ret.line("else");
+            ret.begin();
+            ret.line("char text[64];");
+            ret.line("return {text, std::to_chars(text, text + sizeof(text), value).ptr};");
+            ret.end();
             ret.end();
         }
         if(is_needed("cz_format_size"))
@@ -998,6 +1026,72 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.line("else");
             generate_body(*x.else_branch);
         }
+    }
+
+    void
+    on_assert_statement(const AssertStatement& x) override
+    {
+        const auto& condition = skip_grouping(*x.condition);
+        const auto source = x.condition->offset.source->source.substr(x.condition->offset.start, x.condition->offset.end - x.condition->offset.start);
+        const auto description = describe_error(x.condition->offset, always_fails(x) ? "This should never be reached" : fmt::format("'{}' is false", source));
+        const auto fail = [&](const std::string& values)
+        {
+            // the message is only evaluated if it is needed
+            out.line(fmt::format
+            (
+                "{}::cz_assert_failed({}{}{});", namespace_name(name), c_string_literal(description), values,
+                x.message ? fmt::format(" + std::string{{\"\\n\"}} + {}", generate(*x.message)) : ""
+            ));
+        };
+        if(always_fails(x))
+        {
+            fail("");
+            return;
+        }
+
+        const auto* comparison = find_shown_comparison(condition);
+        if(comparison == nullptr)
+        {
+            out.line(fmt::format("if({} == false)", generate(condition)));
+            out.begin();
+            fail("");
+            out.end();
+        }
+        else
+        {
+            out.begin();
+            const auto add_value = [&](std::string_view variable, const Expression& value)
+            {
+                out.line(fmt::format("const {} {} = {};", type_name(code->expression_types.at(value.uid.value)), variable, generate(value)));
+            };
+            const auto op = tokentype_to_string(comparison->op);
+            add_value("cz_left", *comparison->left);
+            add_value("cz_right", *comparison->right);
+            out.line(fmt::format("if((cz_left {} cz_right) == false)", op));
+            out.begin();
+            const auto function = fmt::format("{}::cz_assert_value", namespace_name(name));
+            fail(fmt::format(" + (\", \" + {}(cz_left) + \" {} \" + {}(cz_right))", function, op, function));
+            out.end();
+            out.end();
+        }
+    }
+
+    /// A comparison where the values can be a part of the message when it is false
+    const BinaryExpression*
+    find_shown_comparison(const Expression& condition) const
+    {
+        if(condition.get_type() != ExpressionType::binary_expression || code->variant_tests.contains(condition.uid.value))
+        {
+            return nullptr;
+        }
+        const auto& ret = static_cast<const BinaryExpression&>(condition);
+        const auto is_shown = [this](const Expression& value)
+        {
+            const auto type = code->expression_types.find(value.uid.value);
+            return type != code->expression_types.end()
+                && (type->second.is_int() || type->second.is_float() || type->second.kind == TypeKind::boolean || type->second.kind == TypeKind::string);
+        };
+        return is_shown(*ret.left) && is_shown(*ret.right) ? &ret : nullptr;
     }
 
     void

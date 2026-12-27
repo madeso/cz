@@ -1,28 +1,50 @@
-// What a t-string is: t"hello {name:>10}\n"
-// The function that gets it decides what to do with the values, so it can escape them or send them separately.
-// The compiler depends on the names in here.
+#doc #module
+{
+    What a t-string is, like `t"hello \{name:>10\}"`.
+
+    The function that gets it decides what to do with the values, so it can escape them or send them separately.
+
+    #example
+    {
+        let name = "world";
+        let hello = t"hello {name:>10}!";
+        #assert hello.strings[0] == "hello " && hello.strings[1] == "!";
+        #assert hello.values[0].expression == "name";
+        #assert hello.values[0].format == ">10";
+    }
+}
 
 from array import Array;
 
+// The compiler depends on the names in here.
+
+#doc { A value in a t-string. }
 export enum union TemplateValue
 {
-    Int { value: i64 }, // all of the signed ones
-    UInt { value: u64 }, // and the unsigned ones
+    #doc { All of the signed ones. }
+    Int { value: i64 },
+    #doc { All of the unsigned ones. }
+    UInt { value: u64 },
     F32 { value: f32 },
     F64 { value: f64 },
     Bool { value: bool },
     String { value: string }
 }
 
+#doc { A value and how it was written. }
 export struct Interpolation
 {
     value: TemplateValue;
-    expression: string; // how the value was written, `name`
-    format: string; // what is after the :, `>10`
+    #doc { How the value was written, `name`. }
+    expression: string;
+    #doc { What is after the :, `>10`. }
+    format: string;
 }
 
+#doc { All of the string. }
 export struct Template
 {
-    strings: Array<string>; // what is around the values, so there is always one more of these
+    #doc { What is around the values, so there is always one more of these. }
+    strings: Array<string>;
     values: Array<Interpolation>;
 }

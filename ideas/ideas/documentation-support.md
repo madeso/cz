@@ -47,3 +47,49 @@ def kos_root():
     ...
 ```
 https://peps.python.org/pep-0257/
+
+### Proof of concept
+
+In the proof of concept compiler `#doc` is a part of the syntax, and it is written in front of what it describes. It looks like javadoc, but with the same `#` as other keywords:
+
+```c
+#doc
+{
+    Whole numbers in order.
+
+    #param start  the first value
+    #param end    the value to stop before, it isn't included
+    #return       a sequence that is empty if start >= end
+    #see count_from
+    #example
+    {
+        #assert (range(1, to: 4) |> count) == 3;
+    }
+}
+export func range(start: int, to end: int): Range
+```
+
+The text is markdown and isn't parsed. It ends at the matching `}`, so braces have to match and a single one is written as `\{`. A word that starts with `#` is only a tag when it is first on a line.
+
+Since the compiler knows about it, it can also find mistakes:
+
+- The parameters in `#param` have to exist, `#return` needs a function that returns something, and the name in a `#see` has to be declared or imported.
+- A unknown tag is a error.
+- The code in a `#example` has the regular syntax. `cz_compiler --examples` makes a program that runs all of the examples in a file, so an example that isn't correct any more is found by compiling and running it.
+
+`cz_compiler --doc` writes the documentation as markdown pages, either plain or with shortcodes for hugo. The {{<link "standard library/_index.md">}} is documented like this.
+
+#### Asserts
+
+`#assert condition;` stops the program if the condition is false, and `#assert condition, "message";` also prints the message. It makes the examples useful as tests, but it can be used anywhere. After it the compiler knows that the condition is true, the same as in a `if`. There is no option to turn it off, since the code after it could depend on it.
+
+#### Open questions
+
+- Tests that aren't examples have no syntax of their own.
+- A `#example` can't declare functions, only store functions in variables.
+- What the examples print isn't checked.
+
+### See also
+
+- {{<link "Keywords may start with hash.md">}}
+- {{<link "Attributes.md">}}

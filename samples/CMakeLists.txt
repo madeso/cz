@@ -42,3 +42,24 @@ add_sample(26_int_types MODULES io convert dictionary array template)
 add_sample(27_switch_expressions MODULES io array memory)
 add_sample(28_function_values MODULES io convert array)
 add_sample(29_sequences MODULES io array dictionary memory nullish optional sequence)
+add_sample(30_documentation MODULES io temperature)
+cz_add_executable(sample_30_examples 30_documentation/temperature.cz EXAMPLES)
+target_link_libraries(sample_30_examples PRIVATE cz_project_warnings)
+set_target_properties(sample_30_examples PROPERTIES FOLDER "Samples")
+add_test(NAME sample_30_examples COMMAND sample_30_examples)
+
+# Another project that uses the repo as a submodule. This builds the compiler again, so it is slow, use `ctest -E external_project` to skip it.
+add_test(NAME external_project
+    COMMAND ${CMAKE_CTEST_COMMAND}
+        --build-and-test ${CMAKE_CURRENT_SOURCE_DIR}/external_project ${CMAKE_CURRENT_BINARY_DIR}/external_project/$<CONFIG>
+        --build-generator ${CMAKE_GENERATOR}
+        --build-config $<CONFIG>
+        --build-target guess
+        --build-options
+            -DCZ_DIR=${PROJECT_SOURCE_DIR}
+            -DCZ_LANGUAGE_SERVER=OFF
+            -DFETCHCONTENT_SOURCE_DIR_FMT=${fmt_SOURCE_DIR}
+            -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+            -DCMAKE_BUILD_TYPE=$<CONFIG>
+        --test-command ${CMAKE_CTEST_COMMAND} -C $<CONFIG> --output-on-failure
+)

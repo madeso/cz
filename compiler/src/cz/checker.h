@@ -16,6 +16,7 @@
 namespace cz
 {
 
+struct CheckListener;
 struct ErrorHandler;
 struct FunctionInfo;
 
@@ -286,7 +287,9 @@ struct SuggestionOptions
 
 /// If there are errors, then everything that is affected by one is marked so the program still can be generated.
 /// Unused things are only reported if there are no other errors. Unused variables are errors, the rest are warnings.
+/// With a listener, all generic code is checked even if nothing uses it, but errors in that are ignored. Then the main module
+/// doesn't need to have a main function either.
 CheckedProgram
-check_program(const Program& program, ErrorHandler* error_handler, const SuggestionOptions& options = {});
+check_program(const Program& program, ErrorHandler* error_handler, const SuggestionOptions& options = {}, CheckListener* listener = nullptr);
 
 }

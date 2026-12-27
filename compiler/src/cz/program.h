@@ -23,6 +23,8 @@ constexpr std::string_view template_module_name = "template";
 constexpr std::string_view nullish_module_name = "nullish";
 constexpr std::string_view nullish_trait_name = "Nullish";
 
+struct Documentation;
+
 struct ImportedName
 {
     std::vector<Attribute> attributes;
@@ -55,6 +57,7 @@ struct StructDeclaration
     std::vector<HintVariable> hint_variables = {};
     StructKind kind = StructKind::regular;
     std::vector<TypeName> traits = {}; // `struct Name: TraitA, TraitB`, it is a error if the struct doesn't have them
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 /// `type Name = type;` or `alias Name = type;`
@@ -67,6 +70,7 @@ struct TypedefDeclaration
     Offset offset;
     TypeName type;
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 struct VariantDeclaration
@@ -74,6 +78,7 @@ struct VariantDeclaration
     std::string name;
     Offset offset;
     std::optional<std::vector<FieldDeclaration>> fields; // nullopt if this refers to a existing struct
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 struct UnionDeclaration
@@ -84,6 +89,7 @@ struct UnionDeclaration
     Offset offset;
     std::vector<VariantDeclaration> variants;
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 struct EnumValueDeclaration
@@ -91,6 +97,7 @@ struct EnumValueDeclaration
     std::string name;
     Offset offset;
     std::shared_ptr<Expression> value; // null if it is counted from the one before it
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 /// `enum Name { A, B = 4 }` or `enum #bitset Name: i32 { A, B }`
@@ -104,12 +111,14 @@ struct EnumDeclaration
     std::optional<TypeName> size;
     std::vector<EnumValueDeclaration> values;
     std::vector<TypeParameter> type_parameters = {}; // always empty, enums can't be generic
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 struct ConstDeclaration
 {
     bool is_exported;
     std::shared_ptr<VarStatement> variable; // has the attributes
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 struct ParameterDeclaration
@@ -154,6 +163,7 @@ struct FunctionDeclaration
     bool has_macro_calls = false;
     bool is_lambda = false; // it is a value and has no name, the name is only used in messages
     bool is_single_value = false; // only for a lambda, `=> value` where the value can also be a call that returns nothing
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 /// `trait Name<T> { func size(): int; }`, all structs with the functions have the trait
@@ -165,6 +175,7 @@ struct TraitDeclaration
     Offset offset;
     std::vector<FunctionDeclaration> functions; // without a body
     std::vector<TypeParameter> type_parameters;
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 /// `#define @name(parameters): Body {}`. The body runs while compiling, and what is after #emit is the generated code.
@@ -177,6 +188,7 @@ struct MacroDeclaration
     std::vector<MacroParameter> parameters;
     std::vector<std::shared_ptr<Statement>> body;
     std::optional<std::string> error; // the macro can't be used, but it is known that it exists
+    std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
 /// Something that a macro uses, but that belongs to the module with the macro
@@ -194,12 +206,46 @@ struct ReadOnlyInMacro
     bool is_name; // is it a Ident? The macro could also declare a variable with that name
 };
 
+/// `#example title { code }` in a #doc. The code is only checked and generated if the examples are asked for.
+struct DocumentationExample
+{
+    Offset offset;
+    std::string title;
+    std::string source; // as it is written, without the indentation
+    std::vector<ImportDeclaration> imports;
+    std::shared_ptr<const FunctionDeclaration> function; // the code, as a proc without arguments
+    std::set<std::string> names; // everything that could be declared in the module with the documentation
+    bool has_unnamed_calls = false;
+};
+
+/// A tag with a name, like `#param name text`
+struct DocumentationTag
+{
+    std::string name;
+    Offset offset; // of the name
+    std::string text; // markdown
+};
+
+/// `#doc { text }` in front of a declaration, or `#doc #module { text }`
+struct Documentation
+{
+    Offset offset;
+    bool is_module = false;
+    bool has_error = false; // that already is reported
+    std::string text = {}; // markdown
+    std::vector<DocumentationTag> parameters = {};
+    std::optional<DocumentationTag> result = {}; // `#return text`, it has no name
+    std::vector<DocumentationTag> see = {};
+    std::vector<DocumentationExample> examples = {};
+};
+
 /// The content of a single file.
 struct Module
 {
     std::string name;
     std::shared_ptr<Source> source;
 
+    std::shared_ptr<const Documentation> documentation;
     std::vector<ImportDeclaration> imports;
     std::vector<StructDeclaration> structs;
     std::vector<UnionDeclaration> unions;
@@ -227,6 +273,7 @@ struct Module
     bool has_macro_errors = false;
 
     bool has_unnamed_calls = false;
+    std::set<std::string> imports_in_documentation; // that are used in a #see
 
     /// Set if the file is in a sub folder, like "shapes/area.cz". It needs to be moved before it can be imported.
     std::string sub_folder_path;

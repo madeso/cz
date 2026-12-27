@@ -1,18 +1,32 @@
-// Values that are calculated one at a time, when something asks for the next one.
-//
-//     range(0, to: 10) |> filter([](x) => x % 2 == 0) |> map([](x) => x * x) |> to_array
-//
-// Nothing happens until something uses the values, like to_array or for(values each value). A sequence is a regular value, so
-// a copy continues from the same place but doesn't change the original. The values can't own something, use view for a array that does.
+#doc #module
+{
+    Values that are calculated one at a time, when something asks for the next one.
+
+    Nothing happens until something uses the values, like `to_array` or `for(values each value)`. A sequence is a regular value, so
+    a copy continues from the same place but doesn't change the original. The values can't own something, use `view` for a array
+    that does.
+
+    #example
+    {
+        let squares = range(0, to: 10) |> filter([](x) => x % 2 == 0) |> map([](x) => x * x) |> to_array;
+        #assert squares.size() == 5;
+        #assert squares[4] == 64;
+    }
+}
 
 from array import Array;
 from dictionary import Dictionary;
 from optional import Optional;
 
-/// Everything with this can be used in the functions below, and in a for each.
+#doc
+{
+    Everything with this can be used in the functions here, and in a `for(values each value)`.
+
+    #param T  the type of the values
+}
 export trait Sequence<T>
 {
-    /// Nothing means that there are no more values.
+    #doc { Nothing means that there are no more values. }
     proc mut next(): Optional<T>;
 }
 
@@ -20,6 +34,7 @@ export trait Sequence<T>
 // ------------------------------------------------------------------------------------------------
 // Where the values come from
 
+#doc { What `range` returns. }
 export struct Range
 {
     at: int;
@@ -33,12 +48,26 @@ export struct Range
     }
 }
 
-/// The end isn't included.
+#doc
+{
+    Whole numbers in order.
+
+    #param start  the first value
+    #param end    the value to stop before, it isn't included
+    #return       a sequence that is empty if start >= end
+    #see count_from
+    #example
+    {
+        #assert (range(1, to: 4) |> count) == 3;
+        #assert (range(4, to: 1) |> count) == 0;
+    }
+}
 export func range(start: int, to end: int): Range
 {
     return Range{at: start, end: end};
 }
 
+#doc { What `count_from` returns. }
 export struct Counter
 {
     at: int;
@@ -50,18 +79,28 @@ export struct Counter
     }
 }
 
-/// This never ends, so use it with something like first.
+#doc
+{
+    All whole numbers from the start. This never ends, so use it with something like `first`.
+
+    #see range
+    #example
+    {
+        #assert (count_from(5) |> skip(2) |> first(1) |> to_array |> $[0]) == 7;
+    }
+}
 export func count_from(start: int): Counter
 {
     return Counter{at: start};
 }
 
-/// The values are only copied once, and not each time the sequence is.
+#doc { The values are only copied once, and not each time the sequence is. }
 func share<T>(values: Array<T>): (index: int) => T;
 #attribute [cpp(include: "<memory>", code: r"""
     return [cz_values = std::make_shared<const std::vector<T>>(values)](std::int64_t cz_index) -> T { return (*cz_values)[static_cast<std::size_t>(cz_index)]; };
 """)]
 
+#doc { What `sequence` returns. }
 export struct ArraySequence<T>
 {
     get_value: (index: int) => T;
@@ -76,13 +115,31 @@ export struct ArraySequence<T>
     }
 }
 
-/// The values in a array.
+#doc
+{
+    The values in a array. This copies the array.
+
+    #see view  for a array that owns the values
+}
 export func sequence<T>(values: Array<T>): ArraySequence<T>
 {
     return ArraySequence<T>{get_value: share(values), at: 0, end: values.size()};
 }
 
-/// Look at the values in a array that owns them. The array still owns them, so it has to exist for as long as the sequence is used.
+#doc
+{
+    Look at the values in a array that owns them. The array still owns them, so it has to exist for as long as the sequence is used.
+
+    #example
+    {
+        from array import Array;
+        from memory import new, free;
+
+        var values = Array<int&> [new(1), new(2)];
+        #assert view(values) |> any([](x) => *x == 2);
+        for(move values each value) { free(move value); }
+    }
+}
 export func view<T>(values: Array<T&>): ArraySequence<T*>
 {
     var ret = Array<T*> [];
@@ -94,6 +151,7 @@ export func view<T>(values: Array<T&>): ArraySequence<T*>
 // ------------------------------------------------------------------------------------------------
 // From one sequence to another
 
+#doc { What `map` returns. }
 export struct Map<S: Sequence<T>, T, R>
 {
     source: S;
@@ -107,12 +165,23 @@ export struct Map<S: Sequence<T>, T, R>
     }
 }
 
-/// Change each value to something else.
+#doc
+{
+    Change each value to something else.
+
+    #param source  the values to change
+    #param change  called once for each value, when it is needed
+    #example
+    {
+        #assert (range(1, to: 4) |> map([](x) => f"{x}, ") |> reduce(from: "", [](text, x) => text + x)) == "1, 2, 3, ";
+    }
+}
 export func map<S: Sequence<T>, T, R>(source: S, _ change: (value: T) => R): Map<S, T, R>
 {
     return Map<S, T, R>{source: source, change: change};
 }
 
+#doc { What `filter` returns. }
 export struct Filter<S: Sequence<T>, T>
 {
     source: S;
@@ -128,12 +197,22 @@ export struct Filter<S: Sequence<T>, T>
     }
 }
 
-/// Only the values where the function returns true.
+#doc
+{
+    Only the values where the function returns true.
+
+    #see find  for only the first one
+    #example
+    {
+        #assert (range(0, to: 10) |> filter([](x) => x > 6) |> count) == 3;
+    }
+}
 export func filter<S: Sequence<T>, T>(source: S, _ is_wanted: (value: T) => bool): Filter<S, T>
 {
     return Filter<S, T>{source: source, is_wanted: is_wanted};
 }
 
+#doc { What `first` returns. }
 export struct First<S: Sequence<T>, T>
 {
     source: S;
@@ -147,12 +226,13 @@ export struct First<S: Sequence<T>, T>
     }
 }
 
-/// Stop after some values, or earlier if there aren't that many.
+#doc { Stop after some values, or earlier if there aren't that many. }
 export func first<S: Sequence<T>, T>(source: S, _ count: int): First<S, T>
 {
     return First<S, T>{source: source, left: count};
 }
 
+#doc { What `first_while` returns. }
 export struct FirstWhile<S: Sequence<T>, T>
 {
     source: S;
@@ -169,12 +249,13 @@ export struct FirstWhile<S: Sequence<T>, T>
     }
 }
 
-/// Stop at the first value where the function returns false.
+#doc { Stop at the first value where the function returns false. }
 export func first_while<S: Sequence<T>, T>(source: S, _ is_wanted: (value: T) => bool): FirstWhile<S, T>
 {
     return FirstWhile<S, T>{source: source, is_wanted: is_wanted, is_done: false};
 }
 
+#doc { What `skip` returns. }
 export struct Skip<S: Sequence<T>, T>
 {
     source: S;
@@ -191,12 +272,13 @@ export struct Skip<S: Sequence<T>, T>
     }
 }
 
-/// Everything except for the first values.
+#doc { Everything except for the first values. }
 export func skip<S: Sequence<T>, T>(source: S, _ count: int): Skip<S, T>
 {
     return Skip<S, T>{source: source, left: count};
 }
 
+#doc { What `skip_while` returns. }
 export struct SkipWhile<S: Sequence<T>, T>
 {
     source: S;
@@ -217,18 +299,20 @@ export struct SkipWhile<S: Sequence<T>, T>
     }
 }
 
-/// Everything from the first value where the function returns false.
+#doc { Everything from the first value where the function returns false. }
 export func skip_while<S: Sequence<T>, T>(source: S, _ is_skipped: (value: T) => bool): SkipWhile<S, T>
 {
     return SkipWhile<S, T>{source: source, is_skipped: is_skipped, is_started: false};
 }
 
+#doc { What `zip` returns for each value. }
 export struct Pair<A, B>
 {
     first: A;
     second: B;
 }
 
+#doc { What `zip` returns. }
 export struct Zip<S: Sequence<A>, O: Sequence<B>, A, B>
 {
     source: S;
@@ -244,12 +328,27 @@ export struct Zip<S: Sequence<A>, O: Sequence<B>, A, B>
     }
 }
 
-/// Pairs with one value from each, until one of them ends.
+#doc
+{
+    Pairs with one value from each, until one of them ends.
+
+    #example numbered values
+    {
+        from array import Array;
+
+        let names = Array ["a", "b"];
+        for(count_from(1) |> zip(sequence(names)) each pair)
+        {
+            #assert names[pair.first - 1] == pair.second;
+        }
+    }
+}
 export func zip<S: Sequence<A>, O: Sequence<B>, A, B>(source: S, _ other: O): Zip<S, O, A, B>
 {
     return Zip<S, O, A, B>{source: source, other: other};
 }
 
+#doc { What `chain` returns. }
 export struct Chain<S: Sequence<T>, O: Sequence<T>, T>
 {
     source: S;
@@ -268,12 +367,13 @@ export struct Chain<S: Sequence<T>, O: Sequence<T>, T>
     }
 }
 
-/// The values from one and then the values from the other.
+#doc { The values from one and then the values from the other. }
 export func chain<S: Sequence<T>, O: Sequence<T>, T>(source: S, _ other: O): Chain<S, O, T>
 {
     return Chain<S, O, T>{source: source, other: other, is_first_done: false};
 }
 
+#doc { What `flat_map` returns. }
 export struct FlatMap<S: Sequence<T>, I: Sequence<R>, T, R>
 {
     source: S;
@@ -300,13 +400,26 @@ export struct FlatMap<S: Sequence<T>, I: Sequence<R>, T, R>
     }
 }
 
-/// Change each value to a sequence, and use all of the values in those.
+#doc { Change each value to a sequence, and use all of the values in those. }
 export func flat_map<S: Sequence<T>, I: Sequence<R>, T, R>(source: S, _ change: (value: T) => I): FlatMap<S, I, T, R>
 {
     return FlatMap<S, I, T, R>{source: source, change: change, inner: Optional<I>.none()};
 }
 
-/// Goes through all of the values directly. Values that are the same keep their order.
+#doc
+{
+    Goes through all of the values directly. Values that are the same keep their order.
+
+    #param source     the values to sort
+    #param is_before  should `a` be before `b`? It has to be false if they are the same
+    #example
+    {
+        from array import Array;
+
+        let sorted = Array [3, 1, 2] |> sequence |> sort(by: [](a, b) => a < b) |> to_array;
+        #assert sorted[0] == 1 && sorted[1] == 2 && sorted[2] == 3;
+    }
+}
 export func sort<S: Sequence<T>, T>(source: S, by is_before: (a: T, b: T) => bool): ArraySequence<T>
 {
     // merge parts that are twice as long each time
@@ -349,6 +462,7 @@ func smallest(a: int, _ b: int): int
 // ------------------------------------------------------------------------------------------------
 // Use the values
 
+#doc { Calculate all values, and store them in a array. }
 export func to_array<S: Sequence<T>, T>(source: S): Array<T>
 {
     var ret = Array<T> [];
@@ -356,7 +470,18 @@ export func to_array<S: Sequence<T>, T>(source: S): Array<T>
     return ret;
 }
 
-/// Combine all values to one, starting with a value and the first one in the sequence.
+#doc
+{
+    Combine all values to one.
+
+    #param source   the values to combine
+    #param start    the result if there are no values
+    #param combine  gets the result so far and the next value, and returns the new result
+    #example
+    {
+        #assert (range(1, to: 5) |> reduce(from: 1, [](result, x) => result * x)) == 24;
+    }
+}
 export func reduce<S: Sequence<T>, T, R>(source: S, from start: R, _ combine: (result: R, value: T) => R): R
 {
     var ret = start;
@@ -364,6 +489,7 @@ export func reduce<S: Sequence<T>, T, R>(source: S, from start: R, _ combine: (r
     return ret;
 }
 
+#doc { How many values there are. This goes through all of them. }
 export func count<S: Sequence<T>, T>(source: S): int
 {
     var ret = 0;
@@ -371,7 +497,7 @@ export func count<S: Sequence<T>, T>(source: S): int
     return ret;
 }
 
-/// Is the function true for at least one of the values?
+#doc { Is the function true for at least one of the values? }
 export func any<S: Sequence<T>, T>(source: S, _ is_true: (value: T) => bool): bool
 {
     for(source each value)
@@ -381,7 +507,7 @@ export func any<S: Sequence<T>, T>(source: S, _ is_true: (value: T) => bool): bo
     return false;
 }
 
-/// Is the function true for all values? It is if there are none.
+#doc { Is the function true for all values? It is if there are none. }
 export func all<S: Sequence<T>, T>(source: S, _ is_true: (value: T) => bool): bool
 {
     for(source each value)
@@ -391,7 +517,17 @@ export func all<S: Sequence<T>, T>(source: S, _ is_true: (value: T) => bool): bo
     return true;
 }
 
-/// The first value where the function returns true.
+#doc
+{
+    The first value where the function returns true.
+
+    #return  nothing if there is no such value
+    #example
+    {
+        #assert (range(0, to: 10) |> find([](x) => x * x > 20) |> $.get_or(0)) == 5;
+        #assert (range(0, to: 10) |> find([](x) => x < 0) |> $.has_value()) == false;
+    }
+}
 export func find<S: Sequence<T>, T>(source: S, _ is_wanted: (value: T) => bool): Optional<T>
 {
     for(source each value)
@@ -401,7 +537,7 @@ export func find<S: Sequence<T>, T>(source: S, _ is_wanted: (value: T) => bool):
     return Optional<T>.none();
 }
 
-/// All values with the same key, in the same order as before.
+#doc { All values with the same key, in the same order as before. }
 export func group<S: Sequence<T>, T, K>(source: S, by find_key: (value: T) => K): Dictionary<K, Array<T>>
 {
     var ret = Dictionary<K, Array<T>> {};
@@ -416,7 +552,7 @@ export func group<S: Sequence<T>, T, K>(source: S, by find_key: (value: T) => K)
     return ret;
 }
 
-/// The same as a for each, but at the end of a pipeline.
+#doc { The same as a for each, but at the end of a pipeline. }
 export proc for_each<S: Sequence<T>, T>(source: S, _ action: (value: T) => void)
 {
     for(source each value) { action(value); }

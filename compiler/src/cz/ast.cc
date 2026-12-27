@@ -34,14 +34,14 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         std::vector<std::string> ret;
 
+        if(module.documentation != nullptr)
+        {
+            ret.emplace_back(with_documentation(module.documentation, ""));
+        }
+
         for(const auto& x: module.imports)
         {
-            std::vector<std::string> names = {x.module_name};
-            for(const auto& name: x.names)
-            {
-                names.emplace_back(print_attributes(name.attributes) + name.name);
-            }
-            ret.emplace_back(parenthesize(x.is_export ? "export" : "import", names));
+            ret.emplace_back(print_import(x));
         }
 
         for(const auto& x: module.structs)
@@ -71,13 +71,13 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             {
                 children.emplace_back(print_function(function));
             }
-            ret.emplace_back(print_declaration("trait", x.attributes, x.is_exported, children));
+            ret.emplace_back(with_documentation(x.documentation, print_declaration("trait", x.attributes, x.is_exported, children)));
         }
 
         for(const auto& x: module.consts)
         {
             const auto variable = x.variable->accept(this);
-            ret.emplace_back(x.is_exported ? parenthesize("export", {variable}) : variable);
+            ret.emplace_back(with_documentation(x.documentation, x.is_exported ? parenthesize("export", {variable}) : variable));
         }
 
         for(const auto& x: module.functions)
@@ -87,10 +87,45 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
 
         for(const auto& x: module.macros)
         {
-            ret.emplace_back(print_declaration("macro", x->attributes, x->is_exported, {x->name, parenthesize("params", print_macro_parameters(x->parameters)), parenthesize("{}", print_statements(x->body))}));
+            ret.emplace_back(with_documentation(x->documentation, print_declaration("macro", x->attributes, x->is_exported, {x->name, parenthesize("params", print_macro_parameters(x->parameters)), parenthesize("{}", print_statements(x->body))})));
         }
 
         return show_inserted_names(parenthesize("module", ret));
+    }
+
+    std::string
+    print_import(const ImportDeclaration& x)
+    {
+        std::vector<std::string> names = {x.module_name};
+        for(const auto& name: x.names)
+        {
+            names.emplace_back(print_attributes(name.attributes) + name.name);
+        }
+        return parenthesize(x.is_export ? "export" : "import", names);
+    }
+
+    /// The declaration is the last child of the documentation, and returned as it is if there is none
+    std::string
+    with_documentation(const std::shared_ptr<const Documentation>& documentation, const std::string& declaration)
+    {
+        if(documentation == nullptr)
+        {
+            return declaration;
+        }
+        std::vector<std::string> children = {quote_string(documentation->text)};
+        for(const auto& x: documentation->parameters) { children.emplace_back(parenthesize("param", {x.name, quote_string(x.text)})); }
+        if(documentation->result) { children.emplace_back(parenthesize("return", {quote_string(documentation->result->text)})); }
+        for(const auto& x: documentation->see) { children.emplace_back(parenthesize("see", {x.name, quote_string(x.text)})); }
+        for(const auto& x: documentation->examples)
+        {
+            std::vector<std::string> example = {quote_string(x.title)};
+            for(const auto& import: x.imports) { example.emplace_back(print_import(import)); }
+            for(const auto& structure: x.function->structs) { example.emplace_back(print_struct(structure)); }
+            for(auto& statement: print_statements(*x.function->body)) { example.emplace_back(std::move(statement)); }
+            children.emplace_back(parenthesize("example", example));
+        }
+        if(declaration.empty() == false) { children.emplace_back(declaration); }
+        return parenthesize(documentation->is_module ? "doc-module" : "doc", children);
     }
 
     /// each attribute is followed by a space
@@ -141,7 +176,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             children.emplace_back(print_function(function));
         }
-        return print_declaration("struct", x.attributes, x.is_exported, children);
+        return with_documentation(x.documentation, print_declaration("struct", x.attributes, x.is_exported, children));
     }
 
     std::string
@@ -149,13 +184,13 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         std::vector<std::string> children = {x.name + type_parameters_to_string(x.type_parameters)};
         add_variants(&children, x.variants);
-        return print_declaration("union", x.attributes, x.is_exported, children);
+        return with_documentation(x.documentation, print_declaration("union", x.attributes, x.is_exported, children));
     }
 
     std::string
     print_typedef(const TypedefDeclaration& x)
     {
-        return print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name + type_parameters_to_string(x.type_parameters), type_to_string(x.type)});
+        return with_documentation(x.documentation, print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name + type_parameters_to_string(x.type_parameters), type_to_string(x.type)}));
     }
 
     std::string
@@ -164,9 +199,9 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         std::vector<std::string> children = {x.name + (x.size ? ":" + type_to_string(*x.size) : "")};
         for(const auto& value: x.values)
         {
-            children.emplace_back(value.value != nullptr ? parenthesize(value.name, {value.value->accept(this)}) : value.name);
+            children.emplace_back(with_documentation(value.documentation, value.value != nullptr ? parenthesize(value.name, {value.value->accept(this)}) : value.name));
         }
-        return print_declaration(x.is_bitset ? "bitset" : "enum", x.attributes, x.is_exported, children);
+        return with_documentation(x.documentation, print_declaration(x.is_bitset ? "bitset" : "enum", x.attributes, x.is_exported, children));
     }
 
     void
@@ -178,11 +213,11 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             {
                 std::vector<std::string> fields;
                 add_fields(&fields, *variant.fields);
-                children->emplace_back(parenthesize(variant.name, fields));
+                children->emplace_back(with_documentation(variant.documentation, parenthesize(variant.name, fields)));
             }
             else
             {
-                children->emplace_back(variant.name);
+                children->emplace_back(with_documentation(variant.documentation, variant.name));
             }
         }
     }
@@ -281,14 +316,20 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         for(const auto& field: fields)
         {
-            children->emplace_back(field.is_embedded
+            children->emplace_back(with_documentation(field.documentation, field.is_embedded
                 ? parenthesize("extend", {type_to_string(field.type)})
-                : fmt::format("{}{}:{}", field.is_let ? "let " : "", field.name, type_to_string(field.type)));
+                : fmt::format("{}{}:{}", field.is_let ? "let " : "", field.name, type_to_string(field.type))));
         }
     }
 
     std::string
     print_function(const FunctionDeclaration& x)
+    {
+        return with_documentation(x.documentation, print_function_only(x));
+    }
+
+    std::string
+    print_function_only(const FunctionDeclaration& x)
     {
         std::vector<std::string> children = {(x.is_static ? "static " : x.is_this_mutable ? "mut " : "") + x.name + type_parameters_to_string(x.type_parameters)};
 
@@ -515,6 +556,14 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             children.emplace_back(parenthesize("export", {variable->accept(this)}));
         }
         return parenthesize("use", children);
+    }
+
+    std::string
+    on_assert_statement(const AssertStatement& x) override
+    {
+        std::vector<std::string> children = {x.condition->accept(this)};
+        if(x.message) { children.emplace_back(x.message->accept(this)); }
+        return parenthesize("assert", children);
     }
 
     std::string
@@ -871,6 +920,8 @@ always_leaves(const Statement& statement)
         return true;
     case StatementType::block_statement:
         return cz::always_leaves(static_cast<const BlockStatement&>(statement).statements);
+    case StatementType::assert_statement:
+        return always_fails(static_cast<const AssertStatement&>(statement));
     case StatementType::use_statement:
         return cz::always_leaves(static_cast<const UseStatement&>(statement).body);
     case StatementType::if_statement:
@@ -936,6 +987,14 @@ bool
 has_break(const std::vector<std::shared_ptr<Statement>>& statements)
 {
     return std::any_of(statements.begin(), statements.end(), [](const std::shared_ptr<Statement>& x) { return has_break(*x); });
+}
+
+
+bool
+always_fails(const AssertStatement& statement)
+{
+    const auto& condition = skip_grouping(*statement.condition);
+    return condition.get_type() == ExpressionType::literal_expression && static_cast<const LiteralExpression&>(condition).value == Literal{false};
 }
 
 

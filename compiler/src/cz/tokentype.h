@@ -17,7 +17,7 @@ namespace cz
         LEFT_BRACE, RIGHT_BRACE,
         LEFT_BRACKET, RIGHT_BRACKET,
         COMMA, DOT, ELLIPSIS, SEMICOLON, COLON, DOLLAR, QUESTION, QUESTION_DOT, QUESTION_QUESTION, QUESTION_QUESTION_EQUAL,
-        HASH_ARRAY, HASH_AS, HASH_ATTRIBUTE, HASH_AUTO, HASH_BASE, HASH_BITSET, HASH_BODY, HASH_CASE, HASH_DEFINE, HASH_DICTIONARY, HASH_EMIT, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR, HASH_MANY, HASH_PAREN, HASH_VALUES,
+        HASH_ARRAY, HASH_AS, HASH_ASSERT, HASH_ATTRIBUTE, HASH_AUTO, HASH_BASE, HASH_BITSET, HASH_BODY, HASH_CASE, HASH_DEFINE, HASH_DICTIONARY, HASH_EMIT, HASH_EXTEND, HASH_IMPLY_AFTER, HASH_IMPLY_REQUIRE, HASH_IMPLY_RESULT, HASH_IMPLY_VAR, HASH_MANY, HASH_PAREN, HASH_VALUES,
 
         // One or two character tokens.
         BANG, BANG_EQUAL,
@@ -39,6 +39,10 @@ namespace cz
 
         // The parts of `f"text {value:format} text"`. There is always a text (that could be empty) before each value and the end.
         FORMAT_START, FORMAT_TEXT, FORMAT_VALUE, FORMAT_COLON, FORMAT_VALUE_END, FORMAT_END,
+
+        // The parts of `#doc { text #param name text #example title { code } }`. There is a text (that could be empty) after the start and
+        // each tag, and the regular tokens for the code are between a example and the end of it.
+        DOC_START, DOC_TEXT, DOC_PARAM, DOC_RETURN, DOC_SEE, DOC_EXAMPLE, DOC_EXAMPLE_END, DOC_END,
 
         // Keywords.
         ALIAS, BREAK, CASE, CONST, CONTINUE, ELSE, ENUM, EXPORT, FALSE, FOR, FROM, FUNC, IF, IMPORT, LET, MUT, NULL_VALUE, PROC,
@@ -70,6 +74,7 @@ namespace cz
         case TokenType::QUESTION_QUESTION: return "??";
         case TokenType::QUESTION_QUESTION_EQUAL: return "??=";
         case TokenType::HASH_AS:        return "#as";
+        case TokenType::HASH_ASSERT:    return "#assert";
         case TokenType::HASH_ATTRIBUTE: return "#attribute";
         case TokenType::HASH_AUTO:      return "#auto";
         case TokenType::HASH_BASE:      return "#base";
@@ -127,6 +132,14 @@ namespace cz
         case TokenType::FORMAT_COLON:   return "format :";
         case TokenType::FORMAT_VALUE_END: return "format }";
         case TokenType::FORMAT_END:     return "end of format";
+        case TokenType::DOC_START:      return "#doc";
+        case TokenType::DOC_TEXT:       return "doc text";
+        case TokenType::DOC_PARAM:      return "#param";
+        case TokenType::DOC_RETURN:     return "#return";
+        case TokenType::DOC_SEE:        return "#see";
+        case TokenType::DOC_EXAMPLE:    return "#example";
+        case TokenType::DOC_EXAMPLE_END: return "end of example";
+        case TokenType::DOC_END:        return "end of doc";
         case TokenType::NUMBER_INT:     return "int number";
         case TokenType::NUMBER_FLOAT:   return "float number";
         case TokenType::ALIAS:          return "alias";

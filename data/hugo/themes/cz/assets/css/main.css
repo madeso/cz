@@ -57,3 +57,130 @@ header nav li {
   font-weight: 700;
   letter-spacing: 1px;
 }
+
+/* pages from cz_compiler --doc, see the api-... shortcodes */
+:root {
+  --api-border: #a8b8d9;
+  --api-head: #e2e8f2;
+  --api-text: #222;
+  --api-link: #3d578c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --api-border: #3b4a66;
+    --api-head: #1f2a3d;
+    --api-text: #ddd;
+    --api-link: #90b0e8;
+  }
+}
+
+.api-list h2 {
+  border-bottom: 1px solid var(--api-border);
+  margin-bottom: 0;
+}
+
+.api-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.api-list li {
+  border-bottom: 1px solid var(--api-border);
+  padding: 0.4rem 0.5rem;
+}
+
+.api-list li:nth-child(odd) {
+  background-color: color-mix(in srgb, var(--api-head) 35%, transparent);
+}
+
+.api-list li p {
+  margin: 0.1rem 0 0 1.5rem;
+}
+
+.api-code {
+  margin: 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.api-code code {
+  background: none;
+  padding: 0;
+}
+
+.api-code a {
+  color: var(--api-link);
+}
+
+.chroma.api-code {
+  background-color: transparent;
+  color: var(--api-text);
+}
+
+.api-item {
+  border: 1px solid var(--api-border);
+  border-radius: 6px;
+  margin: 1.5rem 0;
+  overflow: hidden;
+  scroll-margin-top: 1rem;
+}
+
+.api-item:target {
+  box-shadow: 0 0 0 2px var(--api-link);
+}
+
+.api-item > h3 {
+  margin: 0;
+  padding: 0.4rem 0.75rem 0;
+  background-color: var(--api-head);
+}
+
+.api-item > h3 a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.api-item > .api-code {
+  padding: 0.4rem 0.75rem;
+  background-color: var(--api-head);
+  border-bottom: 1px solid var(--api-border);
+}
+
+.api-item > .api-text,
+.api-item > .api-section {
+  margin: 0.75rem;
+}
+
+/* functions in a type */
+.api-item .api-item {
+  margin: 0.75rem;
+}
+
+.api-section > h4 {
+  margin: 0;
+}
+
+.api-section > .api-text,
+.api-section > .api-row {
+  margin-left: 1.5rem;
+}
+
+.api-section > .api-code {
+  margin: 0.25rem 0 0 1.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--api-border);
+  border-radius: 4px;
+}
+
+.api-row {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) 1fr;
+  gap: 1rem;
+  padding: 0.15rem 0;
+}
+
+.api-text p {
+  margin: 0.25rem 0;
+}

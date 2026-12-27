@@ -22,4 +22,17 @@ A program can also be compiled even if it has errors, with `--allow-errors non-s
 
 Names that start with `#` are reserved for keywords, so new ones can be added without breaking any code. See {{<link "Keywords may start with hash.md">}}.
 
+## In a editor
+
+The folder `editor/vscode` has a extension for Visual Studio Code. It uses `cz_language_server`, that is built together with the compiler and works with other editors too. It has autocomplete, documentation, navigation, rename and quick fixes for many of the errors, for example to import something or to add missing cases.
+
+It knows about things that are special for CZ:
+
+- After a `|>` the first argument isn't included, since that is the value from the pipeline.
+- The functions that match a `.()` are quick fixes, and so is the suggested declaration.
+- *Extract to a function* makes a `func` if that is possible and otherwise a `proc`, and adds `mut` to what is changed.
+- A rename also changes the names of arguments in calls, and functions that follow a trait.
+
+A refactoring is only suggested if the code after it has no new errors.
+
 Back to the {{<link "introduction for programmers/_index.md">}}

@@ -1,0 +1,92 @@
+{
+    "name": "cz",
+    "displayName": "CZ",
+    "description": "Support for the CZ programming language: errors, autocomplete, navigation, rename and refactoring",
+    "version": "0.1.0",
+    "publisher": "cz",
+    "private": true,
+    "engines": { "vscode": "^1.91.0" },
+    "categories": ["Programming Languages"],
+    "main": "./extension.js",
+    "activationEvents": [],
+    "capabilities": {
+        "untrustedWorkspaces": {
+            "supported": "limited",
+            "description": "The language server is only started in folders that you trust, since it could be a program that is built from the folder.",
+            "restrictedConfigurations": ["cz.server.path", "cz.standardLibrary"]
+        },
+        "virtualWorkspaces": { "supported": "limited", "description": "The language server needs files on the disk." }
+    },
+    "contributes": {
+        "languages": [
+            {
+                "id": "cz",
+                "aliases": ["CZ", "cz"],
+                "extensions": [".cz"],
+                "configuration": "./language-configuration.json"
+            }
+        ],
+        "grammars": [
+            {
+                "language": "cz",
+                "scopeName": "source.cz",
+                "path": "./syntaxes/cz.tmLanguage.json"
+            },
+            {
+                "scopeName": "markdown.cz.codeblock",
+                "path": "./syntaxes/markdown.tmLanguage.json",
+                "injectTo": ["text.html.markdown"],
+                "embeddedLanguages": { "meta.embedded.block.cz": "cz" }
+            }
+        ],
+        "semanticTokenScopes": [
+            {
+                "language": "cz",
+                "scopes": {
+                    "macro": ["entity.name.function.macro.cz"],
+                    "enumMember": ["variable.other.enummember.cz"],
+                    "variable.readonly": ["variable.other.constant.cz"]
+                }
+            }
+        ],
+        "commands": [
+            { "command": "cz.restartServer", "title": "Restart the language server", "category": "CZ" }
+        ],
+        "configuration": {
+            "title": "CZ",
+            "properties": {
+                "cz.server.path": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine-overridable",
+                    "markdownDescription": "Path to `cz_language_server`, relative to the workspace folder or absolute. If it is empty the newest one that is built somewhere in the workspace is used, and then one in the `PATH`."
+                },
+                "cz.standardLibrary": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine-overridable",
+                    "markdownDescription": "The folder with the standard library, relative to the workspace folder or absolute. If it is empty the server uses the one next to the source code it was built from."
+                },
+                "cz.trace.server": {
+                    "type": "string",
+                    "enum": ["off", "messages", "verbose"],
+                    "default": "off",
+                    "scope": "window",
+                    "description": "Log what is sent between the editor and the language server."
+                }
+            }
+        }
+    },
+    "scripts": {
+        "test": "node test/grammar.test.js && node test/run.js",
+        "package": "npx --yes @vscode/vsce package --skip-license --allow-missing-repository"
+    },
+    "dependencies": {
+        "vscode-languageclient": "^9.0.1"
+    },
+    "devDependencies": {
+        "@vscode/test-electron": "^2.5.2",
+        "vscode-oniguruma": "^2.0.1",
+        "vscode-textmate": "^9.2.0"
+    }
+}

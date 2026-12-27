@@ -1,16 +1,34 @@
-// A list of values that can change size. Use array[index] to get and set the values.
-// If the values own something then set, remove and clear can't be used, since the values would be lost.
+#doc #module
+{
+    A list of values that can change size.
 
+    #example
+    {
+        var values = Array [1, 2];
+        values.add(3);
+        values[0] = 4;
+        #assert values.size() == 3;
+        #assert values[0] == 4;
+    }
+}
+
+#doc
+{
+    Use `array[index]` to get and set the values. If the values own something then `set`, `remove` and `clear` can't be used,
+    since the values would be lost.
+
+    #param T  the type of the values
+}
 [cpp(type: "std::vector<T>", include: "<vector>")]
 export struct #array Array<T>
 {
     func size(): int;
     #attribute [cpp(code: "return static_cast<std::int64_t>(cz_this.size());")]
 
-    /// Is there a value at the index? The first index is 0.
+    #doc { Is there a value at the index? The first index is 0. }
     func has(index: int): bool { return index >= 0 && index < this.size(); }
 
-    /// The same as array[index], but that also shows where it was used if there is no such index.
+    #doc { The same as array[index], but that also shows where it was used if there is no such index. }
     func get(index: int): T;
     #attribute [cpp(include: "<cstdio>", code: r"""
         if(static_cast<std::size_t>(index) >= cz_this.size())
@@ -33,11 +51,21 @@ export struct #array Array<T>
         cz_this[static_cast<std::size_t>(index)] = value;
     """)]
 
-    /// Add a value to the end.
+    #doc { Add a value to the end. }
     proc mut add(move value: T);
     #attribute [cpp(pure: true, include: "<utility>", code: "cz_this.push_back(std::move(value));")]
 
-    /// Remove a value and return it.
+    #doc
+    {
+        Remove a value and return it. What is after it is moved one step.
+
+        #example
+        {
+            var values = Array ["a", "b"];
+            #assert values.take(0) == "a";
+            #assert values[0] == "b";
+        }
+    }
     proc mut take(index: int): T;
     #attribute [cpp(pure: true, include: "<cstdio>", code: r"""
         if(static_cast<std::size_t>(index) >= cz_this.size())
@@ -51,7 +79,7 @@ export struct #array Array<T>
         return cz_value;
     """)]
 
-    /// Change a value and return the old one.
+    #doc { Change a value and return the old one. }
     proc mut replace(index: int, move value: T): T;
     #attribute [cpp(pure: true, include: "<cstdio>", code: r"""
         if(static_cast<std::size_t>(index) >= cz_this.size())
@@ -65,7 +93,7 @@ export struct #array Array<T>
         return cz_value;
     """)]
 
-    /// Does nothing if there is no such index.
+    #doc { Does nothing if there is no such index. }
     proc mut remove(index: int);
     #attribute [owns_nothing, cpp(pure: true, code: """
         if(static_cast<std::size_t>(index) < cz_this.size())

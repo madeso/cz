@@ -1,0 +1,17 @@
+# Generate the documentation of FILES with COMPILER to OUTPUT, and check that it is the same as in EXPECTED.
+execute_process(COMMAND ${COMPILER} --doc ${OUTPUT} --doc-format hugo --doc-title "Standard library" ${FILES} RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Unable to generate the documentation")
+endif()
+
+file(GLOB actual RELATIVE ${OUTPUT} ${OUTPUT}/*.md)
+file(GLOB expected RELATIVE ${EXPECTED} ${EXPECTED}/*.md)
+if(NOT actual STREQUAL expected)
+    message(FATAL_ERROR "There are other pages than expected, build the target site_documentation to update them")
+endif()
+foreach(page IN LISTS actual)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files --ignore-eol ${OUTPUT}/${page} ${EXPECTED}/${page} RESULT_VARIABLE result)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "${page} isn't up to date, build the target site_documentation to update it")
+    endif()
+endforeach()

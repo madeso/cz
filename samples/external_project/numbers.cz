@@ -1,0 +1,10 @@
+export struct Range
+{
+    first: int;
+    last: int;
+}
+
+export func middle(range: Range): int
+{
+    return (range.first + range.last) / 2;
+}

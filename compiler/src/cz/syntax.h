@@ -110,6 +110,8 @@ struct FunctionTypeName
     TypeName result;
 };
 
+struct Documentation;
+
 struct FieldDeclaration
 {
     std::string name;
@@ -117,6 +119,7 @@ struct FieldDeclaration
     TypeName type;
     bool is_embedded = false; // from `#extend`, always first and has the same name as the type
     bool is_let = false; // can only change if the whole struct is replaced, the default is `var`
+    std::shared_ptr<const Documentation> documentation = nullptr; // null if there is none
 };
 
 /// `struct Name`, `struct #array Name` or `struct #dictionary Name`

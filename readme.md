@@ -20,3 +20,25 @@ Roughly the plan is as follows (not necessarily in order):
 - ui commands/ctrl+p sample
 - json/kdl parser
 - jai interpreter
+
+# Using the compiler
+
+There is a proof of concept compiler that transpiles CZ to C++. It needs CMake 3.31.1 and a C++20 compiler, and has only been tested with Visual Studio on Windows.
+
+To write a program in a repository of its own, add this one as a submodule:
+
+```
+git submodule add https://github.com/madeso/cz.git external/cz
+```
+
+```cmake
+cmake_minimum_required(VERSION 3.31.1)
+project(my_game LANGUAGES C CXX)
+
+add_subdirectory(external/cz)
+cz_add_executable(my_game main.cz)
+```
+
+The imported modules are found automatically, and `my_game` is a regular CMake target, so it can use C++ code and libraries with `target_sources` and `target_link_libraries`. `samples/external_project` is a complete example to copy.
+
+`editor/vscode` has a extension for Visual Studio Code with autocomplete, navigation and refactoring.

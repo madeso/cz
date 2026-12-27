@@ -612,3 +612,38 @@ TEST_CASE("parser function values", "[parser]")
     CHECK(StringEq(parse_all("func a(): void { }"), "(module (func a (params) ({})))"));
     CHECK(StringEq(parse_body("let a: void = b;"), "(let a:void (get b))"));
 }
+
+TEST_CASE("parser assert", "[parser]")
+{
+    CHECK(StringEq(parse_body("#assert a == 1; #assert a, \"b\" + c; if(a) #assert b;"), "(assert (== (get a) 1)) (assert (get a) (+ \"b\" (get c))) (if (get a) (assert (get b)))"));
+    CHECK(StringEq(parse_body("#assert; #assert a b; #assert a,; let b = 1"), "main.cz:1:18 Expected expression but found ';'\nmain.cz:1:29 Missing ';' after #assert\nmain.cz:1:43 Expected expression but found ';'\nmain.cz:1:54 Missing ';' after variable declaration\n"));
+}
+
+TEST_CASE("parser documentation", "[parser]")
+{
+    CHECK(StringEq(parse_all("#doc #module { About the module. } from a import b; #doc { A const. } export const c = 1; #doc { A type. } type D = int; #doc { A alias. } alias E = int;"), "(module (doc-module \"About the module.\") (import a b) (doc \"A type.\" (type D int)) (doc \"A alias.\" (alias E int)) (doc \"A const.\" (export (const c 1))))"));
+    CHECK(StringEq(parse_all("#doc { A function.\n #param a the value\n #param b\n #return the result\n #see g and more } [unused] func f(a: int, b: int): int { return 1; }"), "(module (doc \"A function.\" (param a \"the value\") (param b \"\") (return \"the result\") (see g \"and more\") (func [(unused)] f (params a:int b:int) (returns int) ({} (return 1)))))"));
+    CHECK(StringEq(parse_all("#doc { A struct. } struct A { #doc { A field. } a: int; #doc { A func. } func f(): int { return 1; } #doc { A static. } static func g(): int { return 1; } b: int; }"), "(module (doc \"A struct.\" (struct A (doc \"A field.\" a:int) b:int (doc \"A func.\" (func f (params) (returns int) ({} (return 1)))) (doc \"A static.\" (func static g (params) (returns int) ({} (return 1)))))))"));
+    CHECK(StringEq(parse_all("#doc { A union. } enum union A { #doc { A variant. } B { #doc { A field. } c: int }, #doc { Other. } D } #doc { A enum. } enum E { #doc { A value. } F, G = 2 }"), "(module (doc \"A union.\" (union A (doc \"A variant.\" (B (doc \"A field.\" c:int))) (doc \"Other.\" D))) (doc \"A enum.\" (enum E (doc \"A value.\" F) (G 2))))"));
+    CHECK(StringEq(parse_all("#doc { A trait. } trait A { #doc { A func. } func f(): int; } #doc { A macro. } #define @m(): Body { }"), "(module (doc \"A trait.\" (trait A (doc \"A func.\" (func f (params) (returns int))))) (doc \"A macro.\" (macro @m (params) ({}))))"));
+    CHECK(StringEq(parse_all("#doc { A example.\n #example { f(); }\n #example with a title { from b import c; struct D { #doc { Inner. } x: int; } let d = c('}'); } } func f() {}"), "(module (doc \"A example.\" (example \"\" (expr (call (get f)))) (example \"with a title\" (import b c) (struct D (doc \"Inner.\" x:int)) (let d (call (get c) \"}\"))) (func f (params) ({}))))"));
+
+    // the code in a example doesn't change the module
+    CHECK(StringEq(parse_all("#doc { #example { let a = t''; .a(1); @b(); } } func f() {}"), "(module (doc \"\" (example \"\" (import template) (let a (t \"\")) (expr (.a 1)) (@b)) (func f (params) ({}))))"));
+
+    const auto wrong = [](const std::string& code) { return parse_all(code); };
+    CHECK(StringEq(wrong("#doc { a } #doc { b } func f() {}"), "main.cz:1:12 What is after this already has a #doc\n"));
+    CHECK(StringEq(wrong("#doc #module { a } #doc #module { b } func f() {}"), "main.cz:1:20 The module already has a #doc\n"));
+    CHECK(StringEq(wrong("func f() {} #doc { a }"), "main.cz:1:13 There is no declaration after this #doc, write #doc #module if it is about the module\n"));
+    CHECK(StringEq(wrong("#doc { a } from a import b; func f() {}"), "main.cz:1:1 There is no declaration after this #doc, write #doc #module if it is about the module\n"));
+    CHECK(StringEq(wrong("struct A { a: int; #doc { b } } enum B { A, #doc { b } } enum union C { #doc #module { b } A }"), "main.cz:1:20 There is nothing after this #doc\nmain.cz:1:45 There is nothing after this #doc\nmain.cz:1:73 #doc #module can't be in a type\n"));
+    CHECK(StringEq(wrong("struct A { #doc { b } #imply_var {has: bool => .a == .B;} }"), "main.cz:1:12 #imply_var can't have a #doc\n"));
+    CHECK(StringEq(wrong("#doc { #return a\n #return b } func f() {}"), "main.cz:2:2 There already is a #return\n"));
+    CHECK(StringEq(wrong("#doc { #example { a(); } text } func f() {}"), "main.cz:1:26 There can't be text after a #example, write it before the tags\n"));
+    CHECK(StringEq(wrong("#doc { #example { let a = ; from a import b; } } func f() { let a = ; }"), "main.cz:1:27 Expected expression but found ';'\nmain.cz:1:29 The imports have to be first in the example\nmain.cz:1:69 Expected expression but found ';'\n"));
+    CHECK(StringEq(wrong("#doc { #example { from a export b; func b() {} } } func f() {}"), "main.cz:1:24 A example can only import\nmain.cz:1:36 The code in a example is in a function, so this can't be declared here\n"));
+    // the function continues, but not if it looks like the } is missing
+    CHECK(StringEq(wrong("func f() { #doc { a } let a = 1; #doc { b } }"), "main.cz:1:12 #doc can only be used outside of functions, write a comment with // instead\nmain.cz:1:34 #doc can only be used outside of functions, write a comment with // instead\n"));
+    CHECK(StringEq(wrong("func f() { let a = 1; #doc { b } func g() { let b = ; }"), "main.cz:1:23 Expected '}' after block but found '#doc'\nmain.cz:1:53 Expected expression but found ';'\n"));
+    CHECK(StringEq(wrong("#doc { #tag } func f() {} #doc { a } let a = 1; #doc { b } func g() { let a = ; }"), "main.cz:1:8 Unknown tag '#tag' in #doc, write \\#tag if it is a part of the text\nmain.cz:1:38 Only const variables are allowed outside of functions\nmain.cz:1:79 Expected expression but found ';'\n"));
+}

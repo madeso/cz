@@ -1,0 +1,759 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "CZ",
+    "scopeName": "source.cz",
+    "patterns": [
+        {
+            "include": "#documentation"
+        },
+        {
+            "include": "#code"
+        }
+    ],
+    "repository": {
+        "code": {
+            "patterns": [
+                {
+                    "include": "#comments"
+                },
+                {
+                    "include": "#strings"
+                },
+                {
+                    "include": "#attribute"
+                },
+                {
+                    "include": "#declarations"
+                },
+                {
+                    "include": "#braces"
+                },
+                {
+                    "include": "#keywords"
+                },
+                {
+                    "include": "#numbers"
+                },
+                {
+                    "include": "#calls"
+                },
+                {
+                    "include": "#operators"
+                }
+            ]
+        },
+        "braces": {
+            "patterns": [
+                {
+                    "begin": "\\{",
+                    "end": "\\}",
+                    "beginCaptures": {
+                        "0": {
+                            "name": "punctuation.section.block.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.section.block.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#documentation"
+                        },
+                        {
+                            "include": "#code"
+                        }
+                    ]
+                }
+            ]
+        },
+        "comments": {
+            "patterns": [
+                {
+                    "match": "//.*$",
+                    "name": "comment.line.double-slash.cz"
+                },
+                {
+                    "begin": "/\\*",
+                    "end": "\\*/",
+                    "name": "comment.block.cz"
+                }
+            ]
+        },
+        "documentation": {
+            "begin": "(#doc)\\b\\s*(#module)?",
+            "end": "(?<=\\})",
+            "beginCaptures": {
+                "1": {
+                    "name": "keyword.other.documentation.cz"
+                },
+                "2": {
+                    "name": "keyword.other.documentation.cz"
+                }
+            },
+            "patterns": [
+                {
+                    "begin": "\\{",
+                    "end": "\\}",
+                    "patterns": [
+                        {
+                            "include": "#documentation-text"
+                        }
+                    ],
+                    "contentName": "comment.block.documentation.cz"
+                }
+            ]
+        },
+        "documentation-text": {
+            "patterns": [
+                {
+                    "match": "\\\\[{}#\\\\]",
+                    "name": "constant.character.escape.cz"
+                },
+                {
+                    "match": "(#param)\\b[ \\t]*([A-Za-z_][A-Za-z0-9_]*)?",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.documentation.cz"
+                        },
+                        "2": {
+                            "name": "variable.parameter.cz"
+                        }
+                    }
+                },
+                {
+                    "match": "(#see)\\b[ \\t]*(@?[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)?)?",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.other.documentation.cz"
+                        },
+                        "2": {
+                            "name": "entity.name.type.cz"
+                        }
+                    }
+                },
+                {
+                    "match": "#return\\b",
+                    "name": "keyword.other.documentation.cz"
+                },
+                {
+                    "begin": "(#example)\\b([^{\\n]*)",
+                    "end": "(?<=\\})",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "keyword.other.documentation.cz"
+                        },
+                        "2": {
+                            "name": "markup.heading.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "begin": "\\{",
+                            "end": "\\}",
+                            "name": "meta.embedded.block.cz",
+                            "patterns": [
+                                {
+                                    "include": "#documentation"
+                                },
+                                {
+                                    "include": "#code"
+                                }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "match": "`[^`\\n]*`",
+                    "name": "markup.inline.raw.cz"
+                },
+                {
+                    "begin": "\\{",
+                    "end": "\\}",
+                    "patterns": [
+                        {
+                            "include": "#documentation-text"
+                        }
+                    ]
+                }
+            ]
+        },
+        "strings": {
+            "patterns": [
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:rf|fr|rt|tr))(\"\"\")",
+                    "end": "\"\"\"",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:f|t))(\"\"\")",
+                    "end": "\"\"\"",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        },
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "(?<![A-Za-z0-9_])(r)(\"\"\")",
+                    "end": "\"\"\"",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": []
+                },
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "()(\"\"\")",
+                    "end": "\"\"\"",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:rf|fr|rt|tr))(''')",
+                    "end": "'''",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:f|t))(''')",
+                    "end": "'''",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        },
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "(?<![A-Za-z0-9_])(r)(''')",
+                    "end": "'''",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": []
+                },
+                {
+                    "name": "string.quoted.triple.cz",
+                    "begin": "()(''')",
+                    "end": "'''",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:rf|fr|rt|tr))(\")",
+                    "end": "\"|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:f|t))(\")",
+                    "end": "\"|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        },
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.double.cz",
+                    "begin": "(?<![A-Za-z0-9_])(r)(\")",
+                    "end": "\"|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": []
+                },
+                {
+                    "name": "string.quoted.double.cz",
+                    "begin": "()(\")",
+                    "end": "\"|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.single.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:rf|fr|rt|tr))(')",
+                    "end": "'|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.single.cz",
+                    "begin": "(?<![A-Za-z0-9_])((?:f|t))(')",
+                    "end": "'|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        },
+                        {
+                            "include": "#format"
+                        }
+                    ]
+                },
+                {
+                    "name": "string.quoted.single.cz",
+                    "begin": "(?<![A-Za-z0-9_])(r)(')",
+                    "end": "'|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": []
+                },
+                {
+                    "name": "string.quoted.single.cz",
+                    "begin": "()(')",
+                    "end": "'|$",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.string.cz"
+                        },
+                        "2": {
+                            "name": "punctuation.definition.string.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.definition.string.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "match": "\\\\.",
+                            "name": "constant.character.escape.cz"
+                        }
+                    ]
+                }
+            ]
+        },
+        "format": {
+            "patterns": [
+                {
+                    "match": "\\{\\{|\\}\\}",
+                    "name": "constant.character.escape.cz"
+                },
+                {
+                    "begin": "\\{",
+                    "end": "\\}",
+                    "name": "meta.embedded.expression.cz",
+                    "beginCaptures": {
+                        "0": {
+                            "name": "punctuation.section.embedded.begin.cz"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "punctuation.section.embedded.end.cz"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "begin": "\\(",
+                            "end": "\\)",
+                            "patterns": [
+                                {
+                                    "include": "#code"
+                                }
+                            ]
+                        },
+                        {
+                            "begin": "\\[",
+                            "end": "\\]",
+                            "patterns": [
+                                {
+                                    "include": "#code"
+                                }
+                            ]
+                        },
+                        {
+                            "begin": ":",
+                            "end": "(?=\\})",
+                            "name": "constant.other.placeholder.cz",
+                            "patterns": [
+                                {
+                                    "include": "#format"
+                                }
+                            ]
+                        },
+                        {
+                            "include": "#code"
+                        }
+                    ]
+                }
+            ]
+        },
+        "attribute": {
+            "patterns": [
+                {
+                    "match": "(?<=\\[|, )(cpp|unused|owns_nothing)\\b(?=[\\](,])",
+                    "name": "entity.other.attribute-name.cz"
+                }
+            ]
+        },
+        "declarations": {
+            "patterns": [
+                {
+                    "match": "\\b(func|proc)\\b(?:\\s+(mut)\\b)?(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.function.cz"
+                        },
+                        "2": {
+                            "name": "storage.modifier.cz"
+                        },
+                        "3": {
+                            "name": "entity.name.function.cz"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b(struct|trait|enum\\s+union|enum|type|alias)\\b(?:\\s+(#array|#dictionary|#bitset))?(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.cz"
+                        },
+                        "2": {
+                            "name": "storage.modifier.cz"
+                        },
+                        "3": {
+                            "name": "entity.name.type.cz"
+                        }
+                    }
+                },
+                {
+                    "match": "(#define)\\s+(@[A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.cz"
+                        },
+                        "2": {
+                            "name": "entity.name.function.macro.cz"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b(from)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(import|export)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.control.import.cz"
+                        },
+                        "2": {
+                            "name": "entity.name.namespace.cz"
+                        },
+                        "3": {
+                            "name": "keyword.control.import.cz"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b(let|var|const)\\b(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+                    "captures": {
+                        "1": {
+                            "name": "storage.type.cz"
+                        },
+                        "2": {
+                            "name": "variable.other.cz"
+                        }
+                    }
+                }
+            ]
+        },
+        "keywords": {
+            "patterns": [
+                {
+                    "match": "\\b(if|else|while|for|switch|case|break|continue|return|use|with)\\b",
+                    "name": "keyword.control.cz"
+                },
+                {
+                    "match": "\\bdefault\\b(?=\\s*(:|=>))|\\beach\\b",
+                    "name": "keyword.control.cz"
+                },
+                {
+                    "match": "#(assert|body|case|emit|values)\\b",
+                    "name": "keyword.control.cz"
+                },
+                {
+                    "match": "#(array|as|attribute|auto|base|bitset|define|dictionary|extend|imply_after|imply_require|imply_result|imply_var|many)\\b",
+                    "name": "keyword.other.cz"
+                },
+                {
+                    "match": "\\b(export|static|mut|move)\\b",
+                    "name": "storage.modifier.cz"
+                },
+                {
+                    "match": "\\b(true|false|null)\\b",
+                    "name": "constant.language.cz"
+                },
+                {
+                    "match": "\\bthis\\b|\\$",
+                    "name": "variable.language.cz"
+                },
+                {
+                    "match": "\\b(int|uint|float|bool|string|void|[iu](?:8|16|32|64)|f32|f64)\\b",
+                    "name": "support.type.primitive.cz"
+                }
+            ]
+        },
+        "numbers": {
+            "patterns": [
+                {
+                    "match": "\\b[0-9]+(\\.[0-9]+)?\\b",
+                    "name": "constant.numeric.cz"
+                }
+            ]
+        },
+        "calls": {
+            "patterns": [
+                {
+                    "match": "@[A-Za-z_][A-Za-z0-9_]*",
+                    "name": "entity.name.function.macro.cz"
+                },
+                {
+                    "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()",
+                    "name": "entity.name.function.cz"
+                },
+                {
+                    "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+                    "name": "entity.name.type.cz"
+                }
+            ]
+        },
+        "operators": {
+            "patterns": [
+                {
+                    "match": "\\|>|=>|&&|\\|\\||\\?\\?=?|\\?\\.|\\.\\.\\.|<<|[-+*/%&|^=!<>]=?|~",
+                    "name": "keyword.operator.cz"
+                }
+            ]
+        }
+    }
+}

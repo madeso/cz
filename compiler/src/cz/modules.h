@@ -25,6 +25,11 @@ enum class AllowedErrors
     all // also when some of the code was skipped, since it couldn't be parsed
 };
 
+enum class ProgramKind
+{
+    main, examples
+};
+
 struct LoadResult
 {
     int errors = 0;
@@ -35,6 +40,8 @@ struct LoadResult
 /// Parse a file and everything it imports, directly or not.
 /// Imports are searched for next to the importing file and then in std_dir.
 /// `main_source` is the content of main_path.
+/// With `ProgramKind::examples` the last module is instead one that runs the examples in the documentation of the main file. If there
+/// are no examples then the program is the same as for `main`.
 LoadResult
 load_program
 (
@@ -42,7 +49,8 @@ load_program
     std::string main_source,
     const std::filesystem::path& std_dir,
     const FileReader& read_file,
-    ErrorHandler* error_handler
+    ErrorHandler* error_handler,
+    ProgramKind kind = ProgramKind::main
 );
 
 /// Can the program be checked, or are there errors that aren't allowed?

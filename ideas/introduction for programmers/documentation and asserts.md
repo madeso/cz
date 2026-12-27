@@ -1,0 +1,97 @@
+---
+title: 'Documentation and asserts'
+summary: '`#doc`, examples that are tested, and `#assert`'
+weight: 75
+---
+
+## Asserts
+
+`#assert` stops the program if something isn't true. It is always checked, and it can be used in a `func` too:
+
+```c
+func average(sum: int, count: int): int
+{
+    #assert count > 0, "there has to be something";
+    return sum / count;
+}
+```
+
+The message is optional, and only evaluated if it is needed. If two values are compared then both of them are printed:
+
+```
+Stopped at a assert that isn't true:
+main.cz:3:13: 'count > 0' is false, 0 > 0
+there has to be something
+```
+
+The compiler remembers it, in the same way as for a `if`:
+
+```c
+struct Node { value: int; next: Node*?; }
+
+func next_value(node: Node): int
+{
+    #assert node.next != null;
+    return node.next.value;
+}
+```
+
+`#assert false;` is for a place that never should be reached, so nothing has to be returned after it.
+
+## Documentation
+
+Write `#doc` in front of something to document it. The text is markdown:
+
+```c
+#doc
+{
+    The part of the text that is between two places.
+
+    #param text   where to look
+    #param start  the first character to include
+    #param end    the first one that isn't included
+    #return       a empty string if the end is before the start
+    #see length
+
+    #example
+    {
+        #assert part("hello", from: 1, to: 3) == "el";
+    }
+}
+export func part(text: string, from start: int, to end: int): string;
+#attribute [cpp(code: "return end > start ? text.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(end - start)) : \"\";")]
+
+#doc { How long the text is, in bytes. }
+export func length(text: string): int;
+#attribute [cpp(code: "return static_cast<std::int64_t>(text.size());")]
+```
+
+- `#param`, `#return`, `#see` and `#example` are only tags if they are first on a line. The compiler checks that the names exist, and it is a warning to only document some of the parameters. `#param` uses the name in the function, and the page shows both names.
+- `#see` is followed by a name, `Type.name` or a link. It has to be declared in the same module or imported.
+- Braces in the text have to match. Write `\{` or `\}` if there only is one of them.
+- Fields, variants and enum values can have a `#doc` too, but without tags. `#doc #module {}` is for the whole file.
+- Types, `mut` and state hints are always shown, so there is no need to repeat them in the text.
+
+### Examples
+
+A `#example` is the code in a `proc`. It can use everything that is exported from the module, and other things are imported first in the example. A regular build only checks the syntax. This makes a program that runs all of the examples in a file, and stops if a `#assert` isn't true:
+
+```
+cz_compiler --examples -o some/folder text.cz
+```
+
+With cmake it is `cz_add_executable(text_examples text.cz EXAMPLES MODULES io)`.
+
+### Pages
+
+This writes a markdown page for each file and one with links to all of them. The code in the examples has to be correct:
+
+```
+cz_compiler --doc some/folder --doc-title "My library" text.cz other.cz
+```
+
+`--doc-format plain` is the default and only uses markdown. `--doc-format hugo` adds front matter and shortcodes, for a site that decides what it looks like. {{<link "standard library/_index.md">}} is made with that.
+
+See {{<link "documentation-support.md">}}.
+
+Back to the {{<link "introduction for programmers/_index.md">}}

@@ -14,8 +14,10 @@
 
 #include "cz/ast.h"
 #include "cz/cpp_names.h"
+#include "cz/documentation.h"
 #include "cz/errorhandler.h"
 #include "cz/format.h"
+#include "cz/listener.h"
 #include "cz/macros.h"
 #include "cz/printhandler.h"
 #include "cz/unnamed.h"
@@ -297,6 +299,24 @@ struct ModuleOutput
     bool can_sort_types = false; // is everything that a new type could contain already sorted?
 };
 
+/// Everything that is declared outside of functions, it's more than one for functions with the same name
+std::vector<Offset>
+find_declared(const Symbol& symbol)
+{
+    return std::visit([](const auto& x) -> std::vector<Offset>
+    {
+        using T = std::decay_t<decltype(x)>;
+        if constexpr(std::is_same_v<T, FunctionSymbols>)
+        {
+            std::vector<Offset> ret;
+            for(const auto& function: x) { ret.emplace_back(function.function->declaration->offset); }
+            return ret;
+        }
+        else if constexpr(std::is_same_v<T, const ConstInfo*>) { return {x->declaration->name_offset}; }
+        else { return {x->offset}; }
+    }, symbol);
+}
+
 /// How to check something that is made from a generic type
 struct GenericContext
 {
@@ -342,6 +362,7 @@ struct GenericState
     std::unordered_map<const FunctionInfo*, GenericFunction*> generic_functions; // from the info in it
     std::vector<std::unique_ptr<PointerInfo>>* pointers;
     std::vector<std::unique_ptr<FunctionValueInfo>>* function_types;
+    CheckListener* listener = nullptr; // null if there is none
 
     /// A function parameter that is used as a argument for another function
     struct PassedFunction
@@ -1025,6 +1046,65 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
 
     // --------------------------------------------------------------------------------------------
+    // listener
+
+    CheckListener*
+    find_listener() const
+    {
+        return is_only_for_suggestions ? nullptr : generic_state->listener;
+    }
+
+    void
+    tell_name(const std::string& name, const Offset& where, const Offset& declaration, bool is_member = false) const
+    {
+        if(auto* listener = find_listener()) { listener->on_name(hide_macro_names(name), where, declaration, is_member); }
+    }
+
+    /// A type, function or anything else that isn't a variable or in something. Does nothing if there is no such name.
+    void
+    tell_symbol(const std::string& name, const Offset& where) const
+    {
+        auto* listener = find_listener();
+        if(listener == nullptr) { return; }
+        if(type_arguments.contains(name))
+        {
+            listener->on_type_parameter(hide_macro_names(name), where);
+            return;
+        }
+        const auto local = local_types.find(name);
+        const auto* entry = local != local_types.end() ? &local->second.entry : find_entry(symbols, name);
+        if(entry == nullptr) { return; }
+        for(const auto& declaration: find_declared(entry->symbol)) { tell_name(name, where, declaration); }
+    }
+
+    void
+    tell_expected(const Offset& where, const Type& type) const
+    {
+        if(auto* listener = find_listener()) { listener->on_expected(where, type); }
+    }
+
+    void
+    tell_unknown(UnknownName::Kind kind, const std::string& name, const Offset& offset, const Type& owner = {}, bool is_field = false) const
+    {
+        auto* listener = find_listener();
+        if(listener == nullptr) { return; }
+        auto unknown = UnknownName{kind, hide_macro_names(name), offset, owner};
+        unknown.is_field = is_field;
+        for(const auto& [type_name, type]: type_arguments) { unknown.local_types.emplace_back(type_name); }
+        for(const auto& [type_name, type]: local_types) { unknown.local_types.emplace_back(type_name); }
+        for(auto index = first_visible_scope; index < scopes.size(); index += 1)
+        {
+            for(const auto& [variable, local]: scopes[index])
+            {
+                // the ones in a macro can't be used
+                if(variable.find(macro_name_separator) == std::string::npos) { unknown.variables.emplace_back(VisibleVariable{variable, local.type}); }
+            }
+        }
+        listener->on_unknown(unknown);
+    }
+
+
+    // --------------------------------------------------------------------------------------------
     // attributes and usage
 
     /// Reports all attributes that can't be used, except for cpp if it is allowed.
@@ -1159,6 +1239,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         for(const auto& name: module.used_macros)
         {
             mark_symbol_as_used(name);
+        }
+        for(const auto& name: module.imports_in_documentation)
+        {
+            mark_name_as_used(name);
         }
         for(const auto& name: module.used_in_macros)
         {
@@ -1379,6 +1463,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     }
                 }
 
+                if(entry != nullptr)
+                {
+                    for(const auto& declaration: find_declared(entry->symbol)) { tell_name(name.name, name.offset, declaration); }
+                }
                 if(entry == nullptr)
                 {
                     reporter->error(name.offset, fmt::format("There is no '{}' in module '{}'", name.name, import.module_name));
@@ -1538,7 +1626,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::variable_expression:
             {
                 const auto& name = static_cast<const VariableExpression&>(expression).name;
-                if(const auto* value = info.find_value(name)) { return value->value; }
+                if(const auto* value = info.find_value(name))
+                {
+                    tell_name(name, expression.offset, value->offset);
+                    return value->value;
+                }
                 reporter->error(expression.offset, fmt::format("There is no value named '{}' before this in '{}'", name, info.name));
                 return std::nullopt;
             }
@@ -2556,8 +2648,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     find_trait(const TypeName& name)
     {
         const auto* info = find_symbol<TraitInfo>(name.name);
+        tell_symbol(name.name, name.offset);
         if(info == nullptr)
         {
+            tell_unknown(UnknownName::Kind::trait, name.name, name.offset);
             const auto is_known = symbols.contains(name.name) || find_builtin_type(name.name);
             reporter->error(name.offset, is_known ? fmt::format("'{}' isn't a trait", name.name) : fmt::format("There is no trait named '{}'", name.name));
             return nullptr;
@@ -2741,6 +2835,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 continue;
             }
 
+            if(auto* listener = find_listener()) { listener->on_implements(found.member->offset, expected.offset); }
             const auto* function = get_function(found);
             if(function == nullptr)
             {
@@ -2956,15 +3051,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     }
 
     /// Types to check something generic with. They are errors if the type parameter has no traits, since then it could be used for anything.
+    /// Unless it always should be known, then there are more errors but also more that is known about the code.
     std::vector<Type>
-    make_placeholders(const std::vector<TypeParameter>& parameters)
+    make_placeholders(const std::vector<TypeParameter>& parameters, bool is_always_known = false)
     {
         TypeArguments known;
         std::vector<std::pair<StructInfo*, const TypeParameter*>> structs;
         for(const auto& parameter: parameters)
         {
             auto type = Type{};
-            if(parameter.traits.empty() == false)
+            if(parameter.traits.empty() == false || is_always_known)
             {
                 structs.emplace_back(add_placeholder(parameter.name, parameter.offset), &parameter);
                 type = type_from_struct(structs.back().first);
@@ -3054,6 +3150,30 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 add_function(member.function);
             }
         }
+    }
+
+    /// Generic code is only checked for the types that are used, and then nothing is known if there are none.
+    void
+    check_all_generic()
+    {
+        const auto first_usage = usages.size();
+        for(const auto& generic: generic_functions)
+        {
+            const auto& declaration = *generic->info.declaration;
+            make_function(generic.get(), make_placeholders(declaration.type_parameters, true), declaration.offset, true);
+        }
+        for(const auto& generic: generics)
+        {
+            const auto type = make_type(generic.get(), make_placeholders(generic->parameters(), true), generic->offset, true);
+            if(type.structure == nullptr) { continue; }
+            for(const auto& member: type.structure->functions)
+            {
+                if(member.function == nullptr) { declare_generic_function(type.structure, *member.declaration); }
+            }
+        }
+        check_generic_types();
+        // because of a error it might not be known what uses a variable, but it is known what is used
+        for(auto index = first_usage; index < usages.size(); index += 1) { usages[index].is_used = true; }
     }
 
     void
@@ -3172,6 +3292,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             else if(const auto* structure = find_symbol<StructInfo>(variant.name); structure != nullptr)
             {
+                tell_symbol(variant.name, variant.offset);
                 info->variants.emplace_back(structure);
             }
             else if(find_symbol<TypedefInfo>(variant.name) != nullptr)
@@ -3385,6 +3506,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         assert(type.kind == TypeNameKind::named);
         const auto& main_name = type.scope.empty() ? type.name : type.scope;
         const auto argument = type_arguments.find(main_name);
+        tell_symbol(main_name, type.offset);
         auto* generic = argument == type_arguments.end() ? find_symbol<GenericInfo>(main_name) : nullptr;
         auto main_type = Type{};
         if(generic != nullptr)
@@ -3443,6 +3565,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 return {};
             }
 
+            tell_name(type.name, type.offset, onion->variants[*variant]->offset, true);
             return type_from_struct(onion->variants[*variant]);
         }
 
@@ -3454,9 +3577,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(find_symbol<TraitInfo>(type.name) != nullptr)
         {
+            tell_unknown(UnknownName::Kind::type, type.name, type.offset);
             reporter->error(type.offset, fmt::format("'{}' is a trait and not a type, write <T: {}> after the name of the function and use T instead", type.name, type.name));
             return {};
         }
+        tell_unknown(UnknownName::Kind::type, type.name, type.offset);
         reporter->error(type.offset, fmt::format("There is no type named '{}'", type.name));
         return {};
     }
@@ -4314,7 +4439,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         const auto is_parameter = parameter != info.parameters.end();
         const auto index = is_parameter ? static_cast<std::size_t>(parameter - info.parameters.begin()) : 0;
+        tell_hint_parameter(info, index, first);
         return resolve_path(info.parameters[index].type, index, {}, comparison, is_parameter ? 1 : 0, 0, result_comparisons);
+    }
+
+    void
+    tell_hint_parameter(const FunctionInfo& info, std::size_t index, const HintName& name) const
+    {
+        const std::size_t first_parameter = info.has_this() ? 1 : 0;
+        if(index >= first_parameter && index - first_parameter < info.declaration->parameters.size())
+        {
+            tell_name(name.name, name.offset, info.declaration->parameters[index - first_parameter].offset);
+        }
     }
 
     /// `*return == parameter`
@@ -4327,6 +4463,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(name.offset, fmt::format("There is no parameter named '{}'", name.name));
             return false;
         }
+        tell_hint_parameter(info, static_cast<std::size_t>(parameter - info.parameters.begin()), name);
         const auto& type = info.return_type;
         if(type.is_error() || parameter->type.is_error())
         {
@@ -4383,10 +4520,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     reporter->error(name.offset, fmt::format("'{}' is a bool, so it has no fields", name.name));
                     return false;
                 }
+                tell_name(name.name, name.offset, variable->offset);
                 path.insert(path.end(), embedded.begin(), embedded.end());
                 return resolve_hint_variable(*variable, type_from_struct(find_extended(type.structure, embedded.size())), parameter, path, comparison, depth, result_comparisons);
             }
 
+            tell_name(name.name, name.offset, fields.back()->offset);
             for(const auto* field: fields)
             {
                 path.emplace_back(field->name);
@@ -4412,6 +4551,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 );
                 return false;
             }
+            tell_name(*variant, comparison.offset, type.onion->variants[*found]->offset, true);
             result_comparisons->emplace_back(ResolvedComparison{parameter, std::move(path), *found, type.onion->variants.size(), comparison.is_equal});
             return true;
         }
@@ -5198,6 +5338,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             break;
         case StatementType::return_statement:
             if(const auto& value = static_cast<const ReturnStatement&>(statement).value) { forget_changes(*value); }
+            break;
+        case StatementType::assert_statement:
+            {
+                const auto& x = static_cast<const AssertStatement&>(statement);
+                forget_changes(*x.condition);
+                if(x.message) { forget_changes(*x.message); }
+            }
             break;
         case StatementType::casevalue_statement:
             forget_changes(*static_cast<const CaseValueStatement&>(statement).value);
@@ -6076,6 +6223,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             return;
         }
+        if(auto* listener = find_listener(); listener != nullptr && name.find(macro_name_separator) == std::string::npos) { listener->on_variable(name, local.offset, local.type); }
         if(local.is_captured == false || name != this_name) { check_name(name, local.offset); }
         if(const auto* found = find_local_or_hidden(name); found != nullptr)
         {
@@ -6824,6 +6972,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto is_part_of_place = is_grouping ? false : std::exchange(is_checking_object, false);
         const auto type = expression.accept(this);
         code->expression_types[expression.uid.value] = type;
+        if(auto* listener = find_listener()) { listener->on_value(expression.offset, type); }
         if(is_part_of_place == false && is_grouping == false && type.is_error() == false)
         {
             check_not_moved(expression);
@@ -7838,6 +7987,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     on_variantname_expression(const VariantNameExpression& x) override
     {
+        if(expected_type) { tell_expected(x.offset, *expected_type); }
         if(expected_type && expected_type->kind == TypeKind::enumeration)
         {
             return check_enum_value(x, *expected_type, x.name, x.offset);
@@ -7867,8 +8017,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     check_enum_value(const Expression& x, const Type& type, const std::string& name, const Offset& name_offset)
     {
         const auto* value = type.enumeration->find_value(name);
+        if(value != nullptr) { tell_name(name, name_offset, value->offset, true); }
         if(value == nullptr)
         {
+            tell_unknown(UnknownName::Kind::static_member, name, name_offset, type);
             reporter->error(name_offset, fmt::format("There is no value named '{}' in {}", name, type.to_string()));
             return {};
         }
@@ -8112,12 +8264,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(name.offset, fmt::format("Only enums and unions have something named like this, but it is compared with {}", type.to_string()));
             return {};
         }
+        tell_expected(name.offset, type);
         const auto variant = type.onion->find_variant(name.name);
         if(variant.has_value() == false)
         {
             reporter->error(name.offset, fmt::format("There is no variant named '{}' in {}", name.name, type.to_string()));
             return {};
         }
+        tell_name(name.name, name.offset, type.onion->variants[*variant]->offset, true);
 
         check_not_lost(value);
         code->variant_tests.insert({x.uid.value, *variant});
@@ -8161,6 +8315,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 usages[*local->listed_usage].is_used = true;
             }
+            tell_name(x.name, x.offset, local->offset);
             code->variables.insert({x.uid.value, VariableInfo{nullptr, local->narrow_id}});
             if(const auto moved = state.moved.find({x.name}); moved != state.moved.end() && &x != assigned_target && state.is_unreachable == false)
             {
@@ -8189,6 +8344,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(const auto* constant = find_symbol<ConstInfo>(x.name))
         {
+            tell_symbol(x.name, x.offset);
             code->variables.insert({x.uid.value, VariableInfo{constant, std::nullopt}});
             if(constant->error)
             {
@@ -8197,6 +8353,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return constant->type;
         }
 
+        tell_unknown(UnknownName::Kind::value, x.name, x.offset);
         const auto* structure = current_structure();
         if(x.name == this_name && structure != nullptr)
         {
@@ -8273,7 +8430,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return nullptr;
         }
         const auto& name = static_cast<const VariableExpression&>(expression).name;
-        return is_type_name(name) && type_arguments.contains(name) == false ? find_generic(name) : nullptr;
+        auto* const ret = is_type_name(name) && type_arguments.contains(name) == false ? find_generic(name) : nullptr;
+        if(ret != nullptr) { tell_symbol(name, expression.offset); }
+        return ret;
     }
 
     Type
@@ -8692,7 +8851,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     find_generic_without_arguments(const TypeName& type)
     {
         const auto is_name = type.kind == TypeNameKind::named && type.scope.empty() && type.arguments.empty() && type.pointers.empty();
-        return is_name && type_arguments.contains(type.name) == false ? find_generic(type.name) : nullptr;
+        auto* const ret = is_name && type_arguments.contains(type.name) == false ? find_generic(type.name) : nullptr;
+        if(ret != nullptr) { tell_symbol(type.name, type.offset); }
+        return ret;
     }
 
     /// The generic type that a typedef is declared as, or null
@@ -8832,6 +8993,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             else
             {
+                tell_unknown(UnknownName::Kind::static_member, x.name, x.name_offset, *before);
                 report_type_as_value(source_of(*x.object), x.object->offset);
             }
             return {};
@@ -8850,9 +9012,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto variant_path = known->structure->find_path(x.name);
             if(variant_path.empty())
             {
+                tell_unknown(UnknownName::Kind::member, x.name, x.name_offset, type_from_struct(known->structure));
                 reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type_from_struct(known->structure).to_string()));
                 return {};
             }
+            tell_name(x.name, x.name_offset, variant_path.back()->offset);
             code->variant_accesses.insert({x.uid.value, *known});
             const auto field_type = variant_path.back()->type;
             add_outcome_of_place(x, field_type);
@@ -8886,12 +9050,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->error(x.name_offset, fmt::format("'{}' can only be used in state hints, it has no value", x.name));
                 return {};
             }
+            tell_unknown(UnknownName::Kind::member, x.name, x.name_offset, type);
             reporter->error(x.name_offset, fmt::format("There is no field named '{}' in {}", x.name, type.to_string()));
             explain_placeholder(type, x.name_offset);
             return {};
         }
 
         const auto field_type = path.back()->type;
+        tell_name(x.name, x.name_offset, path.back()->offset);
         add_outcome_of_place(x, field_type);
         return field_type;
     }
@@ -8935,6 +9101,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         const auto type = *expected_type;
+        tell_expected(name.offset, type);
         if(type.is_error())
         {
             return {};
@@ -8950,6 +9117,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(name.offset, fmt::format("There is no variant named '{}' in {}", name.name, type.to_string()));
             return {};
         }
+        tell_name(name.name, name.offset, type.onion->variants[*variant]->offset, true);
         return type_from_struct(type.onion->variants[*variant]);
     }
 
@@ -9046,6 +9214,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             const auto path = structure != nullptr ? structure->find_path(field.name) : FieldPath{};
             const auto* info = path.empty() ? nullptr : path.back();
+            if(info != nullptr) { tell_name(field.name, field.name_offset, info->offset); }
+            else if(structure != nullptr) { tell_unknown(UnknownName::Kind::member, field.name, field.name_offset, type, true); }
             check_stored(*field.value, info != nullptr ? info->type : Type{});
 
             if(info != nullptr && info->is_embedded)
@@ -9540,8 +9710,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             usages[usage->second].is_used = true;
         }
 
-        std::vector<std::string> names;
-        for(const auto& parameter: function->declaration->parameters) { names.emplace_back(parameter.name); }
+        tell_name(function->declaration->name, x.offset, function->declaration->offset, x.get_type() == ExpressionType::getproperty_expression);
         if(generic_state->generic_functions.contains(function))
         {
             reporter->error(x.offset, fmt::format("'{}' is generic, so it can't be used as a value. Write a function that calls it, like [](a) => {}(a)", name, name));
@@ -9778,6 +9947,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto& expected = parameter.argument_name;
         const auto name = argument.name ? argument.name->name : "";
+        if(argument.name && name == expected && function.is_value == false)
+        {
+            for(const auto& declared: function.declaration->parameters)
+            {
+                if(declared.argument_name == name) { tell_name(name, argument.name->offset, declared.offset); }
+            }
+        }
         if(argument.is_implicit || name == expected)
         {
             return;
@@ -9933,12 +10109,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const Offset& offset, const std::string& where
     )
     {
+        if(auto* listener = find_listener()) { listener->on_call(offset, functions); }
         if(const auto selected = select_function(functions, arguments))
         {
+            tell_name(name, offset, functions[*selected]->offset);
             return selected;
         }
         if(functions.size() == 1)
         {
+            tell_name(name, offset, functions[0]->offset);
             // it's clear what function it is, so the errors for the arguments are easier to understand
             return 0;
         }
@@ -10012,6 +10191,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         else
         {
+            tell_unknown(UnknownName::Kind::member, callee.name, callee.name_offset, type);
             reporter->error(callee.name_offset, fmt::format("There is no function named '{}' in {}", callee.name, type.to_string()));
             explain_placeholder(type, callee.name_offset);
         }
@@ -10039,6 +10219,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto other = structure != nullptr ? structure->find_function(callee.name) : FoundFunction{};
         if(other.member == nullptr || other.member->declaration->is_static == false)
         {
+            tell_unknown(UnknownName::Kind::static_member, callee.name, callee.name_offset, type);
             report_not_static(callee, type.to_string(), other.member != nullptr ? other.member->declaration : nullptr);
         }
         else
@@ -10155,6 +10336,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         if(functions == nullptr)
         {
+            tell_unknown(UnknownName::Kind::value, name, callee.offset);
             return nullptr;
         }
 
@@ -10186,6 +10368,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_statements(const std::vector<std::shared_ptr<Statement>>& statements)
     {
+        if(auto* listener = find_listener()) { listener->on_statements(statements); }
         for(const auto& statement: statements)
         {
             check_statement(*statement);
@@ -10278,6 +10461,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 continue;
             }
 
+            tell_name(variable.name, variable.offset, found->offset);
             if(variable.is_mutable && found->is_mutable == false)
             {
                 reporter->error(variable.offset, fmt::format("Can't modify '{}', {}", variable.name, explain_immutable(*found)));
@@ -10370,6 +10554,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_statement(*x.else_branch);
         }
         state = join_states(after_then, state);
+    }
+
+    void
+    on_assert_statement(const AssertStatement& x) override
+    {
+        check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
+        const auto outcome = find_outcome(*x.condition);
+        if(x.message)
+        {
+            // only evaluated right before the program stops
+            state = outcome.when_false;
+            check_convertible(*x.message, type_from_kind(TypeKind::string));
+        }
+        state = outcome.when_true;
     }
 
     void
@@ -11105,6 +11303,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     check_variant_in_case(const SwitchLabel& label, const Type& type)
     {
         auto name = find_name_in_case(*label.value);
+        tell_expected(label.value->offset, type);
         if(const auto& x = skip_grouping(*label.value); x.get_type() == ExpressionType::getproperty_expression)
         {
             const auto& property = static_cast<const GetPropertyExpression&>(x);
@@ -11132,17 +11331,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             reporter->error(label.offset, fmt::format("There is no variant named '{}' in '{}'", *name, type.onion->name));
         }
+        else { tell_name(*name, label.value->offset, type.onion->variants[*variant]->offset, skip_grouping(*label.value).get_type() != ExpressionType::variable_expression); }
         return variant;
     }
 
     /// The value of `A | B`, or nullopt if it isn't only names of values in the bitset.
-    static std::optional<Integer>
+    std::optional<Integer>
     find_bits(const Expression& expression, const EnumInfo& bitset)
     {
         const auto& x = skip_grouping(expression);
         if(const auto name = find_name_in_case(x))
         {
             const auto* value = bitset.find_value(*name);
+            if(value != nullptr) { tell_name(*name, x.offset, value->offset, x.get_type() == ExpressionType::variantname_expression); }
             return value != nullptr ? std::optional{value->value} : std::nullopt;
         }
         if(x.get_type() != ExpressionType::binary_expression)
@@ -11164,10 +11365,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         const auto& value = skip_grouping(*label.value);
         const auto name = find_name_in_case(value);
+        tell_expected(label.value->offset, type);
         if(type.kind == TypeKind::enumeration && name)
         {
             if(const auto* found = type.enumeration->find_value(*name))
             {
+                tell_name(*name, value.offset, found->offset, value.get_type() == ExpressionType::variantname_expression);
                 return found->value;
             }
             // it could also be a const
@@ -11792,18 +11995,20 @@ function_to_string(const FunctionInfo& function)
 
 
 CheckedProgram
-check_program(const Program& program, ErrorHandler* program_errors, const SuggestionOptions& options)
+check_program(const Program& program, ErrorHandler* program_errors, const SuggestionOptions& options, CheckListener* listener)
 {
     CheckedProgram result;
     ExplainMacros explain_macros{program_errors};
     auto* const error_handler = &explain_macros;
     auto reporter = Reporter{error_handler};
+    reporter.errors += check_documentation(program, error_handler);
     reporter.errors += expand_macros(program, error_handler);
     std::map<std::string, ModuleExports> exports_from_module;
     std::vector<std::unique_ptr<ModuleChecker>> checkers;
     GenericState generic_state;
     generic_state.pointers = &result.pointers;
     generic_state.function_types = &result.function_types;
+    generic_state.listener = listener;
 
     result.placeholders = std::make_unique<CheckedModule>();
     if(program.modules.empty() == false)
@@ -11846,13 +12051,24 @@ check_program(const Program& program, ErrorHandler* program_errors, const Sugges
         reporter.errors += check_unnamed_calls(program, checkers, exports_from_module, std::move(modules), options, &generic_state, error_handler);
     }
 
-    if(result.modules.empty() == false)
+    if(result.modules.empty() == false && listener == nullptr)
     {
         std::optional<std::string> error;
         reporter.failure = &error;
         result.main = find_main(*result.modules.back(), &reporter);
         reporter.failure = nullptr;
         result.main_error = error.value_or("");
+    }
+
+    if(listener != nullptr && has_unnamed == false)
+    {
+        IgnoreErrors ignore_errors;
+        const auto errors = reporter.errors;
+        reporter.error_handler = &ignore_errors;
+        generic_state.placeholder_functions.clear();
+        for(const auto& checker: checkers) { checker->check_all_generic(); }
+        reporter.error_handler = error_handler;
+        reporter.errors = errors;
     }
 
     // things could look unused because of a error

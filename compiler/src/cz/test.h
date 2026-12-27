@@ -41,7 +41,7 @@ struct CheckOutput
 };
 
 CheckOutput
-check_files(const Files& files, const cz::SuggestionOptions& options = {}, cz::AllowedErrors allowed = cz::AllowedErrors::none);
+check_files(const Files& files, const cz::SuggestionOptions& options = {}, cz::AllowedErrors allowed = cz::AllowedErrors::none, cz::ProgramKind kind = cz::ProgramKind::main);
 
 /// Check a single file and ignore the warnings and unused variables, it can import print from io
 std::vector<std::string>

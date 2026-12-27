@@ -17,6 +17,10 @@ print_ast(const Module& module);
 bool
 always_leaves(const std::vector<std::shared_ptr<Statement>>& statements);
 
+/// Is it `#assert false;`? That is for a place that never should be reached.
+bool
+always_fails(const AssertStatement& statement);
+
 /// Is there a break for the loop or switch that the statements are in?
 bool
 has_break(const std::vector<std::shared_ptr<Statement>>& statements);

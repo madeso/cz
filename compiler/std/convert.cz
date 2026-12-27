@@ -1,5 +1,15 @@
-// Conversions between the built in types.
-// Converting a number to a type where it doesn't fit works like static_cast in C++.
+#doc #module
+{
+    Conversions between the built in types.
+
+    Converting a number to a type where it doesn't fit works like `static_cast` in C++.
+
+    #example
+    {
+        #assert string_from_int(12) + string_from_bool(true) == "12true";
+        #assert u8_from_i32(257) == 1;
+    }
+}
 
 export func string_from_i8(value: i8): string;
 #attribute [cpp(include: "<fmt/format.h>", code: 'return fmt::format("{}", value);')]

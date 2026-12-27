@@ -1,0 +1,61 @@
+#doc #module
+{
+    Temperatures, to show how things are documented.
+
+    Generate a page with `cz_compiler --doc folder temperature.cz`, and a program that runs the examples with
+    `cz_compiler --examples -o folder temperature.cz`.
+}
+
+#doc
+{
+    Text in a `#doc` is *markdown*. There can be braces { } and names like #array in it, and only a brace without a
+    matching one needs a \{ before it.
+}
+export enum Unit
+{
+    #doc { Water freezes at 0. }
+    Celsius,
+
+    #doc { Water freezes at 32. }
+    Fahrenheit
+}
+
+#doc { A number that also knows what it means. }
+export struct Temperature
+{
+    degrees: f64;
+    unit: Unit;
+}
+
+#doc
+{
+    The same temperature in another unit.
+
+    #param temperature  what to change
+    #param unit         the unit in the result, it could be the same as before
+    #return             a temperature that always has the unit
+    #see Unit
+
+    #example
+    {
+        let boiling = Temperature{degrees: 100.0, unit: .Celsius} |> convert(to: .Fahrenheit);
+        #assert boiling.degrees == 212.0;
+        #assert boiling.unit == Unit.Fahrenheit;
+    }
+
+    #example nothing changes if it already is correct
+    {
+        let same = Temperature{degrees: 3.0, unit: .Celsius} |> convert(to: .Celsius);
+        #assert same.degrees == 3.0, "it shouldn't be rounded";
+    }
+}
+export func convert(temperature: Temperature, to unit: Unit): Temperature
+{
+    if(temperature.unit == unit) { return temperature; }
+    let degrees = unit switch
+    {
+        case .Celsius => (temperature.degrees - 32.0) / 1.8,
+        case .Fahrenheit => temperature.degrees * 1.8 + 32.0
+    };
+    return Temperature{degrees: degrees, unit: unit};
+}

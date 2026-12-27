@@ -2930,3 +2930,46 @@ TEST_CASE("checker function values and purity", "[checker]")
         CHECK(StringEq(check(code), errors));
     }
 }
+
+TEST_CASE("checker assert", "[checker]")
+{
+    const std::string before = "struct P { x: int; } enum union U { A { v: int }, B {} } proc inc(mut x: int): int { x += 1; return x; } ";
+    const auto check = [&before](const std::string& code) { return check_errors(before + code + " proc main() {}"); };
+
+    const std::vector<std::string> ok =
+    {
+        "func f(a: int): int { #assert a > 1, \"too small\"; return a; }",
+        // what is after it knows that it is true
+        "func f(p: P*?): int { #assert p != null; return p.x; }",
+        "func f(u: U): int { #assert u == .A; return u.v; }",
+        "func f(p: P*?): int { #assert p == null || p.x == 1; #assert p != null && p.x == 1; return p.x; }",
+        // and the message that it is false
+        "proc s(x: int): string { return \"\"; } proc f(p: P*?) { #assert p == null, s(p.x); }",
+        // nothing is after this
+        "func f(a: int): int { if(a == 1) { return 1; } #assert false, \"no\"; }",
+        "func f(u: U): int { switch(u) { case A: return u.v; case B: #assert false; } }",
+        "func f(a: int): int { let b = a switch { case 1 => 2, default => 3 }; #assert b == 2; return b; }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), std::vector<std::string>{}));
+    }
+    const Wrong wrong =
+    {
+        {"func f(a: int) { #assert a; }", {"main.cz:1:131 Expected bool but found i64"}},
+        {"func f(a: int) { #assert a == 1, 2; }", {"main.cz:1:139 Expected string but found i64"}},
+        {"func f(a: int): int { #assert a == 1; }", {"main.cz:1:111 'f' doesn't always return a value"}},
+        // the message isn't evaluated if it is true
+        {"proc s(x: int): string { return \"\"; } proc f(p: P*?) { #assert p != null, s(p.x); }", {"main.cz:1:182 'p' could be null, check that p != null first"}},
+        // a loop could change it
+        {"proc set(mut p: P*?): bool { p = null; return true; } proc f(q: P*?) { var p = q; #assert p != null; while(true) { _ = p.x; #assert set(mut p); } }", {"main.cz:1:225 'p' could be null, check that p != null first"}},
+        {"proc f() { var a = 1; #assert (a switch { case 1 => return, default => true }); }", {"main.cz:1:137 A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first"}},
+        {"#assert true;", {"main.cz:1:106 Expected a declaration but found '#assert'"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+}

@@ -610,6 +610,14 @@ write_code
                 }
             },
             {
+                // `#assert condition;` or `#assert condition, message;`
+                "Assert",
+                {
+                    {"Expression", "condition"},
+                    {"Expression", "message"} // could be null
+                }
+            },
+            {
                 // `=> value`, the result of the switch expression that it is in
                 "CaseValue",
                 {

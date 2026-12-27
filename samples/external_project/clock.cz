@@ -1,0 +1,3 @@
+// a proc, since the result isn't always the same
+export proc find_year(): int;
+#attribute [cpp(include: "\"clock.h\"", code: "return external_project::find_year();")]

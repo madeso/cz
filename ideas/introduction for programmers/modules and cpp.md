@@ -69,4 +69,22 @@ func count_spaces(text: string): int;
 
 The compiler can't see what the C++ code does, so it trusts you that a `func` doesn't have side effects. A `func` can't call a `proc` in C++, unless the attribute has `pure: true` to say that it only changes its arguments. `name` in the same attribute changes what the function is called in the generated C++. See {{<link "Attributes.md">}}.
 
+## A project of your own
+
+Add the repository with the compiler as a submodule, and use `cz_add_executable` in CMake:
+
+```cmake
+cmake_minimum_required(VERSION 3.31.1)
+project(my_game LANGUAGES C CXX)
+
+add_subdirectory(external/cz)
+cz_add_executable(my_game main.cz)
+
+# C++ code and libraries that the cpp attributes use
+target_sources(my_game PRIVATE cpp/window.cc)
+target_include_directories(my_game PRIVATE cpp)
+```
+
+This builds the compiler and then the program. The imported modules are found automatically. That means that CMake runs again when a `.cz` file is changed, list all modules after `MODULES` to avoid it. `samples/external_project` is a complete example.
+
 Next: {{<link "help from the compiler.md">}}

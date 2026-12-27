@@ -1,8 +1,23 @@
-// A value that could be missing.
+#doc #module
+{
+    A value that could be missing.
+}
 
 from nullish import Nullish;
 
-// The compiler knows nothing about this type, everything is described with state hints.
+#doc
+{
+    A value that could be missing. The value can only be used after checking that it exists, and the compiler knows about that check.
+
+    #param T  the type of the value
+    #example
+    {
+        let name = Optional.of("a");
+        if(name.has_value()) { #assert name.get() == "a"; }
+        #assert (name ?? "b") == "a";
+        #assert Optional<int>.none().get_or(3) == 3;
+    }
+}
 export struct Optional<T>: Nullish
 {
     data: enum union { None {}, Value { value: T } };
@@ -10,12 +25,13 @@ export struct Optional<T>: Nullish
     // only for the other hints, when it is true data has to be a Value
     #imply_var {has: bool => .data == .Value;}
 
-    /// Without a value. The type needs to be written, like in Optional<int>.none().
+    #doc { Without a value. The type needs to be written, like in `Optional<int>.none()`. }
     static func none(): Optional<T>
     {
         return Optional<T>{data: .None{}};
     }
 
+    #doc { With a value. }
     static func of(move value: T): Optional<T>
     {
         return Optional<T>{data: .Value{value: move value}};
@@ -27,21 +43,25 @@ export struct Optional<T>: Nullish
         return this.data == .Value;
     }
 
-    // Can only be called if has is true, and then data.value can be used too.
-    // With #auto this is a int* for a Optional<int&>, so the Optional still owns it.
+    #doc
+    {
+        Can only be called if it is known that there is a value. For a `Optional<int&>` this is a `int*`, so the Optional still
+        owns the value.
+    }
     func get(): #auto
     #imply_require(has == true)
     {
         return this.data.value;
     }
 
+    #doc { The value, or the other one if it is missing. }
     func get_or(other: T): #auto
     {
         if(this.has_value()) { return this.get(); }
         return other;
     }
 
-    // get can be called directly after set
+    #doc { `get` can be called directly after this. }
     proc mut set(value: T)
     #imply_after(has == true)
     {

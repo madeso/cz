@@ -74,6 +74,7 @@ keyword_or_identifier(std::string_view str)
         {"while", TokenType::WHILE},
         {"with", TokenType::WITH},
         {"#as", TokenType::HASH_AS},
+        {"#assert", TokenType::HASH_ASSERT},
         {"#attribute", TokenType::HASH_ATTRIBUTE},
         {"#auto", TokenType::HASH_AUTO},
         {"#base", TokenType::HASH_BASE},
@@ -82,6 +83,7 @@ keyword_or_identifier(std::string_view str)
         {"#body", TokenType::HASH_BODY},
         {"#case", TokenType::HASH_CASE},
         {"#define", TokenType::HASH_DEFINE},
+        {"#doc", TokenType::DOC_START},
         {"#emit", TokenType::HASH_EMIT},
         {"#many", TokenType::HASH_MANY},
         {"#dictionary", TokenType::HASH_DICTIONARY},
@@ -134,6 +136,13 @@ find_string_prefix(std::string_view source)
         ret.size += 1;
     }
     return std::nullopt;
+}
+
+
+bool
+is_documentation_tag(std::string_view name)
+{
+    return name == "#param" || name == "#return" || name == "#see" || name == "#example" || name == "#module";
 }
 
 
@@ -217,7 +226,16 @@ struct Scanner
                 break;
             }
             scan_identifier_or_keyword();
-            if(result.tokens.back().type == TokenType::IDENTIFIER)
+            if(result.tokens.back().type == TokenType::DOC_START)
+            {
+                result.tokens.pop_back();
+                scan_documentation();
+            }
+            else if(is_documentation_tag(get_lexeme()))
+            {
+                report_error(fmt::format("'{}' can only be used in a #doc", get_lexeme()));
+            }
+            else if(result.tokens.back().type == TokenType::IDENTIFIER)
             {
                 // keep the identifier, to not get more errors about something missing
                 report_error(fmt::format("Unknown keyword '{}', names starting with # are reserved for keywords", get_lexeme()));
@@ -616,6 +634,211 @@ struct Scanner
         return true;
     }
 
+    // --------------------------------------------------------------------------------------------
+    // documentation
+
+    /// The part after #doc. The tokens are always complete, even if there is a error.
+    void
+    scan_documentation()
+    {
+        const auto doc_start = start;
+        const auto name_end = current;
+        eat_space(true);
+        constexpr std::string_view module_tag = "#module";
+        const auto is_module = source.substr(current).starts_with(module_tag);
+        if(is_module)
+        {
+            current += module_tag.size();
+            eat_space(true);
+        }
+
+        start = doc_start;
+        if(match('{') == false)
+        {
+            current = is_module ? current : name_end;
+            report_error(fmt::format("Expected '{{' after {}", is_module ? module_tag : "#doc"));
+            add_token(TokenType::DOC_START, is_module);
+            start = current;
+            add_token(TokenType::DOC_TEXT, std::string{});
+            add_token(TokenType::DOC_END);
+            return;
+        }
+        const auto brace = current - 1;
+        add_token(TokenType::DOC_START, is_module);
+
+        auto is_at_line_start = true;
+        while(true)
+        {
+            scan_documentation_text(is_at_line_start);
+            start = current;
+            if(is_at_end())
+            {
+                report_missing_brace(brace);
+                break;
+            }
+            if(match('}'))
+            {
+                break;
+            }
+            is_at_line_start = scan_documentation_tag();
+        }
+        add_token(TokenType::DOC_END);
+    }
+
+    void
+    report_missing_brace(std::size_t brace)
+    {
+        report_error(Offset{file, brace, brace + 1}, "There is no } for this {, write \\{ or \\} if there only is one of them in the text");
+    }
+
+    void
+    eat_space(bool include_lines)
+    {
+        while(peek() == ' ' || peek() == '\t' || peek() == '\r' || (include_lines && peek() == '\n'))
+        {
+            advance();
+        }
+    }
+
+    /// Ends at the last }, a tag or the end of the file
+    void
+    scan_documentation_text(bool is_at_line_start)
+    {
+        start = current;
+        std::string text;
+        std::size_t braces = 0;
+        auto is_code_block = false;
+        while(is_at_end() == false)
+        {
+            const auto c = peek();
+            if(is_at_line_start && source.substr(current).starts_with("```"))
+            {
+                is_code_block = is_code_block == false;
+            }
+            if(is_at_line_start && is_code_block == false && braces == 0 && c == '#' && is_alpha_char(peek_next())) { break; }
+            if(c == '}' && braces == 0) { break; }
+            if(c == '\\' && (peek_next() == '{' || peek_next() == '}'))
+            {
+                advance();
+                text += advance();
+                is_at_line_start = false;
+                continue;
+            }
+            if(c == '{') { braces += 1; }
+            if(c == '}') { braces -= 1; }
+            is_at_line_start = c == '\n' || (is_at_line_start && (c == ' ' || c == '\t' || c == '\r'));
+            text += advance();
+        }
+        add_token(TokenType::DOC_TEXT, remove_indentation(text));
+    }
+
+    /// Returns true if there can be another tag on the same line
+    bool
+    scan_documentation_tag()
+    {
+        start = current;
+        advance();
+        while(is_alphanum_char(peek())) { advance(); }
+        const auto tag = get_lexeme();
+        if(tag == "#return")
+        {
+            add_token(TokenType::DOC_RETURN);
+        }
+        else if(tag == "#param" || tag == "#see")
+        {
+            const auto is_param = tag == "#param";
+            const auto tag_end = current;
+            eat_space(false);
+            const auto name_start = current;
+            eat_documented_name(is_param == false);
+            const auto name = std::string{source.substr(name_start, current - name_start)};
+            if(name.empty())
+            {
+                current = tag_end;
+                report_error(is_param ? "Expected the name of a parameter after #param" : "Expected a name or a link after #see");
+            }
+            else
+            {
+                start = name_start;
+            }
+            add_token(is_param ? TokenType::DOC_PARAM : TokenType::DOC_SEE, name);
+        }
+        else if(tag == "#example")
+        {
+            scan_example();
+            return true;
+        }
+        else
+        {
+            report_error(fmt::format("Unknown tag '{}' in #doc, write \\{} if it is a part of the text", tag, tag));
+        }
+        return false;
+    }
+
+    /// A `name`, `Type.name`, `@macro` or a link
+    void
+    eat_documented_name(bool can_be_link)
+    {
+        const auto rest = source.substr(current);
+        const auto word = rest.substr(0, rest.find_first_of(" \t\r\n{}"));
+        if(can_be_link && word.find("://") != std::string_view::npos)
+        {
+            current += word.size();
+            return;
+        }
+        if(can_be_link) { match('@'); }
+        while(is_alphanum_char(peek()) || (can_be_link && peek() == '.' && is_alpha_char(peek_next())))
+        {
+            advance();
+        }
+    }
+
+    /// The part after #example, ends after the }
+    void
+    scan_example()
+    {
+        const auto example_start = start;
+        const auto tag_end = current;
+        const auto title_end = std::min(source.find_first_of("{\n", current), source.size());
+        const auto title = remove_indentation(source.substr(current, title_end - current));
+        current = title_end;
+        eat_space(true);
+        if(match('{') == false)
+        {
+            current = tag_end;
+            report_error("Expected a optional title and then '{' after #example");
+            add_token(TokenType::DOC_EXAMPLE, title);
+            start = current;
+            add_token(TokenType::DOC_EXAMPLE_END);
+            return;
+        }
+        const auto brace = current - 1;
+        start = example_start;
+        add_token(TokenType::DOC_EXAMPLE, title);
+
+        std::size_t braces = 0;
+        while(true)
+        {
+            eat_space(true);
+            start = current;
+            if(is_at_end())
+            {
+                report_missing_brace(brace);
+                break;
+            }
+            if(braces == 0 && match('}'))
+            {
+                break;
+            }
+            const auto token_count = result.tokens.size();
+            scan_single_token();
+            if(result.tokens.size() == token_count) { continue; }
+            if(result.tokens.back().type == TokenType::LEFT_BRACE) { braces += 1; }
+            if(result.tokens.back().type == TokenType::RIGHT_BRACE) { braces -= 1; }
+        }
+        add_token(TokenType::DOC_EXAMPLE_END);
+    }
+
     void
     eat_line()
     {
@@ -725,6 +948,42 @@ bool
 is_keyword(std::string_view name)
 {
     return keyword_or_identifier(name) != TokenType::IDENTIFIER;
+}
+
+
+std::string
+remove_indentation(std::string_view text)
+{
+    constexpr std::string_view space = " \t\r";
+    std::vector<std::string_view> lines;
+    auto shared = std::string_view::npos;
+    for(std::size_t start = 0; start <= text.size();)
+    {
+        const auto end = std::min(text.find('\n', start), text.size());
+        auto line = text.substr(start, end - start);
+        line = line.substr(0, line.find_last_not_of(space) + 1);
+        const auto indentation = line.find_first_not_of(space);
+        if(lines.empty()) { line = line.substr(std::min(indentation, line.size())); }
+        else if(indentation != std::string_view::npos) { shared = std::min(shared, indentation); }
+        lines.emplace_back(line);
+        start = end + 1;
+    }
+
+    std::string ret;
+    std::size_t empty_lines = 0;
+    for(std::size_t index = 0; index < lines.size(); index += 1)
+    {
+        const auto line = index == 0 ? lines[index] : lines[index].substr(std::min(shared, lines[index].size()));
+        if(line.empty())
+        {
+            empty_lines += 1;
+            continue;
+        }
+        if(ret.empty() == false) { ret += std::string(empty_lines + 1, '\n'); }
+        empty_lines = 0;
+        ret += line;
+    }
+    return ret;
 }
 
 

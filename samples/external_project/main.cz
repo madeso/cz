@@ -1,0 +1,26 @@
+from io import print;
+from clock import find_year;
+from numbers import Range, middle;
+
+// How many guesses it takes to find the number
+func count_guesses(range: Range, to number: int): int
+{
+    var left = range;
+    var count = 1;
+    while(middle(left) != number)
+    {
+        let guess = middle(left);
+        if(guess < number) { left = Range{first: guess + 1, last: left.last}; }
+        else { left = Range{first: left.first, last: guess - 1}; }
+        count += 1;
+    }
+    return count;
+}
+
+proc main()
+{
+    let number = 42;
+    let guesses = count_guesses(Range{first: 1, last: 100}, to: number);
+    print(f"found {number} with {guesses} guesses\n");
+    if(find_year() >= 2025) { print("the clock works\n"); }
+}

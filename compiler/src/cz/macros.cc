@@ -221,6 +221,10 @@ find_children(const Statement& statement)
         }
     case StatementType::return_statement: add_expression(static_cast<const ReturnStatement&>(statement).value); break;
     case StatementType::casevalue_statement: add_expression(static_cast<const CaseValueStatement&>(statement).value); break;
+    case StatementType::assert_statement:
+        add_expression(static_cast<const AssertStatement&>(statement).condition);
+        add_expression(static_cast<const AssertStatement&>(statement).message);
+        break;
     case StatementType::var_statement: add_expression(static_cast<const VarStatement&>(statement).initializer); break;
     case StatementType::use_statement:
         {
@@ -1865,6 +1869,13 @@ struct Expander
         case StatementType::casevalue_statement:
             add(new_statement<CaseValueStatement>(offset, copy_expression(static_cast<const CaseValueStatement&>(statement).value)));
             break;
+        case StatementType::assert_statement:
+            {
+                const auto& x = static_cast<const AssertStatement&>(statement);
+                auto condition = copy_expression(x.condition);
+                add(new_statement<AssertStatement>(offset, std::move(condition), copy_expression(x.message)));
+                break;
+            }
         case StatementType::var_statement: add(copy_variable(static_cast<const VarStatement&>(statement), environment)); break;
         case StatementType::use_statement:
             {

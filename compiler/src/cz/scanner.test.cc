@@ -153,3 +153,33 @@ TEST_CASE("scanner nullish", "[scanner]")
 {
     CHECK(StringEq(scan("a?.b ?? c ??= d *?= ???=").tokens, {"identifier \"a\"", "?. \"?.\"", "identifier \"b\"", "?? \"??\"", "identifier \"c\"", "??= \"??=\"", "identifier \"d\"", "* \"*\"", "? \"?\"", "= \"=\"", "?? \"??\"", "? \"?\"", "= \"=\"", "end of file \"\""}));
 }
+
+
+TEST_CASE("scanner documentation", "[scanner]")
+{
+    // text can have anything in it, as long as the braces match
+    CHECK(StringEq(scan("#doc { It's a \"text\" with #array, // {braces} and `a[0]` } func").tokens, {"#doc \"#doc {\" false", "doc text \" It's a \\\"text\\\" with #array, // {braces} and `a[0]` \" \"It's a \\\"text\\\" with #array, // {braces} and `a[0]`\"", "end of doc \"}\"", "func \"func\"", "end of file \"\""}));
+    CHECK(StringEq(scan("#doc #module\r\n{\r\n    First\r\n      indented\r\n\r\n    last\r\n}").tokens, {"#doc \"#doc #module\\r\\n{\" true", "doc text \"\\r\\n    First\\r\\n      indented\\r\\n\\r\\n    last\\r\\n\" \"First\\n  indented\\n\\nlast\"", "end of doc \"}\"", "end of file \"\""}));
+    CHECK(StringEq(scan("#doc\n{\n    Text.\n\n    #param start  the first\n                  value\n    #return nothing\n    #see A.b and more\n    #see https://a.b/c#d\n}").tokens, {"#doc \"#doc\\n{\" false", "doc text \"\\n    Text.\\n\\n    \" \"Text.\"", "#param \"start\" \"start\"", "doc text \"  the first\\n                  value\\n    \" \"the first\\nvalue\"", "#return \"#return\"", "doc text \" nothing\\n    \" \"nothing\"", "#see \"A.b\" \"A.b\"", "doc text \" and more\\n    \" \"and more\"", "#see \"https://a.b/c#d\" \"https://a.b/c#d\"", "doc text \"\\n\" \"\"", "end of doc \"}\"", "end of file \"\""}));
+    CHECK(StringEq(scan("#doc { #param a #return b }").tokens, {"#doc \"#doc {\" false", "doc text \" \" \"\"", "#param \"a\" \"a\"", "doc text \" #return b \" \"#return b\"", "end of doc \"}\"", "end of file \"\""}));
+    // the code in a example is regular tokens, so a } in a string doesn't end it
+    CHECK(StringEq(scan("#doc { #example { a('}'); { } /* } */ } #example the title { f'{b}' } } c").tokens, {"#doc \"#doc {\" false", "doc text \" \" \"\"", "#example \"#example {\" \"\"", "identifier \"a\"", "( \"(\"", "string \"'}'\" \"}\"", ") \")\"", "; \";\"", "{ \"{\"", "} \"}\"", "end of example \"}\"", "doc text \" \" \"\"", "#example \"#example the title {\" \"the title\"", "start of format \"f'\" false", "format text \"\" \"\"", "format { \"{\"", "identifier \"b\"", "format } \"}\"", "format text \"\" \"\"", "end of format \"'\"", "end of example \"}\"", "doc text \" \" \"\"", "end of doc \"}\"", "identifier \"c\"", "end of file \"\""}));
+    CHECK(StringEq(scan("#doc { one \\{ and \\} two \\n\n \\#param\n # Header\n { #param }\n```\n#include <a>\n```\n}").tokens, {"#doc \"#doc {\" false", "doc text \" one \\\\{ and \\\\} two \\\\n\\n \\\\#param\\n # Header\\n { #param }\\n```\\n#include <a>\\n```\\n\" \"one { and } two \\\\n\\n \\\\#param\\n # Header\\n { #param }\\n```\\n#include <a>\\n```\"", "end of doc \"}\"", "end of file \"\""}));
+
+    std::vector<std::string> errors;
+    for(const std::string code:
+    {
+        "#doc text", "#doc #module", "#doc { text", "#doc { a { b }", "#doc { #param }", "#doc { #see }", "#doc { #parm a text }", "#doc { #example a }", "#doc { #example { a }", "#doc { #example { '} } }",
+        "#param a", "#module"
+    })
+    {
+        const auto scanned = scan(code);
+        errors.insert(errors.end(), scanned.errors.begin(), scanned.errors.end());
+        errors.emplace_back("-");
+        const auto count = [&scanned](const std::string& start) { return std::count_if(scanned.tokens.begin(), scanned.tokens.end(), [&start](const auto& x) { return x.starts_with(start); }); };
+        CAPTURE(code);
+        CHECK(count("#doc") == count("end of doc"));
+        CHECK(count("#example") == count("end of example"));
+    }
+    CHECK(StringEq(errors, {"main.cz:1:1 Expected '{' after #doc", "-", "main.cz:1:1 Expected '{' after #module", "-", "main.cz:1:6 There is no } for this {, write \\{ or \\} if there only is one of them in the text", "-", "main.cz:1:6 There is no } for this {, write \\{ or \\} if there only is one of them in the text", "-", "main.cz:1:8 Expected the name of a parameter after #param", "-", "main.cz:1:8 Expected a name or a link after #see", "-", "main.cz:1:8 Unknown tag '#parm' in #doc, write \\#parm if it is a part of the text", "-", "main.cz:1:8 Expected a optional title and then '{' after #example", "-", "main.cz:1:6 There is no } for this {, write \\{ or \\} if there only is one of them in the text", "-", "main.cz:1:19 Unterminated string", "main.cz:1:17 There is no } for this {, write \\{ or \\} if there only is one of them in the text", "main.cz:1:6 There is no } for this {, write \\{ or \\} if there only is one of them in the text", "-", "main.cz:1:1 '#param' can only be used in a #doc", "-", "main.cz:1:1 '#module' can only be used in a #doc", "-"}));
+}

@@ -1,0 +1,2 @@
+main.cz:9:13: 'node.next != null' is false
+first is the last one

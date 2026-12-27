@@ -360,3 +360,20 @@ TEST_CASE("macros with function values", "[macros]")
     CHECK(StringEq(check("@once(1);"),
         {"main.cz:4:75 'value' could be evaluated more than once", "main.cz:5:15 note: in '@once' that is used here", "main.cz:4:15 note: write #many before 'value' if that is ok"}));
 }
+
+TEST_CASE("macros with assert", "[macros]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_errors
+        (
+            "#define @equal(left: Expression<int>, right: Expression<int>): Body { #emit { let l = #(left); let r = #(right); #assert l == r, \"not equal\"; } }\n"
+            "#define @positive(value: Expression<int>): Body { #emit { #assert #(value) > 0; } }\n"
+            "#define @twice(value: Expression<int>): Body { #emit { #assert #(value) > 0; #assert #(value) < 9; } }\n"
+            "proc main() { let l = 1; " + code + " }"
+        );
+    };
+    CHECK(StringEq(check("@equal(l, 1); @positive(l + 1);"), {}));
+    CHECK(StringEq(check("_ = l; @twice(1);"), {"main.cz:3:86 'value' could be evaluated more than once", "main.cz:4:33 note: in '@twice' that is used here", "main.cz:3:16 note: write #many before 'value' if that is ok"}));
+    CHECK(StringEq(check_errors("#define @m(value: int): Body { #assert value > 1; } proc main() { @m(1); }"), {"main.cz:1:32 This can't run while compiling, write it in #emit to generate it"}));
+}

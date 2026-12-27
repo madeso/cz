@@ -1,4 +1,8 @@
-// Input and output.
+#doc #module
+{
+    Input and output.
+}
 
+#doc { Write to the standard output. There is no new line after it. }
 export proc print(message: string);
 #attribute [cpp(include: "<iostream>", code: "std::cout << message;")]

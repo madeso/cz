@@ -1,14 +1,17 @@
 module         -> declaration* EOF ;
-declaration    -> import | attributes* "export"? ( struct | trait | union | enum | typedef | constDecl | function | macro ) attributesAfter* ;
+declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | union | enum | typedef | constDecl | function | macro ) attributesAfter* ;
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* ( IDENTIFIER | MACRO ) ;
 
-struct         -> "struct" ( "#array" | "#dictionary" )? IDENTIFIER typeParameters? ( ":" traitName ( "," traitName )* )? ( "#extend" type )? "{" ( field ";" | structFunction | hintVariables )* "}" ;
+struct         -> "struct" ( "#array" | "#dictionary" )? IDENTIFIER typeParameters? ( ":" traitName ( "," traitName )* )? ( "#extend" type )? "{" ( doc? field ";" | doc? structFunction | hintVariables )* "}" ;
 typeParameters -> "<" typeParameter ( "," typeParameter )* ">" ;
 typeParameter  -> IDENTIFIER ( ":" traitName ( "+" traitName )* )? ; # a trait can't have traits here
+# the text can be anything with matching braces, or \{ and \}. A tag has to be first on a line
+doc            -> "#doc" "#module"? "{" text ( "#param" IDENTIFIER text | "#return" text | "#see" ( IDENTIFIER ( "." IDENTIFIER )? | MACRO | link ) text | example )* "}" ; # without #module there has to be a declaration after it
+example        -> "#example" title? "{" import* blockItem* "}" ;
 traitName      -> IDENTIFIER typeArguments? ;
-trait          -> "trait" IDENTIFIER typeParameters? "{" ( "static"? ( "func" | "proc" ) "mut"? IDENTIFIER functionRest )* "}" ; # without body and hints
+trait          -> "trait" IDENTIFIER typeParameters? "{" ( doc? "static"? ( "func" | "proc" ) "mut"? IDENTIFIER functionRest )* "}" ; # without body and hints
 structFunction -> attributes* ( "static" ( "func" | "proc" ) | ( "func" | "proc" ) "mut"? ) IDENTIFIER functionRest attributesAfter* ;
 union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
 enum           -> "enum" "#bitset"? IDENTIFIER ( ":" type )? "{" ( enumValue ( "," enumValue )* ","? )? "}" ;
@@ -60,7 +63,8 @@ varDecl        -> ( "var" | "let" ) variable ;
 constDecl      -> "const" variable ;
 variable       -> IDENTIFIER ( ":" newType )? "=" expression ";" ;
 
-statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | returnStmt | "break" ";" | "continue" ";" | assignStmt | exprStmt | block | macroCall | emit | insert ";" ;
+statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | returnStmt | "break" ";" | "continue" ";" | assignStmt | exprStmt | block | macroCall | emit | insert ";" | assert ;
+assert         -> "#assert" expression ( "," expression )? ";" ;
 ifStmt         -> "if" "(" expression ")" statement ( "else" statement )? ;
 whileStmt      -> "while" "(" expression ")" statement ;
 forStmt        -> "for" "(" ( varDecl | assignStmt | exprStmt | ";" ) expression? ";" forStep? ")" statement ;

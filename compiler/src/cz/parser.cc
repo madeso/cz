@@ -10,6 +10,7 @@
 
 #include "cz/ast.h"
 #include "cz/errorhandler.h"
+#include "cz/scanner.h"
 #include "cz/format.h"
 #include "cz/printhandler.h"
 
@@ -35,6 +36,7 @@ token_to_string(const Token& token)
     {
     case TokenType::EOF: return "end of file";
     case TokenType::STRING: return "string";
+    case TokenType::DOC_START: return "'#doc'";
     case TokenType::FORMAT_START: case TokenType::FORMAT_TEXT: case TokenType::FORMAT_END: return "a formatted string";
     default: return fmt::format("'{}'", token.lexeme);
     }
@@ -136,6 +138,11 @@ struct Parser
             return;
         }
 
+        if(parse_declaration_documentation(module) == false)
+        {
+            return;
+        }
+
         auto attributes = parse_attributes();
         const auto is_exported = match({TokenType::EXPORT});
 
@@ -178,15 +185,18 @@ struct Parser
         }
         else if(match({TokenType::HASH_DEFINE}))
         {
+            auto documentation = take_documentation();
             auto macro = parse_macro(std::move(attributes), is_exported);
+            macro->documentation = std::move(documentation);
             parse_attributes_after(&macro->attributes, &macro->error);
             module->macros.emplace_back(std::move(macro));
         }
         else if(match({TokenType::CONST}))
         {
+            auto documentation = take_documentation();
             add_if_ok(&module->consts, ConstDeclaration
             {
-                is_exported, parse_var_declaration(std::move(attributes), VariableKind::const_variable)
+                is_exported, parse_var_declaration(std::move(attributes), VariableKind::const_variable), std::move(documentation)
             });
         }
         else if(match({TokenType::FUNC, TokenType::PROC}))
@@ -288,6 +298,7 @@ struct Parser
         const auto& name = consume(TokenType::IDENTIFIER, "Expected struct name");
         auto ret = StructDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
         ret.kind = kind;
+        ret.documentation = take_documentation();
 
         ret.type_parameters = parse_type_parameters();
         if(match({TokenType::COLON}))
@@ -308,8 +319,10 @@ struct Parser
         consume(TokenType::LEFT_BRACE, embedded ? "Expected '{' after the extended struct" : "Expected '{' or #extend after struct name");
         while(check(TokenType::RIGHT_BRACE) == false)
         {
+            if(parse_member_documentation() == false) { break; }
             if(match({TokenType::HASH_IMPLY_VAR}))
             {
+                if(next_documentation) { error(next_documentation->offset, "#imply_var can't have a #doc"); }
                 parse_hint_variables(&ret.hint_variables);
                 continue;
             }
@@ -364,6 +377,7 @@ struct Parser
     {
         const auto& name = consume(TokenType::IDENTIFIER, "Expected trait name");
         auto ret = TraitDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}, parse_type_parameters()};
+        ret.documentation = take_documentation();
         for(auto& parameter: ret.type_parameters)
         {
             if(parameter.traits.empty() == false)
@@ -376,6 +390,7 @@ struct Parser
         consume(TokenType::LEFT_BRACE, "Expected '{' after trait name");
         while(check(TokenType::RIGHT_BRACE) == false)
         {
+            if(parse_member_documentation() == false) { break; }
             const auto is_static = match({TokenType::STATIC});
             if(match({TokenType::FUNC, TokenType::PROC}) == false)
             {
@@ -548,6 +563,7 @@ struct Parser
         std::vector<FieldDeclaration> fields;
         while(check(TokenType::RIGHT_BRACE) == false)
         {
+            if(parse_member_documentation() == false) { break; }
             fields.emplace_back(parse_field());
             consume_semicolon("struct field");
         }
@@ -562,6 +578,7 @@ struct Parser
         {
             throw error(peek().offset, "Only structs declared with struct and a name can have functions");
         }
+        auto documentation = take_documentation();
         const auto is_let = match({TokenType::LET});
         if(is_let == false)
         {
@@ -570,7 +587,7 @@ struct Parser
         }
         const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
         consume(TokenType::COLON, "Expected ':' after field name");
-        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field), false, is_let};
+        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field), false, is_let, std::move(documentation)};
     }
 
     UnionDeclaration
@@ -579,6 +596,7 @@ struct Parser
         consume(TokenType::UNION, "Expected 'union' after 'enum'");
         const auto& name = consume(TokenType::IDENTIFIER, "Expected union name");
         auto ret = UnionDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
+        ret.documentation = take_documentation();
         ret.type_parameters = parse_type_parameters();
 
         consume(TokenType::LEFT_BRACE, "Expected '{' after union name");
@@ -593,6 +611,7 @@ struct Parser
         const auto is_bitset = match({TokenType::HASH_BITSET});
         const auto& name = consume(TokenType::IDENTIFIER, is_bitset ? "Expected enum name" : "Expected 'union', '#bitset' or a name after 'enum'");
         auto ret = EnumDeclaration{std::move(attributes), is_exported, is_bitset, std::string{name.lexeme}, name.offset, std::nullopt, {}};
+        ret.documentation = take_documentation();
         if(check(TokenType::LESS))
         {
             throw error(peek().offset, "Only a enum union can be generic");
@@ -606,12 +625,14 @@ struct Parser
         consume(TokenType::LEFT_BRACE, "Expected '{' after enum name");
         while(check(TokenType::RIGHT_BRACE) == false)
         {
+            if(parse_member_documentation() == false) { break; }
+            auto documentation = take_documentation();
             const auto& value = consume(TokenType::IDENTIFIER, "Expected the name of a value");
             if(check(TokenType::LEFT_BRACE))
             {
                 throw error(peek().offset, "Only the variants in a enum union can have fields, write 'enum union' to declare one");
             }
-            ret.values.emplace_back(EnumValueDeclaration{std::string{value.lexeme}, value.offset, match({TokenType::EQUAL}) ? parse_expression() : nullptr});
+            ret.values.emplace_back(EnumValueDeclaration{std::string{value.lexeme}, value.offset, match({TokenType::EQUAL}) ? parse_expression() : nullptr, std::move(documentation)});
             if(match({TokenType::COMMA}) == false)
             {
                 break;
@@ -627,6 +648,7 @@ struct Parser
         std::vector<VariantDeclaration> variants;
         while(check(TokenType::RIGHT_BRACE) == false)
         {
+            if(parse_member_documentation() == false) { break; }
             variants.emplace_back(parse_variant());
             if(match({TokenType::COMMA}) == false)
             {
@@ -658,6 +680,214 @@ struct Parser
             } while(match({TokenType::COMMA}));
             consume_type_end("Expected ',' or '>' after type parameter");
         }
+        return ret;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // documentation
+
+    std::shared_ptr<const Documentation>
+    take_documentation()
+    {
+        return std::exchange(next_documentation, nullptr);
+    }
+
+    /// Everything before a declaration. Returns false if there is no declaration after it.
+    bool
+    parse_declaration_documentation(Module* module)
+    {
+        next_documentation = nullptr;
+        while(check(TokenType::DOC_START))
+        {
+            auto documentation = parse_documentation();
+            auto& stored = documentation->is_module ? module->documentation : next_documentation;
+            if(stored != nullptr)
+            {
+                error(documentation->offset, documentation->is_module ? "The module already has a #doc" : "What is after this already has a #doc");
+                continue;
+            }
+            stored = std::move(documentation);
+        }
+        if(next_documentation != nullptr && (is_at_end() || check(TokenType::FROM)))
+        {
+            error(next_documentation->offset, "There is no declaration after this #doc, write #doc #module if it is about the module");
+        }
+        return is_at_end() == false && check(TokenType::FROM) == false;
+    }
+
+    /// Before something in a type. Returns false if there is nothing after it.
+    bool
+    parse_member_documentation()
+    {
+        next_documentation = nullptr;
+        while(check(TokenType::DOC_START))
+        {
+            auto documentation = parse_documentation();
+            if(documentation->is_module) { error(documentation->offset, "#doc #module can't be in a type"); }
+            else if(next_documentation != nullptr) { error(documentation->offset, "What is after this already has a #doc"); }
+            else { next_documentation = std::move(documentation); }
+        }
+        if(check(TokenType::RIGHT_BRACE) == false)
+        {
+            return true;
+        }
+        if(next_documentation != nullptr) { error(next_documentation->offset, "There is nothing after this #doc"); }
+        return false;
+    }
+
+    /// The matching end for the start at the index, the scanner always adds one
+    std::size_t
+    find_documentation_end(std::size_t start, TokenType start_type = TokenType::DOC_START, TokenType end_type = TokenType::DOC_END) const
+    {
+        // the code in a example could also have documentation
+        std::size_t depth = 0;
+        for(auto index = start; index < tokens.size(); index += 1)
+        {
+            if(tokens[index].type == start_type) { depth += 1; }
+            if(tokens[index].type == end_type)
+            {
+                depth -= 1;
+                if(depth == 0) { return index; }
+            }
+        }
+        assert(false && "the scanner should have added the end");
+        return tokens.size() - 1;
+    }
+
+    std::shared_ptr<Documentation>
+    parse_documentation()
+    {
+        const auto end = find_documentation_end(current);
+        const auto& start = advance();
+        auto ret = std::make_shared<Documentation>(Documentation{start.offset, std::get<bool>(start.literal)});
+        const auto old_errors = error_count;
+
+        auto* text = &ret->text;
+        while(current < end)
+        {
+            const auto& token = advance();
+            const auto* literal = std::get_if<std::string>(&token.literal);
+            switch(token.type)
+            {
+            case TokenType::DOC_TEXT:
+                if(literal->empty()) { break; }
+                if(text == nullptr)
+                {
+                    const auto first = token.lexeme.find_first_not_of(" \t\r\n");
+                    error(Offset{token.offset.source, token.offset.start + first, token.offset.end}, "There can't be text after a #example, write it before the tags");
+                    break;
+                }
+                // only a unknown tag has text before and after it
+                *text += (text->empty() ? "" : "\n") + *literal;
+                break;
+            case TokenType::DOC_PARAM:
+                ret->parameters.emplace_back(DocumentationTag{*literal, token.offset, ""});
+                text = &ret->parameters.back().text;
+                break;
+            case TokenType::DOC_SEE:
+                ret->see.emplace_back(DocumentationTag{*literal, token.offset, ""});
+                text = &ret->see.back().text;
+                break;
+            case TokenType::DOC_RETURN:
+                if(ret->result) { error(token.offset, "There already is a #return"); }
+                ret->result = DocumentationTag{"", token.offset, ""};
+                text = &ret->result->text;
+                break;
+            case TokenType::DOC_EXAMPLE:
+                ret->examples.emplace_back(parse_example());
+                text = nullptr;
+                break;
+            default:
+                assert(false && "unknown token in documentation");
+                break;
+            }
+        }
+        advance();
+
+        // what is after it can still be used
+        const auto has_scan_error = std::erase_if(scan_errors, [&](const ReportedError& x)
+        {
+            return x.where.start >= start.offset.start && x.where.start < previous().offset.end;
+        }) > 0;
+        ret->has_error = has_scan_error || error_count != old_errors;
+        return ret;
+    }
+
+    /// The code is parsed on its own, so nothing in it can change how the rest is parsed.
+    DocumentationExample
+    parse_example()
+    {
+        const auto start = previous();
+        const auto end = find_documentation_end(current - 1, TokenType::DOC_EXAMPLE, TokenType::DOC_EXAMPLE_END);
+        const auto& end_offset = tokens[end].offset;
+
+        auto inner = std::vector<Token>(tokens.begin() + static_cast<std::ptrdiff_t>(current), tokens.begin() + static_cast<std::ptrdiff_t>(end));
+        std::set<std::string> names;
+        for(const auto& token: inner)
+        {
+            if(token.type == TokenType::IDENTIFIER || token.type == TokenType::MACRO) { names.emplace(token.lexeme); }
+        }
+        inner.emplace_back(Token{TokenType::RIGHT_BRACE, tokens[end].lexeme, {}, end_offset});
+        inner.emplace_back(Token{TokenType::EOF, tokens[end].lexeme, {}, end_offset});
+        std::vector<ReportedError> errors;
+        for(const auto& x: scan_errors)
+        {
+            if(x.where.start >= start.offset.start && x.where.start < end_offset.end) { errors.emplace_back(x); }
+        }
+
+        auto parser = Parser{std::move(inner), error_handler, std::move(errors)};
+        parser.next_statement_uid = next_statement_uid;
+        parser.next_expression_uid = next_expression_uid;
+        auto ret = parser.parse_code_in_example(start.offset, std::get<std::string>(start.literal));
+        next_statement_uid = parser.next_statement_uid;
+        next_expression_uid = parser.next_expression_uid;
+        error_count += parser.error_count;
+
+        ret.source = remove_indentation(std::string_view{end_offset.source->source}.substr(start.offset.end, end_offset.start - start.offset.end));
+        ret.names = std::move(names);
+        current = end + 1;
+        return ret;
+    }
+
+    DocumentationExample
+    parse_code_in_example(const Offset& offset, const std::string& title)
+    {
+        auto ret = DocumentationExample{offset, title, "", {}, nullptr, {}};
+        auto function = std::make_shared<FunctionDeclaration>(FunctionDeclaration
+        {
+            {}, false, FunctionKind::proc, "example", offset, {}, std::nullopt, std::nullopt, {}, {}, {}, {}, false, std::nullopt
+        });
+        function->body.emplace();
+        try
+        {
+            while(match({TokenType::FROM}))
+            {
+                ret.imports.emplace_back(parse_import());
+                if(ret.imports.back().is_export) { error(ret.imports.back().module_offset, "A example can only import"); }
+            }
+            function->body = parse_statements();
+            if(check(TokenType::FROM)) { throw error(peek().offset, "The imports have to be first in the example"); }
+            if(check(TokenType::RIGHT_BRACE) == false)
+            {
+                throw error(peek().offset, "The code in a example is in a function, so this can't be declared here");
+            }
+        }
+        catch(const ParseError&)
+        {
+            function->syntax_error = last_error;
+        }
+        function->structs = std::move(local_structs);
+        function->unions = std::move(local_unions);
+        function->typedefs = std::move(local_typedefs);
+        function->enums = std::move(local_enums);
+        function->has_macro_calls = macro_calls > 0;
+        if(template_offset)
+        {
+            ret.imports.emplace_back(ImportDeclaration{false, std::string{template_module_name}, *template_offset, {}, false, true});
+        }
+        ret.has_unnamed_calls = has_unnamed_calls;
+        ret.function = std::move(function);
         return ret;
     }
 
@@ -809,25 +1039,27 @@ struct Parser
     parse_typedef(std::vector<Attribute> attributes, bool is_exported)
     {
         const auto is_strong = previous().type == TokenType::TYPE;
+        auto documentation = take_documentation();
         const auto& name = consume(TokenType::IDENTIFIER, is_strong ? "Expected type name" : "Expected alias name");
         auto type_parameters = parse_type_parameters();
         consume(TokenType::EQUAL, "Expected '=' after the name");
         auto type = parse_type(TypeUse::field);
         consume_semicolon(is_strong ? "type" : "alias");
-        return TypedefDeclaration{std::move(attributes), is_exported, is_strong, std::string{name.lexeme}, name.offset, std::move(type), std::move(type_parameters)};
+        return TypedefDeclaration{std::move(attributes), is_exported, is_strong, std::string{name.lexeme}, name.offset, std::move(type), std::move(type_parameters), std::move(documentation)};
     }
 
     VariantDeclaration
     parse_variant()
     {
         const auto& name = consume(TokenType::IDENTIFIER, "Expected variant name");
-        auto ret = VariantDeclaration{std::string{name.lexeme}, name.offset, std::nullopt};
+        auto ret = VariantDeclaration{std::string{name.lexeme}, name.offset, std::nullopt, take_documentation()};
 
         if(match({TokenType::LEFT_BRACE}))
         {
             ret.fields.emplace();
             while(check(TokenType::RIGHT_BRACE) == false)
             {
+                if(parse_member_documentation() == false) { break; }
                 ret.fields->emplace_back(parse_field());
                 if(match({TokenType::COMMA}) == false)
                 {
@@ -1267,6 +1499,7 @@ struct Parser
             std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::nullopt, std::nullopt, {}, {}, {}, {},
             is_this_mutable, std::nullopt
         };
+        ret.documentation = take_documentation();
 
         ret.type_parameters = parse_type_parameters();
         if(is_in_struct && ret.type_parameters.empty() == false)
@@ -1773,6 +2006,12 @@ struct Parser
             return make_error_statement(last_error);
         }
 
+        if(check(TokenType::DOC_START))
+        {
+            error(parse_documentation()->offset, "#doc can only be used outside of functions, write a comment with // instead");
+            if(check(TokenType::RIGHT_BRACE)) { return nullptr; }
+        }
+
         auto attributes = parse_attributes();
         const auto has_attributes = attributes.empty() == false;
 
@@ -1852,6 +2091,7 @@ struct Parser
         if(match({TokenType::SWITCH})) { return parse_switch_statement(); }
         if(match({TokenType::LEFT_BRACE})) { return parse_block_statement(); }
         if(match({TokenType::MACRO})) { return parse_macro_call(); }
+        if(match({TokenType::HASH_ASSERT})) { return parse_assert_statement(); }
         if(match({TokenType::HASH_EMIT})) { return parse_emit_statement(); }
         if(check(TokenType::HASH_PAREN) && macro_level == MacroLevel::emit)
         {
@@ -1879,6 +2119,16 @@ struct Parser
 
         consume_semicolon("return");
         return std::make_shared<ReturnStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(value));
+    }
+
+    std::shared_ptr<Statement>
+    parse_assert_statement()
+    {
+        const auto start = previous_offset();
+        auto condition = parse_expression();
+        auto message = match({TokenType::COMMA}) ? parse_expression() : nullptr;
+        consume_semicolon("#assert");
+        return std::make_shared<AssertStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(condition), std::move(message));
     }
 
     std::shared_ptr<Statement>
@@ -3354,6 +3604,15 @@ struct Parser
     bool
     is_at_declaration_or_end() const
     {
+        if(check(TokenType::DOC_START))
+        {
+            // it could be written in a function by mistake, but that shouldn't end the function
+            auto index = current;
+            while(index < tokens.size() && tokens[index].type == TokenType::DOC_START) { index = find_documentation_end(index) + 1; }
+            const auto type = index < tokens.size() ? tokens[index].type : TokenType::EOF;
+            const auto is_type = type == TokenType::STRUCT || type == TokenType::ENUM || type == TokenType::TYPE || type == TokenType::ALIAS;
+            return type == TokenType::LEFT_BRACKET || (is_type == false && is_declaration_or_end(type));
+        }
         return is_declaration_or_end(peek().type);
     }
 
@@ -3389,7 +3648,7 @@ struct Parser
         }
 
         // the declaration may start with attributes
-        while(is_at_declaration_or_end() == false && check(TokenType::LEFT_BRACKET) == false)
+        while(is_at_declaration_or_end() == false && check(TokenType::LEFT_BRACKET) == false && check(TokenType::DOC_START) == false)
         {
             if(check(TokenType::HASH_ATTRIBUTE))
             {
@@ -3416,6 +3675,7 @@ struct Parser
             case TokenType::BREAK:
             case TokenType::CONST:
             case TokenType::CONTINUE:
+            case TokenType::HASH_ASSERT:
             case TokenType::FOR:
             case TokenType::IF:
             case TokenType::LET:
@@ -3446,6 +3706,7 @@ struct Parser
         }
     }
 
+    std::shared_ptr<const Documentation> next_documentation; // for the declaration that is after it
     bool has_unnamed_calls = false;
     std::optional<Offset> template_offset; // the first t-string
     std::size_t macro_calls = 0;

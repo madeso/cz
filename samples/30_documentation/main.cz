@@ -1,0 +1,28 @@
+from io import print;
+from temperature import Temperature, convert;
+
+struct Node { name: string; next: Node*?; }
+
+// what is after a assert knows that it is true
+func next_name(node: Node): string
+{
+    #assert node.next != null, f"{node.name} is the last one";
+    return node.next.name;
+}
+
+func describe(degrees: int): string
+{
+    if(degrees < 0) { return "ice"; }
+    if(degrees >= 0) { return "water"; }
+    #assert false, "all numbers are handled, so nothing has to be returned here";
+}
+
+proc main()
+{
+    let today = Temperature{degrees: 20.0, unit: .Celsius};
+    print(f"{today |> convert(to: .Fahrenheit) |> $.degrees}\n");
+    print(describe(-3) + "\n");
+
+    let last = Node{name: "last", next: null};
+    print(next_name(Node{name: "first", next: null}) + last.name);
+}

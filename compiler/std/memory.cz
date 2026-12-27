@@ -1,14 +1,46 @@
-// Owning pointers. They can be moved but not copied, and nothing is freed automatically.
+#doc #module
+{
+    Owning pointers. They can be moved but not copied, and nothing is freed automatically.
 
-/// Move a value to the heap.
+    #example
+    {
+        var number = new(3);
+        *number += 1;
+        #assert *number == 4;
+        free(move number);
+    }
+}
+
+#doc
+{
+    Move a value to the heap.
+
+    #return  the only owner of the value, that has to be moved somewhere or given to `free`
+}
 export func new<T>(move value: T): T& #imply_after(*return == value);
 #attribute [cpp(include: "<memory>", code: "return std::make_unique<T>(std::move(value));")]
 
-/// Free what the pointer points to, that can't own anything itself. Does nothing if it is null.
+#doc { Free what the pointer points to, that can't own anything itself. Does nothing if it is null. }
 export func free<T>([owns_nothing] move pointer: T&?);
 #attribute [cpp(code: "pointer.reset();")]
 
-/// Leave null in the pointer. This is how to move something that is in a struct.
+#doc
+{
+    Leave null in the pointer. This is how to move something that is in a struct.
+
+    #return  what the pointer was before
+    #example
+    {
+        struct Node { value: int&?; }
+
+        var node = Node{value: new(1)};
+        let value = take(mut node.value);
+        #assert node.value == null;
+        #assert value != null && *value == 1;
+        free(move value);
+        free(move node.value);
+    }
+}
 export proc take<T>(mut pointer: T&?): T&? #imply_after(pointer == null)
 {
     let ret = move pointer;

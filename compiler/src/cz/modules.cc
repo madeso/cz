@@ -7,6 +7,7 @@
 
 #include <fmt/format.h>
 
+#include "cz/documentation.h"
 #include "cz/errorhandler.h"
 #include "cz/parser.h"
 #include "cz/scanner.h"
@@ -87,13 +88,19 @@ struct Loader
             report_error({source, 0}, fmt::format("The filename '{}' can't be used as a module name", name));
         }
 
-        for(auto& import: parsed.module->imports)
-        {
-            import.is_failed = load_import(path, import) == false;
-        }
+        load_imports(path, parsed.module.get());
 
         status_from_path[key] = Status::loaded;
         result.program.modules.emplace_back(std::move(parsed.module));
+    }
+
+    void
+    load_imports(const std::filesystem::path& path, Module* module)
+    {
+        for(auto& import: module->imports)
+        {
+            import.is_failed = load_import(path, import) == false;
+        }
     }
 
     /// returns false if the module can't be used
@@ -170,11 +177,20 @@ load_program
     std::string main_source,
     const std::filesystem::path& std_dir,
     const FileReader& read_file,
-    ErrorHandler* error_handler
+    ErrorHandler* error_handler,
+    ProgramKind kind
 )
 {
     auto loader = Loader{std_dir, read_file, error_handler, {}, {}, {}};
     loader.load(main_path.lexically_normal(), std::move(main_source));
+    if(kind == ProgramKind::examples)
+    {
+        if(auto module = make_example_module(*loader.result.program.modules.back()))
+        {
+            loader.load_imports(main_path.lexically_normal(), module.get());
+            loader.result.program.modules.emplace_back(std::move(module));
+        }
+    }
     return std::move(loader.result);
 }
 
