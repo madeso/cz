@@ -413,9 +413,23 @@ struct Completer
         return std::string(open, '}');
     }
 
+    /// Is the { at the index the start of the fields in a struct, and not a block? A name before it is only found in some places.
+    bool
+    is_struct_literal(std::size_t index) const
+    {
+        const auto is_value_after = [](TokenType x)
+        {
+            return x == TokenType::LEFT_PAREN || x == TokenType::LEFT_BRACKET || x == TokenType::COMMA || x == TokenType::EQUAL || x == TokenType::RETURN;
+        };
+        if(index == 0) { return false; }
+        const auto before = tokens[index - 1].type;
+        if(before == TokenType::IDENTIFIER) { return index > 1 && is_value_after(tokens[index - 2].type); }
+        return is_value_after(before) || before == TokenType::COLON;
+    }
+
     /// Everything that needs to be closed for the code before the word to be a complete statement
     std::string
-    find_missing_end() const
+    find_missing_end(bool include_structs) const
     {
         std::string ret;
         std::vector<TokenType> closed;
@@ -428,7 +442,11 @@ struct Completer
                 if(type == TokenType::SEMICOLON && closed.empty()) { break; }
             }
             else if(closed.empty() == false) { closed.pop_back(); }
-            else if(type == TokenType::LEFT_BRACE) { break; }
+            else if(type == TokenType::LEFT_BRACE)
+            {
+                if(include_structs == false || is_struct_literal(index - 1) == false) { break; }
+                ret += "}";
+            }
             else { ret += type == TokenType::LEFT_BRACKET ? "]" : ")"; }
         }
         return ret;
@@ -439,8 +457,8 @@ struct Completer
     find_with_marker()
     {
         const auto end = result.replaced.end;
-        const auto missing = find_missing_end();
-        std::vector<std::string> suffixes = {"", ";", missing + ";", ": 0", ": 0}" + missing + ";", "}" + missing + ";", ": break;", " {}", ") {}", ": int;"};
+        const auto missing = find_missing_end(false);
+        std::vector<std::string> suffixes = {"", ";", missing + ";", ": 0", ": 0}" + missing + ";", ": 0" + find_missing_end(true) + ";", "}" + missing + ";", ": break;", " {}", ") {}", ": int;"};
         for(const auto& suffix: suffixes)
         {
             auto changed = source.substr(0, offset) + marker + suffix + source.substr(end);
@@ -703,7 +721,7 @@ find_signatures(Workspace* workspace, const std::string& file, std::size_t offse
     {
         // the call isn't complete yet, and the arguments don't matter
         auto completer = Completer{workspace, file, offset, *source, tokens};
-        const auto missing = completer.find_missing_end();
+        const auto missing = completer.find_missing_end(false);
         const auto after_name = tokens[call->name].offset.end;
         for(const auto& suffix: {"()" + missing.substr(std::min<std::size_t>(1, missing.size())) + ";", std::string{"()"}})
         {

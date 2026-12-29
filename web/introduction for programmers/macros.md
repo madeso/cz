@@ -161,4 +161,4 @@ proc commands()
 }
 ```
 
-Read more in {{<link "ideas/Macros changes.md">}}.
+Read more in {{<link "features/Macros changes.md">}}.

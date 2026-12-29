@@ -5,7 +5,7 @@ summary: 'All of CZ, for those that already know another language'
 
 CZ looks like C with some typescript and rust mixed in. This is a tour of everything that works today, for someone that has used a language like C++, C#, typescript or rust.
 
-CZ is still in the idea stage. What is described here is what the proof of concept compiler accepts. It isn't a specification, and all of it could change. The pages link to the {{<link "ideas/_index.md">}} with the details and the reasons.
+CZ is still in the idea stage. What is described here is what the proof of concept compiler accepts. It isn't a specification, and all of it could change. The pages link to the {{<link "features/_index.md">}} with the details and the reasons.
 
 ## Hello world
 
@@ -35,6 +35,7 @@ If you only read one page, then these are the things that probably are different
 - Nothing is converted automatically, not even a `i32` to a `i64`.
 - Arguments can't be changed, unless both the function and the call say `mut`.
 - Arguments can have names, and those are a part of the name of the function.
+- `setup({width: 1, height: 2})` works, a struct literal doesn't need the name if it is known what struct it is.
 - Unused variables are errors, and so are variables with the same name as another one.
 - `T&` is a pointer that owns what it points to, and `T*` is one that doesn't. There is no garbage collector and nothing is freed automatically, but forgetting to free is a compile error.
 - The compiler remembers what you have checked. After `if(a != null)` you can use `a`, before it you can't.
@@ -44,7 +45,7 @@ If you only read one page, then these are the things that probably are different
 
 ## What is missing
 
-The largest things that don't exist yet are open enums, and reading from files or the console. Many of the {{<link "ideas/_index.md">}} aren't implemented either. If a page doesn't have a part about the proof of concept compiler, then it's most likely only a idea.
+The largest things that don't exist yet are open enums, and reading from files or the console. None of the {{<link "ideas/_index.md">}} are implemented either.
 
 The folder `samples` in the repository has more and larger examples, and `syntax.bnf` has the whole grammar.
 

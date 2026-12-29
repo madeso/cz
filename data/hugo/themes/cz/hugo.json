@@ -9,9 +9,14 @@
             "weight": 10
          },
          {
+            "name": "Features",
+            "pageRef": "/features",
+            "weight": 20
+         },
+         {
             "name": "Ideas",
             "pageRef": "/ideas",
-            "weight": 20
+            "weight": 25
          },
          {
             "name": "Tags",

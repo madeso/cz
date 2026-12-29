@@ -18,8 +18,11 @@ proc structs()
     let copy = User{...user, id: 2}; // all fields from user, except for id
     print(copy.name);
     user.id = 3; // error: id is a let
+    user = {id: 4, name: "Piccolo"}; // it is known that this is a User
 }
 ```
+
+The name can be skipped where it is known what struct is needed, like in arguments and return values: `greet({id: 5, name: "Krillin"})`. See {{<link "Implicit struct names.md">}}.
 
 All fields need a value, there are no constructors or defaults. Structs are values, so `let a = b;` is a copy.
 

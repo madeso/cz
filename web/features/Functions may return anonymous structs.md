@@ -42,7 +42,7 @@ let window = Window{title: "cz", size: {width: 4, height: 3}};
 ```
 
 - It is always a new type, even if another struct has the same fields.
-- `{x: 42}` without a name only works where it is known that a anonymous struct is needed. Other structs still need the name: `Point{x: 42}`.
+- `{x: 42}` without a name only works where it is known what struct is needed. This is the same for structs with a name, see {{<link "Implicit struct names.md">}}.
 - `mut` parameters can't use it, since there can't be a variable of that type to call the function with.
 
 `#auto` uses the type of the value instead. A function needs it to return the anonymous struct of another function, but it works with all types:

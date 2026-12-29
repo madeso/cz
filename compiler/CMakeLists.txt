@@ -145,7 +145,7 @@ add_std_examples(sequence MODULES array dictionary memory nullish optional)
 add_std_examples(template MODULES array)
 
 file(GLOB std_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/std/*.cz)
-set(std_pages "${PROJECT_SOURCE_DIR}/ideas/standard library")
+set(std_pages "${PROJECT_SOURCE_DIR}/web/standard library")
 
 # Update the pages on the site. They are in git, since the site is built without the compiler.
 add_custom_target(site_documentation

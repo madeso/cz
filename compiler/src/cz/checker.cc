@@ -9082,9 +9082,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(x.offset, fmt::format("Expected {} but found a struct without a name", type.to_string()));
             return {};
         }
-        if(type.structure->is_anonymous() == false)
+        if(type.structure->kind != StructKind::regular)
         {
-            reporter->error(x.offset, fmt::format("The struct has a name, add '{}' before '{{'", type.to_string()));
+            reporter->error(x.offset, fmt::format("{} is a {}, add the name before '{{'", type.to_string(), kind_to_string(type.structure->kind)));
             return {};
         }
         return type;

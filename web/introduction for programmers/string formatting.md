@@ -86,6 +86,6 @@ proc main() { find_student("Robert'); DROP TABLE students;--"); }
 
 `strings` in the template is the text around the values, so there is always one more of them than there are `values`. What is after a `:` is in `format`, and it could be anything.
 
-Read more in {{<link "ideas/string-formatting.md">}}.
+Read more in {{<link "features/string-formatting.md">}}.
 
 Next: {{<link "generics and typedefs.md">}}

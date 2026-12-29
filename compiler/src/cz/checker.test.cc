@@ -205,8 +205,6 @@ TEST_CASE("checker anonymous structs", "[checker]")
     // the type needs to be known
     CHECK(StringEq(check_with_f("let a = {x: 1};"), {"main.cz:2:23 It isn't known what struct this is, add the name before '{' or write the type"}));
     CHECK(StringEq(check_with_f("let a: int = {x: 1};"), {"main.cz:2:28 Expected i64 but found a struct without a name"}));
-    CHECK(StringEq(check_errors("struct S { x: int; } func main() { let a: S = {x: 1}; }"),
-        {"main.cz:1:47 The struct has a name, add 'S' before '{'"}));
 
     // the struct belongs to the function
     CHECK(StringEq(check_errors("func f(): struct { x: int; } { return {x: 1}; } func g(): struct { x: int; } { return f(); } func main() { g(); }"),
@@ -219,6 +217,44 @@ TEST_CASE("checker anonymous structs", "[checker]")
     CHECK(StringEq(check_errors("func f(): struct { x: int; } {} func main() { f(); }"), {"main.cz:1:6 'f' doesn't always return a value"}));
 }
 
+
+
+TEST_CASE("checker struct literals without the name", "[checker]")
+{
+    const std::string s = "struct S { x: int; y: int; } func f(s: S): int { return s.x; }\n";
+    const auto check_with_s = [&s](const std::string& body)
+    {
+        return check_errors(s + "func main() { " + body + " }");
+    };
+
+    CHECK(StringEq(check_with_s("f({x: 1, y: 2}); var a: S = {y: 1, x: 2}; a = {...a, x: 3}; f({...a, y: f({x: 1, y: 2})});"), {}));
+    CHECK(StringEq(check_errors(s + "struct T { s: S; } func g(): T { return {s: {x: 1, y: 2}}; } func main() { g(); }"), {}));
+    CHECK(StringEq(check_errors(s + "type D = S; func g(d: D): int { return d.x; } func main() { g({x: 1, y: 2}); }"), {}));
+    CHECK(StringEq(check_errors(s + "struct E #extend S { z: int; } func g(e: E): int { return e.z; } func main() { let a: S = {x: 1, y: 2}; g({...a, z: 3}); }"), {}));
+    CHECK(StringEq(check_errors("struct B<T> { v: T; } func g(b: B<int>): int { return b.v; } func main() { g({v: 1}); }"), {}));
+    CHECK(StringEq(check_errors(s + "func g<T>(s: S, t: T): T { f(s); return t; } func main() { g({x: 1, y: 2}, t: 3); }"), {}));
+
+    // the type isn't imported
+    CHECK(StringEq(check_files
+    ({
+        {"main.cz", "from a import f; func main() { f({x: 1}); }"},
+        {"a.cz", "from b import S; export func f(s: S): int { return s.x; }"},
+        {"b.cz", "export struct S { x: int; }"}
+    }).errors, {}));
+
+    CHECK(StringEq(check_with_s("f({x: 1});"), {"main.cz:2:17 The field 'y' needs a value"}));
+    CHECK(StringEq(check_with_s("f({x: 1, y: true, z: 1});"), {"main.cz:2:27 Expected i64 but found bool", "main.cz:2:33 There is no field named 'z' in S"}));
+
+    // nothing else is guessed
+    CHECK(StringEq(check_errors("struct B<T> { v: T; } func g<T>(b: B<T>): T { return b.v; } func main() { g({v: 1}); }"),
+        {"main.cz:1:77 It isn't known what struct this is, add the name before '{' or write the type"}));
+    CHECK(StringEq(check_errors(s + "enum union U { S, E {} } func g(u: U): bool { return u == .E; } func main() { g({x: 1, y: 2}); }"),
+        {"main.cz:2:81 Expected U but found a struct without a name"}));
+    CHECK(StringEq(check_errors(s + "func g(s: S*): int { return s.x; } func main() { g({x: 1, y: 2}); }"),
+        {"main.cz:2:52 Expected S* but found a struct without a name"}));
+    CHECK(StringEq(check_errors("[cpp(type: \"std::vector<int>\")] struct #array A { [cpp(code: \"\")] func get(i: int): int; }\nfunc g(a: A): int { _ = a; return 1; } func main() { g({}); }"),
+        {"main.cz:2:56 A is a #array, add the name before '{'"}));
+}
 
 
 TEST_CASE("checker anonymous structs in parameters and variables", "[checker]")

@@ -10,7 +10,7 @@ func analyze(point: Point): struct { mirrored: Point; is_origin: bool; text: str
     if(point.x == 0 && point.y == 0) return {text: "origin", is_origin: true, mirrored: point};
     return
     {
-        mirrored: Point{x: point.y, y: point.x},
+        mirrored: {x: point.y, y: point.x}, // a Point
         is_origin: false,
         text: string_from_int(point.x) + "," + string_from_int(point.y)
     };
@@ -78,8 +78,9 @@ proc main()
     result = {quotient: 1, rest: 2};
     print(string_from_int(result.quotient + result.rest) + "\n");
 
-    show(Point{x: 0, y: 0});
-    show(Point{x: 1, y: 2});
+    // the name isn't needed when it is known what struct it is
+    show({x: 0, y: 0});
+    show({x: 1, y: 2});
 
     divide(9, by: 4) |> $.quotient * 10 + $.rest |> string_from_int($) + "\n" |> print;
 
@@ -90,7 +91,7 @@ proc main()
     print(string_from_int(result.rest) + string_from_int(half(9).quotient) + "\n");
     print(string_from_int(factorial(5)) + "\n");
 
-    let window = scale(Window{title: "cz", size: {width: 4, height: 3}}, by: 2);
+    let window = scale({title: "cz", size: {width: 4, height: 3}}, by: 2);
     print(window.title + " " + string_from_int(window.size.width) + "x" + string_from_int(window.size.height) + "\n");
 
     print(string_from_int(parse_answer("yes")) + string_from_int(parse_answer("no")) + string_from_int(parse_answer("?")) + "\n");

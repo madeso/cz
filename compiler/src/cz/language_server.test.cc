@@ -290,6 +290,10 @@ TEST_CASE("language server completes names", "[language_server]")
     CHECK(StringEq(complete(start + "func main() { let x = Cat.|; }"), {"make()"}));
     CHECK(StringEq(complete(start + "func main() { let x = Cat{name: \"\", |}; }"), {"age: "}));
     CHECK(StringEq(complete(start + "func main() { let x = Cat{|"), {"age: ", "name: "}));
+    CHECK(StringEq(complete(start + "func f(cat: Cat): int { return cat.age; } func main() { f({name: \"\", |}); }"), {"age: "}));
+    CHECK(StringEq(complete(start + "func f(cat: Cat): int { return cat.age; } func main() { f({|"), {"age: ", "name: "}));
+    CHECK(StringEq(complete(start + "func f(cat: Cat): int { return cat.age; } func main() { let x = 1 + f(Cat{age: 1, |\n    let y = 2;\n}"), {"name: "}));
+    CHECK(StringEq(complete(start + "struct Home { cat: Cat; } func f(home: Home): int { return home.cat.age; } func main() { f({cat: {|"), {"age: ", "name: "}));
     CHECK(StringEq(complete(start + "func test(a: |) {}"), {"Cat"}));
     CHECK(StringEq(complete(start + "func test<T>(a: T): | {}"), {"Cat", "T"}));
     CHECK(StringEq(complete("func test(a: int, to b: int): int { return a + b; } func main() { let x = test(1, |); }"), {"main()", "test(${1:a}, to: ${2:b})", "to: "}));
@@ -437,6 +441,8 @@ TEST_CASE("language server extracts variables", "[language_server]")
 {
     CHECK(StringEq(run_action("func f(a: int): int\n{\n    return a * |(a + 1)|;\n}", "Extract to a variable"), {"func f(a: int): int\n{\n    let value = (a + 1);\n    return a * value;\n}"}));
     CHECK(StringEq(run_action("func g(): int { return 1; } func f() { |g()|; }", "Extract to a variable"), {"func g(): int { return 1; } func f() { let value = g(); }"}));
+    // the type is needed when the struct has no name
+    CHECK(StringEq(run_action("struct S { x: int; } func f(s: S): int { return s.x; } func g() { f(|{x: 1}|); }", "Extract to a variable"), {"struct S { x: int; } func f(s: S): int { return s.x; } func g() { let value: S = {x: 1};\nf(value); }"}));
     // it is evaluated more than once
     CHECK(StringEq(find_titles("func f() { var a = 1; while(|a < 10|) { a += 1; } }"), {"Extract to a function"}));
     // this isn't a value

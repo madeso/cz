@@ -472,12 +472,14 @@ struct ActionFinder
 
         const auto name = find_free_name("value");
         const auto text = find_text(selected);
+        // a struct without a name doesn't say what it is
+        const auto type = text.starts_with('{') ? fmt::format(": {}", value->type.to_string()) : std::string{};
         const auto is_all = statement->type == StatementType::expression_statement && statement->range.start == selected.start && find_index(statement->range.end) == find_index(selected.end) + 1;
         auto edits = std::vector<TextEdit>{};
-        if(is_all) { edits.emplace_back(insert(selected.start, fmt::format("let {} = ", name))); }
+        if(is_all) { edits.emplace_back(insert(selected.start, fmt::format("let {}{} = ", name, type))); }
         else
         {
-            edits.emplace_back(insert(statement->range.start, fmt::format("let {} = {};\n{}", name, text, find_indent(statement->range.start))));
+            edits.emplace_back(insert(statement->range.start, fmt::format("let {}{} = {};\n{}", name, type, text, find_indent(statement->range.start))));
             edits.emplace_back(replace(selected, name));
         }
         if(find_new_error(edits).empty() == false) { return; }
