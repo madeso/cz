@@ -22,7 +22,7 @@ The proof of concept compiler supports this with the same syntax for fields as i
 ```c
 func divide(value: int, by: int): struct { quotient: int; rest: int; }
 {
-    return {quotient: value / by, rest: value % by};
+    return {quotient: value ./ by, rest: value % by};
 }
 
 let result = divide(7, 2);

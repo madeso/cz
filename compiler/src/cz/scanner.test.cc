@@ -58,6 +58,7 @@ TEST_CASE("scanner literals", "[scanner]")
 
 TEST_CASE("scanner comments", "[scanner]")
 {
+    CHECK(StringEq(scan("a./b ./= 2./3 a.//b\n./**/").tokens, scan("a ./ b ./= 2 ./ 3 a . .").tokens));
     const auto out = scan("1 // 2 /*\n/* 3\n * / */ 4 /**/ 5");
     CHECK(StringEq(out.errors, {}));
     CHECK(StringEq(out.tokens, {"int number \"1\" 1", "int number \"4\" 4", "int number \"5\" 5", "end of file \"\""}));

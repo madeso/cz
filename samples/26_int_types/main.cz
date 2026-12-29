@@ -12,7 +12,7 @@ enum Level: i8 { Low = -128, High = 127 }
 
 const largest: uint = 18446744073709551615; // uint is another name for u64
 const smallest: i8 = -128;
-const half: u16 = 65535 / 2;
+const half: u16 = 65535 ./ 2;
 
 func brighten(pixel: Pixel, by amount: u8): Pixel
 {
@@ -73,7 +73,7 @@ proc main()
     small += ten;
     print(f"{small} {small - ten} {small + ten * 3}\n");
     small -= 5;
-    print(f"{small} {small / 2} {small % 100} {size_of(small)} {size_of(4)}\n");
+    print(f"{small} {small ./ 2} {small / 2} {small % 100} {size_of(small)} {size_of(4)}\n");
 
     var signed: i8 = 127;
     signed += 1;

@@ -32,7 +32,7 @@ func has_ship(dock: Dock, id: Id<Ship>): bool
 func speed(distance: Meters, time: Seconds): Speed
 {
     // both need to have the same type to be used together
-    return distance #as int / time #as #base;
+    return distance #as int ./ time #as #base;
 }
 
 func move(from_position: Position, by x: Meters): Position

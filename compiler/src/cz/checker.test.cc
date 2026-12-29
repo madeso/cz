@@ -65,6 +65,32 @@ TEST_CASE("checker accepts valid code", "[checker]")
 }
 
 
+TEST_CASE("checker division", "[checker]")
+{
+    const std::string f = "func half(x: int): f64 { return x / 2; } type Ratio = float; type Meter = int; ";
+    const auto check_with_f = [&f](const std::string& body)
+    {
+        return check_errors(f + "\nfunc main() { half(1); " + body + " }");
+    };
+    const std::string note = " note: '/' always returns a float, use './' to divide ints";
+
+    CHECK(StringEq(check_with_f("let a = 7; var b: float = a / 2; b /= 2; b = 1 / 2 + a / 3; let c: f64 = 1.0 + a / 2; let d: Ratio = 1 / 2; b = 7.0 / 2;"), {}));
+    CHECK(StringEq(check_with_f("var a = 7 ./ 2; a ./= 2; let b: u8 = 7 ./ 2; let c: u8 = b + b ./ 2; let d: Meter = 5; let e: Meter = d ./ 2; let g: float = d / e;"), {}));
+    // too large for a f32
+    CHECK(StringEq(check_with_f("let a = 16777217 / 2; let b: float = 16777217 / 2;"), {}));
+
+    CHECK(StringEq(check_with_f("let a: int = 1 / 2;"), {"main.cz:2:37 Expected i64 but found f32", "main.cz:2:39" + note}));
+    CHECK(StringEq(check_with_f("let a = 4; half(a / 2);"), {"main.cz:2:40 Expected i64 but found f32", "main.cz:2:42" + note}));
+    CHECK(StringEq(check_with_f("let a = 4; let b = a + a / 2;"), {"main.cz:2:45 '+' needs the same type on both sides, but found i64 and f32", "main.cz:2:49" + note}));
+    CHECK(StringEq(check_with_f("let a = 4; let b = a / 1.5;"), {"main.cz:2:45 '/' needs the same type on both sides, but found i64 and f32"}));
+    CHECK(StringEq(check_with_f("let a: f64 = 4; let b = (1 / 2) + 1; let c = b * a;"), {"main.cz:2:71 '*' needs the same type on both sides, but found f32 and f64"}));
+    CHECK(StringEq(check_with_f("var a = 4; a /= 2;"), {"main.cz:2:35 '/=' can't be used with i64, since '/' always returns a float", "main.cz:2:35 note: use './=' to divide ints"}));
+
+    CHECK(StringEq(check_with_f("let a = 1.0 ./ 2;"), {"main.cz:2:36 './' can't be used with f32", "main.cz:2:36 note: it is only for ints, use '/' to divide floats"}));
+    CHECK(StringEq(check_with_f("let a: float = 1 ./ 2;"), {"main.cz:2:39 Expected f32 but found i64"}));
+}
+
+
 TEST_CASE("checker names", "[checker]")
 {
     CHECK(StringEq(check_body("let a = b;"), {"main.cz:2:9 There is no variable named 'b'"}));
@@ -2635,7 +2661,7 @@ TEST_CASE("checker enums", "[checker]")
         {"enum E {} func main() {}", {"main.cz:3:6 A enum needs to have at least one value"}},
         {"enum E { A, B = 1, A } func main() {}", {"main.cz:3:20 There is already a value named 'A'", "main.cz:3:10 note: declared here"}},
         {"enum E: string { A } func main() {}", {"main.cz:3:9 The values in a enum can only be a type of int, not string"}},
-        {"enum E { A = B, B = 1.5, C = f(), D = !A, E = A == B, F = 1 / 0, G = true } func main() {}", {"main.cz:3:14 There is no value named 'B' before this in 'E'", "main.cz:3:21 Only ints and the names of values before this can be used here", "main.cz:3:30 Only ints and the names of values before this can be used here", "main.cz:3:39 Only ints and the names of values before this can be used here", "main.cz:3:49 '==' doesn't return a int", "main.cz:3:61 The result of '/' isn't a int that fits in i64", "main.cz:3:70 Only ints and the names of values before this can be used here"}},
+        {"enum E { A = B, B = 1.5, C = f(), D = !A, E = A == B, F = 1 ./ 0, G = true } func main() {}", {"main.cz:3:14 There is no value named 'B' before this in 'E'", "main.cz:3:21 Only ints and the names of values before this can be used here", "main.cz:3:30 Only ints and the names of values before this can be used here", "main.cz:3:39 Only ints and the names of values before this can be used here", "main.cz:3:49 '==' doesn't return a int", "main.cz:3:61 The result of './' isn't a int that fits in i64", "main.cz:3:71 Only ints and the names of values before this can be used here"}},
         {"enum E: i32 { A = 2147483647, B, C = 1 << 31, D = 9223372036854775808 } func main() {}", {"main.cz:3:31 2147483648 doesn't fit in i32", "main.cz:3:38 2147483648 doesn't fit in i32", "main.cz:3:51 9223372036854775808 doesn't fit in i32"}},
         {"enum E { A = 9223372036854775807, B, C = 1 << 63, D = -1 << 2 } func main() {}", {"main.cz:3:35 9223372036854775808 doesn't fit in i64", "main.cz:3:42 9223372036854775808 doesn't fit in i64", "main.cz:3:58 The result of '<<' isn't a int that fits in i64"}},
         {"enum #bitset E: u32 { A = -1, B = 1 << 31, C, D = 4, F } func main() {}", {"main.cz:3:27 -1 doesn't fit in u32", "main.cz:3:44 There is no value after the one before it that fits in u32", "main.cz:3:54 There is no value after the one before it that fits in u32"}},
@@ -2754,7 +2780,7 @@ TEST_CASE("checker int types", "[checker]")
     const std::string ok[] =
     {
         "func main() { let a: i8 = -128; let b: i16 = -32768; let c: u8 = 255; let d: u16 = 65535; let e: u32 = 4294967295; let f: u64 = 18446744073709551615; _ = a; _ = b; _ = c; _ = d; _ = e; _ = f; }",
-        "func f(a: u8, b: u8): u8 { return a * b + 1 - a / b % 3; } func main() { var x: u8 = 1; x += 1; x -= f(x, b: 2); if(x > 5 && 3 != x) { x *= 2; } }",
+        "func f(a: u8, b: u8): u8 { return a * b + 1 - a ./ b % 3; } func main() { var x: u8 = 1; x += 1; x -= f(x, b: 2); if(x > 5 && 3 != x) { x *= 2; } }",
         "const a: u8 = 200 + 55; const b: i8 = -100 - 28; const c = 18446744073709551615 == 1 #as Big; type Big = u64; func main() { _ = a; _ = b; _ = c; }",
         "func f(x: u16): int { switch(x) { case 65535: return 1; case 65535 - 1: return 2; default: return 0; } } func main() { _ = f(3); let a: u32 = -0; _ = a; }",
         "enum A: u8 { X, Y = 255 } enum B: i8 { X = -128, Y } enum C: u64 { X = 1 << 63, Y = 18446744073709551615 } enum #bitset D { X = 1 << 63, All = ~0 } enum #bitset E: u8 { A, B, C, D, E, F, G, H } func main() { let a = A.X #as u8; let b = D.X #as u64; let c = E.H #as u8; _ = a; _ = b; _ = c; _ = B.X #as i8; _ = C.X #as u64; }",
@@ -2769,7 +2795,7 @@ TEST_CASE("checker int types", "[checker]")
     {
         {"func main() { let a: i8 = 128; let b: i16 = -32769; let c: u8 = 256; let d: u16 = 65536; let e: u32 = 4294967296; let f: u64 = -1; let g: i8 = -129; }", {"main.cz:1:27 128 doesn't fit in i8", "main.cz:1:45 -32769 doesn't fit in i16", "main.cz:1:65 256 doesn't fit in u8", "main.cz:1:83 65536 doesn't fit in u16", "main.cz:1:103 4294967296 doesn't fit in u32", "main.cz:1:128 -1 doesn't fit in u64", "main.cz:1:144 -129 doesn't fit in i8"}},
         {"func f(a: u8, b: i8, c: u16) { let d = a + b; let e = a == c; let g: int = a; let h = -a; let i = -b; let j = a #as i8; let k = a | 1; let l: u8 = 1.5; } func main() { }", {"main.cz:1:42 '+' needs the same type on both sides, but found u8 and i8", "main.cz:1:57 '==' needs the same type on both sides, but found u8 and u16", "main.cz:1:76 Expected i64 but found u8", "main.cz:1:87 '-' can't be used with u8, it has no negative values", "main.cz:1:111 Can't use u8 as i8, #as needs types that are declared from the same type", "main.cz:1:111 note: the functions in the convert module can change the value to another type of number", "main.cz:1:131 '|' can't be used with u8", "main.cz:1:131 note: it can only be used with a enum #bitset", "main.cz:1:148 Expected u8 but found f32"}},
-        {"const a: u8 = 200 + 56; const b: u32 = 1 - 2; const c = 1 / 0; const d: i8 = -(-128); const e = 9223372036854775807 + 1; const f: u64 = 18446744073709551615 * 2; const g = 1 % 0; func main() { }", {"main.cz:1:19 The result of '+' isn't a int that fits in u8", "main.cz:1:42 The result of '-' isn't a int that fits in u32", "main.cz:1:59 The result of '/' isn't a int that fits in i64", "main.cz:1:78 The result of '-' isn't a int that fits in i8", "main.cz:1:117 The result of '+' isn't a int that fits in i64", "main.cz:1:158 The result of '*' isn't a int that fits in u64", "main.cz:1:175 The result of '%' isn't a int that fits in i64"}},
+        {"const a: u8 = 200 + 56; const b: u32 = 1 - 2; const c = 1 ./ 0; const d: i8 = -(-128); const e = 9223372036854775807 + 1; const f: u64 = 18446744073709551615 * 2; const g = 1 % 0; func main() { }", {"main.cz:1:19 The result of '+' isn't a int that fits in u8", "main.cz:1:42 The result of '-' isn't a int that fits in u32", "main.cz:1:59 The result of './' isn't a int that fits in i64", "main.cz:1:79 The result of '-' isn't a int that fits in i8", "main.cz:1:118 The result of '+' isn't a int that fits in i64", "main.cz:1:159 The result of '*' isn't a int that fits in u64", "main.cz:1:176 The result of '%' isn't a int that fits in i64"}},
         {"enum #bitset A: i32 { X } enum #bitset B: i8 { X } enum #bitset C: int { X } enum #bitset D: f32 { X } enum E: float { X } func main() { }", {"main.cz:1:17 The values in a bitset have to be unsigned, use u32 instead of i32", "main.cz:1:43 The values in a bitset have to be unsigned, use u8 instead of i8", "main.cz:1:68 The values in a bitset have to be unsigned, use uint instead of int", "main.cz:1:94 The values in a enum can only be a type of int, not f32", "main.cz:1:112 The values in a enum can only be a type of int, not float"}},
         {"enum #bitset A: u8 { A, B, C, D, E, F, G, H, I } enum #bitset B: u8 { A = 256, B = -1, C = 1 << 8 } enum C: u8 { X = 255, Y } enum D: i8 { X = 127, Y, Z = -129 } func main() { }", {"main.cz:1:46 There is no value after the one before it that fits in u8", "main.cz:1:75 256 doesn't fit in u8", "main.cz:1:84 -1 doesn't fit in u8", "main.cz:1:92 256 doesn't fit in u8", "main.cz:1:123 256 doesn't fit in u8", "main.cz:1:149 128 doesn't fit in i8", "main.cz:1:156 -129 doesn't fit in i8"}},
         {"enum #bitset A { X } func main() { let a = A.X #as int; let b = A.X #as u32; let c = 1 #as A; }", {"main.cz:1:44 Can't use A as i64, #as needs types that are declared from the same type", "main.cz:1:44 note: the values are u64", "main.cz:1:65 Can't use A as u32, #as needs types that are declared from the same type", "main.cz:1:65 note: the values are u64", "main.cz:1:86 Can't use i64 as A, #as needs types that are declared from the same type", "main.cz:1:86 note: a int could be something else than the values in the enum, use a switch to find the right one"}},

@@ -27,6 +27,8 @@ const expected = [
     ["let x = '''a\nb''' + call();", 'call', 'entity.name.function.cz'],
     ['@repeat(3) {}', '@repeat', 'entity.name.function.macro.cz'],
     ['#define @repeat(x: Expression<int>): Body {}', '@repeat', 'entity.name.function.macro.cz'],
+    ['let x = a ./ b;', './', 'keyword.operator.cz'],
+    ['a ./= b;', './=', 'keyword.operator.cz'],
     ['#assert a;', '#assert', 'keyword.control.cz'],
     ['// func', 'func', 'comment.line.double-slash.cz'],
     ['/* a\nfunc */', 'func', 'comment.block.cz'],

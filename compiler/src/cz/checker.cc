@@ -583,12 +583,12 @@ find_literal_number(const Expression& expression)
             const auto& binary = static_cast<const BinaryExpression&>(x);
             switch(binary.op)
             {
-            case TokenType::PLUS: case TokenType::MINUS: case TokenType::STAR: case TokenType::SLASH: case TokenType::PERCENT:
+            case TokenType::PLUS: case TokenType::MINUS: case TokenType::STAR: case TokenType::SLASH: case TokenType::DOT_SLASH: case TokenType::PERCENT:
                 {
                     const auto left = find_literal_number(*binary.left);
                     const auto right = find_literal_number(*binary.right);
                     if(left == LiteralNumber::none || right == LiteralNumber::none) { return LiteralNumber::none; }
-                    return left == LiteralNumber::has_float ? left : right;
+                    return left == LiteralNumber::has_float || binary.op == TokenType::SLASH ? LiteralNumber::has_float : right;
                 }
             default:
                 return LiteralNumber::none;
@@ -7114,6 +7114,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     report_wrong_type(const Expression& expression, const Type& type, const std::string& expected)
     {
         reporter->error(expression.offset, fmt::format("Expected {} but found {}", expected, type.to_string()));
+        explain_division(expression);
     }
 
     /// Two different types could look the same in a error
@@ -7160,11 +7161,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto right_literal = find_literal_number(right);
         const auto is_strong_string = expected && expected->strong != nullptr && expected->kind == TypeKind::string;
         auto hint = expected && (expected->is_number() || is_strong_string || expected->kind == TypeKind::enumeration) ? expected : std::nullopt;
+        // what the values are isn't the same as the result
+        if(hint && ((op == TokenType::SLASH && hint->is_float() == false) || (op == TokenType::DOT_SLASH && hint->is_int() == false))) { hint = std::nullopt; }
 
         auto left_type = Type{};
         auto right_type = Type{};
         if(left_literal != LiteralNumber::none && right_literal != LiteralNumber::none)
         {
+            // regular ints can be larger than what a float has room for, but only a literal can be a strong typedef
+            const auto is_dividing_ints = op == TokenType::SLASH && left_literal == LiteralNumber::only_ints && right_literal == LiteralNumber::only_ints;
+            if(is_dividing_ints && hint && hint->strong == nullptr) { hint = std::nullopt; }
             if(hint.has_value() == false && (left_literal == LiteralNumber::has_float || right_literal == LiteralNumber::has_float))
             {
                 hint = type_from_kind(TypeKind::f32);
@@ -7209,6 +7215,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 fmt::format("'{}' needs the same type on both sides, but found {} and {}",
                     tokentype_to_string(op), left_type.to_string(), right_type.to_string())
             );
+            if(right_type.is_int()) { explain_division(left); }
+            if(left_type.is_int()) { explain_division(right); }
             return {};
         }
 
@@ -7313,9 +7321,22 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    /// The result of `/` was used as something else than a float
+    void
+    explain_division(const Expression& expression)
+    {
+        const auto& x = skip_grouping(expression);
+        if(x.get_type() != ExpressionType::binary_expression) { return; }
+        const auto& binary = static_cast<const BinaryExpression&>(x);
+        const auto left = code->expression_types.find(binary.left->uid.value);
+        const auto is_dividing_ints = binary.op == TokenType::SLASH && left != code->expression_types.end()
+            && (left->second.is_int() || find_literal_number(*binary.left) == LiteralNumber::only_ints);
+        if(is_dividing_ints) { reporter->note(binary.op_offset, "'/' always returns a float, use './' to divide ints"); }
+    }
+
     /// Returns the result of the operator, or a error
     Type
-    check_operator(TokenType op, const Offset& op_offset, const Type& type)
+    check_operator(TokenType op, const Offset& op_offset, const Type& type, const std::optional<Type>& expected)
     {
         if(type.is_error())
         {
@@ -7329,9 +7350,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
             case TokenType::PLUS:
                 return {type.is_number() || type.kind == TypeKind::string, type};
-            case TokenType::MINUS: case TokenType::STAR: case TokenType::SLASH:
+            case TokenType::MINUS: case TokenType::STAR:
                 return {type.is_number(), type};
-            case TokenType::PERCENT:
+            case TokenType::SLASH:
+                if(type.is_int()) { return {true, type_from_kind(expected && expected->kind == TypeKind::f64 ? TypeKind::f64 : TypeKind::f32)}; }
+                return {type.is_float(), type};
+            case TokenType::DOT_SLASH: case TokenType::PERCENT:
                 return {type.is_int(), type};
             case TokenType::LESS: case TokenType::LESS_EQUAL: case TokenType::GREATER: case TokenType::GREATER_EQUAL:
                 return {type.is_number(), boolean};
@@ -7351,6 +7375,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             reporter->error(op_offset, fmt::format("'{}' can't be used with {}", tokentype_to_string(op), type.to_string()));
             explain_bit_operator(op, op_offset, type);
+            if(op == TokenType::DOT_SLASH && type.is_float()) { reporter->note(op_offset, "it is only for ints, use '/' to divide floats"); }
             return {};
         }
 
@@ -8147,7 +8172,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         const auto is_calculation =
                x.op == TokenType::PLUS || x.op == TokenType::MINUS
-            || x.op == TokenType::STAR || x.op == TokenType::SLASH || x.op == TokenType::PERCENT || is_bit_operator(x.op);
+            || x.op == TokenType::STAR || x.op == TokenType::SLASH || x.op == TokenType::DOT_SLASH || x.op == TokenType::PERCENT || is_bit_operator(x.op);
         const auto hint = is_calculation ? expected_type : std::nullopt;
         const auto is_equality = x.op == TokenType::EQUAL_EQUAL || x.op == TokenType::BANG_EQUAL;
         if(is_equality && x.right->get_type() == ExpressionType::variantname_expression)
@@ -8193,7 +8218,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 add_from(*x.right, *x.left);
             }
         }
-        const auto ret = check_operator(x.op, x.op_offset, type);
+        const auto ret = check_operator(x.op, x.op_offset, type, hint);
         check_constant_overflow(x, x.op, x.op_offset, ret, {x.left.get(), x.right.get()});
         return ret;
     }
@@ -11225,6 +11250,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             case TokenType::MINUSEQ: return TokenType::MINUS;
             case TokenType::STAREQ: return TokenType::STAR;
             case TokenType::SLASHEQ: return TokenType::SLASH;
+            case TokenType::DOT_SLASHEQ: return TokenType::DOT_SLASH;
             case TokenType::PERCENTEQ: return TokenType::PERCENT;
             case TokenType::BAREQ: return TokenType::BAR;
             case TokenType::AMPERSANDEQ: return TokenType::AMPERSAND;
@@ -11232,7 +11258,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             default: assert(false && "unhandled assignment"); return TokenType::PLUS;
             }
         }();
-        if(check_operator(op, x.target->offset, type).is_error() == false)
+        const auto is_dividing_int = op == TokenType::SLASH && type.is_int();
+        if(is_dividing_int)
+        {
+            reporter->error(x.target->offset, fmt::format("'/=' can't be used with {}, since '/' always returns a float", type.to_string()));
+            reporter->note(x.target->offset, "use './=' to divide ints");
+        }
+        if(is_dividing_int == false && check_operator(op, x.target->offset, type, std::nullopt).is_error() == false)
         {
             check_convertible(*x.value, type);
             check_variants_are_same(*x.target);

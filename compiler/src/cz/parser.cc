@@ -2586,6 +2586,7 @@ struct Parser
                 op == TokenType::MINUSEQ ? TokenType::MINUS :
                 op == TokenType::STAREQ ? TokenType::STAR :
                 op == TokenType::SLASHEQ ? TokenType::SLASH :
+                op == TokenType::DOT_SLASHEQ ? TokenType::DOT_SLASH :
                 op == TokenType::BAREQ ? TokenType::BAR :
                 op == TokenType::AMPERSANDEQ ? TokenType::AMPERSAND :
                 op == TokenType::CARETEQ ? TokenType::CARET :
@@ -2608,7 +2609,7 @@ struct Parser
         if(match
         ({
             TokenType::EQUAL, TokenType::PLUSEQ, TokenType::MINUSEQ,
-            TokenType::STAREQ, TokenType::SLASHEQ, TokenType::PERCENTEQ,
+            TokenType::STAREQ, TokenType::SLASHEQ, TokenType::DOT_SLASHEQ, TokenType::PERCENTEQ,
             TokenType::BAREQ, TokenType::AMPERSANDEQ, TokenType::CARETEQ
         }))
         {
@@ -2850,7 +2851,7 @@ struct Parser
     std::shared_ptr<Expression>
     parse_factor()
     {
-        return parse_binary<BinaryExpression>({TokenType::SLASH, TokenType::STAR, TokenType::PERCENT}, &Parser::parse_switch);
+        return parse_binary<BinaryExpression>({TokenType::SLASH, TokenType::DOT_SLASH, TokenType::STAR, TokenType::PERCENT}, &Parser::parse_switch);
     }
 
     std::shared_ptr<Expression>

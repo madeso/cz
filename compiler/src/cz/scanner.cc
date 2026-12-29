@@ -199,6 +199,11 @@ struct Scanner
                 advance();
                 add_token(TokenType::ELLIPSIS);
             }
+            else if(peek() == '/' && peek_next() != '/' && peek_next() != '*') // not a comment after a dot
+            {
+                advance();
+                add_token(match('=') ? TokenType::DOT_SLASHEQ : TokenType::DOT_SLASH);
+            }
             else
             {
                 add_token(TokenType::DOT);

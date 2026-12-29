@@ -37,7 +37,7 @@ A parameter is `int`, `bool` or `string` for something that's known while compil
 // the caller decides the name of the variable
 #define @half(name: Ident, value: Expression<int>): Body
 {
-    #emit { let #(name) = #(value) / 2; }
+    #emit { let #(name) = #(value) ./ 2; }
 }
 
 proc parameters(n: int)

@@ -16,7 +16,7 @@ struct Pair<A, B>
 func divide(a: int, by b: int): Optional<int>
 {
     if(b == 0) { return Optional<int>{data: .None{}}; }
-    return Optional<int>{data: .Value{value: a / b}};
+    return Optional<int>{data: .Value{value: a ./ b}};
 }
 
 proc show(name: string, _ value: Optional<int>)
@@ -32,8 +32,8 @@ proc show(name: string, _ value: Optional<int>)
 
 proc main()
 {
-    show("10 / 2", divide(10, by: 2));
-    show("1 / 0", divide(1, by: 0));
+    show("10 ./ 2", divide(10, by: 2));
+    show("1 ./ 0", divide(1, by: 0));
 
     print(string_from_int(Pair<int, int>{first: 1, second: 2}.sum()) + "\n");
     let swapped = Pair<string, int>{first: "swapped", second: 3}.swap();

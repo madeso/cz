@@ -61,7 +61,7 @@ proc main()
 
     let length: Meters = 12;
     let width = 6;
-    print(f"[{length:{width}}] [{2.0 / 3.0:{width + 2}.{width / 2}f}]\n");
+    print(f"[{length:{width}}] [{2.0 / 3.0:{width + 2}.{width ./ 2}f}]\n");
 
     // from left to right
     var value = 0;

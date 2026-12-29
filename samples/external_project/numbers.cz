@@ -6,5 +6,5 @@ export struct Range
 
 export func middle(range: Range): int
 {
-    return (range.first + range.last) / 2;
+    return (range.first + range.last) ./ 2;
 }

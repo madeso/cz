@@ -94,7 +94,7 @@ calculate(TokenType op, const Integer& left, const Integer& right)
             [&]() { return Integer{left.magnitude * right.magnitude, has_different_signs}; }
         );
     // rounded towards zero, the same as in C++
-    case TokenType::SLASH: return calculate_if(right.magnitude != 0, [&]() { return Integer{left.magnitude / right.magnitude, has_different_signs}; });
+    case TokenType::DOT_SLASH: return calculate_if(right.magnitude != 0, [&]() { return Integer{left.magnitude / right.magnitude, has_different_signs}; });
     case TokenType::PERCENT: return calculate_if(right.magnitude != 0, [&]() { return Integer{left.magnitude % right.magnitude, left.is_negative}; });
     case TokenType::BAR: return combine([](auto lhs, auto rhs) { return lhs | rhs; });
     case TokenType::AMPERSAND: return combine([](auto lhs, auto rhs) { return lhs & rhs; });

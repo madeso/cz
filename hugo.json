@@ -9,7 +9,7 @@
    "module": {
       "mounts": [
          {
-            "source": "ideas",
+            "source": "web",
             "target": "content"
          },
          {

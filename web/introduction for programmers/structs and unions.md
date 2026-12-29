@@ -105,7 +105,7 @@ A struct that only is used in one place doesn't need a name. This is how to retu
 ```c
 func divide(value: int, by: int): struct { quotient: int; rest: int; }
 {
-    return {quotient: value / by, rest: value % by};
+    return {quotient: value ./ by, rest: value % by};
 }
 
 func half(value: int): #auto { return divide(value, by: 2); }

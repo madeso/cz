@@ -33,6 +33,7 @@ If you only read one page, then these are the things that probably are different
 
 - A `func` has no side effects, and a `proc` can have them. `print` is a `proc`, so a `func` can't print.
 - Nothing is converted automatically, not even a `i32` to a `i64`.
+- `7 / 2` is `3.5`. Use `./` to divide ints, `7 ./ 2` is `3`.
 - Arguments can't be changed, unless both the function and the call say `mut`.
 - Arguments can have names, and those are a part of the name of the function.
 - `setup({width: 1, height: 2})` works, a struct literal doesn't need the name if it is known what struct it is.

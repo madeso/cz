@@ -82,7 +82,7 @@ proc typedefs()
     let length: Meter = 100;
     let time: Second = 20;
     let name: Name = "speed";
-    print(name + string_from_int(length #as int / time #as int));
+    print(name + string_from_int(length #as int ./ time #as int));
     _ = length + time; // error: not the same type
 }
 ```

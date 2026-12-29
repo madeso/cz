@@ -31,7 +31,8 @@ proc variables()
 - A unsigned number that gets too large (or less than 0) starts over from the other end, so a `u8` with 255 is 0 after `+= 1`. `-x` is a error for unsigned types.
 - If everything is known while compiling, then a result that doesn't fit is a error. `let c: u8 = 200 + 100;` is one of those.
 - A variable always has a value.
-- The operators are the ones from C: `+ - * / %`, `== != < <= > >=`, `&& || !` and `= += -= *= /= %=`. There is no `++`, and a assignment isn't a value.
+- The operators are the ones from C: `+ - * / ./ %`, `== != < <= > >=`, `&& || !` and `= += -= *= /= ./= %=`. There is no `++`, and a assignment isn't a value.
+- `/` always returns a floating point number, also for ints, so `7 / 2` is `3.5`. `./` is for dividing ints: `7 ./ 2` is `3`. See {{<link "Division operators.md">}}.
 
 A variable that isn't used is a error. Use `_` for things that you don't care about, or the `[unused]` attribute to keep the name:
 
@@ -55,7 +56,7 @@ func count_down(start: int): int
     var value = start;
     while(value > 0)
     {
-        if(value % 2 == 0) value = value / 2;
+        if(value % 2 == 0) value ./= 2;
         else value -= 1;
         steps += 1;
     }

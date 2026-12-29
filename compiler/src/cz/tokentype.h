@@ -28,7 +28,8 @@ namespace cz
         PLUS, PLUSEQ,
         MINUS, MINUSEQ,
         AMPERSAND, AMPERSANDEQ, STAR, STAREQ,
-        SLASH, SLASHEQ,
+        SLASH, SLASHEQ, // `/`, always a float
+        DOT_SLASH, DOT_SLASHEQ, // `./`, only for ints
         PERCENT, PERCENTEQ,
         BAR, BAREQ, CARET, CARETEQ, TILDE, SHIFT_LEFT,
 
@@ -117,6 +118,8 @@ namespace cz
         case TokenType::STAREQ:         return "*=";
         case TokenType::SLASH:          return "/";
         case TokenType::SLASHEQ:        return "/=";
+        case TokenType::DOT_SLASH:      return "./";
+        case TokenType::DOT_SLASHEQ:    return "./=";
         case TokenType::PERCENT:        return "%";
         case TokenType::PERCENTEQ:      return "%=";
         case TokenType::AND:            return "&&";

@@ -9,7 +9,7 @@ weight: 75
 `#assert` stops the program if something isn't true. It is always checked, and it can be used in a `func` too:
 
 ```c
-func average(sum: int, count: int): int
+func average(sum: int, count: int): float
 {
     #assert count > 0, "there has to be something";
     return sum / count;

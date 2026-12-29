@@ -587,13 +587,20 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         return type.kind == TypeKind::i8 || type.kind == TypeKind::i16 || type.kind == TypeKind::u8 || type.kind == TypeKind::u16;
     }
 
+    /// `./` and `./=` are only different from `/` in CZ
+    static std::string
+    cpp_operator(TokenType op)
+    {
+        return op == TokenType::DOT_SLASH ? "/" : op == TokenType::DOT_SLASHEQ ? "/=" : std::string{tokentype_to_string(op)};
+    }
+
     /// In a function, since C++ compilers warn if they know that the value is changed by the conversion.
     std::string
     generate_wrap(const Type& type, const std::string& left, TokenType op, const std::string& right) const
     {
         // the largest u16 * u16 doesn't fit in int
         const auto start = op == TokenType::STAR && type.is_unsigned() ? "std::uint32_t{1} * " : "";
-        return fmt::format("{}::cz_wrap<{}>({}{} {} {})", namespace_name(name), type_name(type), start, left, tokentype_to_string(op), right);
+        return fmt::format("{}::cz_wrap<{}>({}{} {} {})", namespace_name(name), type_name(type), start, left, cpp_operator(op), right);
     }
 
     void
@@ -1332,7 +1339,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.end();
             return;
         }
-        out.line(fmt::format("{} {} {};", generate(*x.target), tokentype_to_string(x.op), generate(*x.value)));
+        out.line(fmt::format("{} {} {};", generate(*x.target), cpp_operator(x.op), generate(*x.value)));
     }
 
     /// `+` for `+=`
@@ -1344,7 +1351,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case TokenType::PLUSEQ: return TokenType::PLUS;
         case TokenType::MINUSEQ: return TokenType::MINUS;
         case TokenType::STAREQ: return TokenType::STAR;
-        case TokenType::SLASHEQ: return TokenType::SLASH;
+        case TokenType::DOT_SLASHEQ: return TokenType::DOT_SLASH;
         case TokenType::PERCENTEQ: return TokenType::PERCENT;
         default: assert(false && "unhandled operator"); return op;
         }
@@ -1824,7 +1831,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
                 return generate_wrap(type, generate(*x.left), x.op, generate(*x.right));
             }
-            return fmt::format("({} {} {})", generate(*x.left), tokentype_to_string(x.op), generate(*x.right));
+            if(x.op == TokenType::SLASH && code->expression_types.at(x.left->uid.value).is_int())
+            {
+                // a f32 has no room for all ints, so this is only rounded once
+                const auto division = fmt::format("static_cast<double>({}) / static_cast<double>({})", generate(*x.left), generate(*x.right));
+                const auto type = code->expression_types.at(x.uid.value);
+                return type.kind == TypeKind::f64 ? fmt::format("({})", division) : fmt::format("static_cast<{}>({})", type_name(type), division);
+            }
+            return fmt::format("({} {} {})", generate(*x.left), cpp_operator(x.op), generate(*x.right));
         });
     }
 

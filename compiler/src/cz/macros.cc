@@ -1690,7 +1690,10 @@ struct Expander
         case TokenType::LESS_EQUAL: return left <= right;
         case TokenType::GREATER: return left > right;
         case TokenType::GREATER_EQUAL: return left >= right;
-        case TokenType::SLASH: case TokenType::PERCENT:
+        case TokenType::SLASH:
+            fail(offset, "'/' returns a float and those can't be calculated here, use './' to divide ints");
+            return std::nullopt;
+        case TokenType::DOT_SLASH: case TokenType::PERCENT:
             if(right == 0)
             {
                 fail(offset, "Division by zero");
@@ -2593,6 +2596,7 @@ struct Expander
                         x.op == TokenType::MINUSEQ ? TokenType::MINUS :
                         x.op == TokenType::STAREQ ? TokenType::STAR :
                         x.op == TokenType::SLASHEQ ? TokenType::SLASH :
+                        x.op == TokenType::DOT_SLASHEQ ? TokenType::DOT_SLASH :
                         TokenType::PERCENT;
                     value = calculate(op, *variable, *value, x.offset);
                 }
