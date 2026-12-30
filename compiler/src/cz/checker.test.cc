@@ -245,6 +245,87 @@ TEST_CASE("checker anonymous structs", "[checker]")
 
 
 
+TEST_CASE("checker default values", "[checker]")
+{
+    const std::vector<std::string> correct =
+    {
+        "struct A { x: int = 1 + c; y: B = {z: c}; e: E = .X; o: U = .V{x: 1}; } const c = 2; struct B { z: int; } enum E { X = 1 } enum union U { V { x: int } } func main() { _ = A{}; }",
+        "struct A { x: int = #undefined; s: string = #undefined; b: B = #undefined; } struct B { x: float; } func main() { var a = A{}; a.x = 1; _ = a; }",
+        "struct A<T> { value: T; other: T = #undefined; count: int = 2; } struct P { x: int = 1; } func main() { _ = A<P>{value: {}}; _ = A<string>{value: \"\"}; }",
+        "func main() { struct A { b: B = {}; x: int = 2; } struct B { y: int = 3; } _ = A{}; }",
+        "enum union U { V { x: int = 1, y: int } } func main() { let u: U = .V{y: 2}; _ = u; }",
+        "const a: A = {}; struct A { x: int = 1; } func main() { _ = a; }",
+        "struct A { x: int = 1; } struct B #extend A { y: int = 2; z: int; } func main() { _ = B{z: 1}; _ = B{...A{}, z: 1}; }",
+        // it is known what the default values are, so there is nothing to free
+        "struct A { p: int&? = null; } struct B { a: A = {}; n: int&? = null; } func main() { let b = B{}; let c = B{a: {}}; _ = b.n == null; _ = c.n == null; }",
+        "struct A { p: int*? = null; b: bool = true; } func main() { let a = A{}; if(a.b) { _ = a.p; } }"
+    };
+    for(const auto& code: correct)
+    {
+        INFO(code);
+        CHECK(StringEq(check_errors(code), {}));
+    }
+
+    CHECK(StringEq(check_errors("struct A #extend int { y: int = 2; } func main() { let a = A{y: 1}; _ = a; }"), {"main.cz:1:18 Only structs can be extended, but i64 isn't a struct"}));
+
+    // these are all the same
+    CHECK(StringEq(check_errors("struct A { a: int; b: int = ...; c: int = ...; d: B; e: int*?; } struct B { x: int = 1; } func main() { _ = A{}; }"),
+    {
+        "main.cz:1:109 The field 'a' needs a value",
+        "main.cz:1:109 The field 'b' needs a value",
+        "main.cz:1:109 The field 'c' needs a value",
+        "main.cz:1:109 The field 'd' needs a value",
+        "main.cz:1:109 The field 'e' needs a value"
+    }));
+
+    const std::string struct_start = "struct A { x: ";
+    const std::vector<std::pair<std::string, std::vector<std::string>>> wrong =
+    {
+        {"int = _; } func main() { }", {"main.cz:1:21 '_' is ignored, so it has no value"}},
+        {"int = true; } func main() { _ = A{}; }", {"main.cz:1:21 Expected i64 but found bool"}},
+        {"int = f(); } func f(): int { return 1; } func main() { }", {"main.cz:1:21 There is no function named 'f'", "main.cz:1:21 A default value can't call functions"}},
+        {"int = A{}.x; } func main() { _ = A{}; }", {"main.cz:1:21 The default value of 'x' can't be used here, since it depends on this"}},
+        {"int = b; } const a: A = {}; const b = 1; func main() { _ = a; }", {"main.cz:1:21 There is no variable named 'b'", "main.cz:1:39 note: the default value is used by this const, that only can use the ones before it"}},
+        {"int = 1 |> $; } func main() { }", {"main.cz:1:21 |> can't be used in a default value"}},
+        {"int*? = #undefined; } func main() { }", {"main.cz:1:12 'x' can't be #undefined, since i64*? could have a pointer or a function in it"}},
+        {"int*? = null; } func main() { let a = A{}; _ = *a.x; }", {"main.cz:1:63 'a.x' could be null, check that a.x != null first"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        INFO(code);
+        CHECK(StringEq(check_errors(struct_start + code), errors));
+    }
+    CHECK(StringEq(check_errors("func main() { let c = 1; struct A { x: int = c; } _ = A{}; _ = c; }"), {"main.cz:1:46 There is no variable named 'c'"}));
+    CHECK(StringEq(check_errors("struct A<T> { x: T = 1; } func main() { _ = A<int>{}; _ = A<string>{}; }"),
+        {"main.cz:1:22 Expected string but found i64", "main.cz:1:59 note: in 'A<string>' that is used here"}));
+
+    // the default value can use what is private in its module, and that counts as used
+    const auto files = check_files
+    ({
+        {"main.cz", "from a import A; func main() { _ = A{}; }"},
+        {"a.cz", "const b = 1; export struct A { x: int = b; }"}
+    });
+    CHECK(StringEq(files.errors, {}));
+    CHECK(StringEq(files.warnings, {}));
+}
+
+
+TEST_CASE("checker undefined", "[checker]")
+{
+    CHECK(StringEq(check_body("let a: int = #undefined; var b: string = #undefined; b = \"\"; b = #undefined; _ = a; _ = b;"), {}));
+    CHECK(StringEq(check_errors("type N = int; struct A { x: N; y: float = 2; } struct B { a: A = {x: #undefined}; } func main() { let a = A{x: #undefined, y: #undefined}; let b: A = #undefined; let c: B = {}; _ = a.x; _ = b.y; _ = c; }"), {}));
+
+    // nothing is known about the value
+    CHECK((check_errors("struct P { x: int; } enum union U { P, E {} } func main() { var u: U = P{x: 1}; _ = u.x; u = #undefined; _ = u.x; }").size() == 1));
+
+    CHECK(StringEq(check_body("let a = #undefined; _ = a;"), {"main.cz:2:9 It isn't known what type this #undefined has"}));
+    CHECK(StringEq(check_body("let a: int*? = #undefined; _ = a;"), {"main.cz:2:16 This can't be #undefined, since i64*? could have a pointer or a function in it"}));
+    CHECK(StringEq(check_errors("[cpp(type: \"std::vector<T>\")] struct #array List<T> { [cpp(code: \"\")] func get(i: int): T; }\nfunc main() { let a: List<int&> = #undefined; _ = a; }"),
+        {"main.cz:2:35 This can't be #undefined, since List<i64&> could have a pointer or a function in it"}));
+    CHECK(StringEq(check_errors("const a: int = #undefined; func main() { _ = a; }"), {"main.cz:1:16 A const can't be #undefined"}));
+}
+
+
 TEST_CASE("checker struct literals without the name", "[checker]")
 {
     const std::string s = "struct S { x: int; y: int; } func f(s: S): int { return s.x; }\n";

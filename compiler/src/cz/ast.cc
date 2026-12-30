@@ -311,6 +311,17 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         }
     }
 
+    std::string
+    default_to_string(const FieldDeclaration& field)
+    {
+        switch(field.default_kind)
+        {
+        case DefaultKind::value: return "=" + field.default_value->accept(this);
+        case DefaultKind::undefined: return "=#undefined";
+        default: return "";
+        }
+    }
+
     void
     add_fields(std::vector<std::string>* children, const std::vector<FieldDeclaration>& fields)
     {
@@ -318,7 +329,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             children->emplace_back(with_documentation(field.documentation, field.is_embedded
                 ? parenthesize("extend", {type_to_string(field.type)})
-                : fmt::format("{}{}:{}", field.is_let ? "let " : "", field.name, type_to_string(field.type))));
+                : fmt::format("{}{}:{}{}", field.is_let ? "let " : "", field.name, type_to_string(field.type), default_to_string(field))));
         }
     }
 
@@ -684,6 +695,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_literal_expression(const LiteralExpression& x) override
     {
         return literal_to_string(x.value);
+    }
+
+    std::string
+    on_undefined_expression(const UndefinedExpression&) override
+    {
+        return "#undefined";
     }
 
     std::string

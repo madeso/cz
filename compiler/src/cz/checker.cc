@@ -391,6 +391,7 @@ struct GenericState
     // things to do later
     std::vector<FunctionInfo*> unchecked_functions;
     std::vector<const StructInfo*> unchecked_structs;
+    std::vector<std::shared_ptr<FieldDefault>> unchecked_defaults;
 
     struct UncheckedArguments
     {
@@ -983,6 +984,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::vector<std::unique_ptr<GenericFunction>> generic_functions; // declared in this module
     std::vector<std::unique_ptr<TraitInfo>> traits; // declared in this module
     bool is_done = false; // can't make more types
+    bool is_checking_consts = false; // a const can only use the ones before it
+    bool is_checking_default = false; // is it the default value of a field, or a regular const?
     bool is_only_for_suggestions = false;
 
     struct LocalType
@@ -3179,8 +3182,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_generic_types()
     {
-        while(generic_state->unchecked_functions.empty() == false || generic_state->unchecked_structs.empty() == false || generic_state->unchecked_arguments.empty() == false)
+        while(generic_state->unchecked_functions.empty() == false || generic_state->unchecked_structs.empty() == false || generic_state->unchecked_arguments.empty() == false
+            || generic_state->unchecked_defaults.empty() == false)
         {
+            check_defaults();
             check_all_type_arguments();
             for(const auto* structure: std::exchange(generic_state->unchecked_structs, {}))
             {
@@ -3332,7 +3337,95 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 type = {};
             }
             info->fields.emplace_back(FieldInfo{field.name, type, field.offset, field.is_embedded, field.is_let});
+            if(field.default_kind != DefaultKind::required) { add_default(info, field); }
         }
+    }
+
+    /// The value of the last field is checked later, since all types and consts have to be declared
+    void
+    add_default(StructInfo* info, const FieldDeclaration& field)
+    {
+        auto added = std::make_shared<FieldDefault>(FieldDefault{field.default_kind, field.default_value.get(), std::make_shared<CheckedCode>()});
+        info->fields.back().default_value = added;
+
+        const auto index = info->fields.size() - 1;
+        const auto has_context = reporter->contexts.empty() == false;
+        auto context = GenericContext{this, output, type_arguments, has_context ? reporter->contexts.back() : Reporter::Context{"", field.offset}, nullptr, has_context == false};
+        added->check = [this, info, index, x = added.get(), context, known_types = local_types]()
+        {
+            const auto& checked = info->fields[index];
+            use_context(&context, [&]() { check_default(checked, x, known_types); });
+        };
+        generic_state->unchecked_defaults.emplace_back(std::move(added));
+    }
+
+    void
+    check_default(const FieldInfo& field, FieldDefault* x, const std::map<std::string, LocalType>& known_types)
+    {
+        // it isn't in a function, but it could be used in the middle of one
+        const auto declaration = FunctionDeclaration{{}, false, FunctionKind::func, "", field.offset, {}, std::nullopt, std::nullopt, {}, {}, {}, {}};
+        auto info = FunctionInfo{};
+        info.declaration = &declaration;
+        info.return_type = type_from_kind(TypeKind::nothing);
+        check_function_in_context(&info, nullptr, [&]()
+        {
+            current_function = nullptr;
+            root_function = nullptr;
+            local_types = known_types;
+            code = x->code.get();
+            reporter->failure = &x->error;
+            if(x->kind == DefaultKind::undefined)
+            {
+                if(field.type.can_be_undefined() == false)
+                {
+                    reporter->error(field.offset, fmt::format("'{}' can't be #undefined, since {} could have a pointer or a function in it", field.name, field.type.to_string()));
+                }
+                return;
+            }
+            const auto old_is_default = std::exchange(is_checking_default, true);
+            check_stored(*x->value, field.type);
+            check_constant(*x->value);
+            is_checking_default = old_is_default;
+        });
+        function_status.erase(&info);
+    }
+
+    void
+    check_defaults()
+    {
+        while(generic_state->unchecked_defaults.empty() == false)
+        {
+            for(const auto& x: std::exchange(generic_state->unchecked_defaults, {})) { check_default_once(x.get()); }
+        }
+    }
+
+    static void
+    check_default_once(FieldDefault* x)
+    {
+        if(x->check == nullptr) { return; }
+        const auto check = std::exchange(x->check, nullptr);
+        x->is_checking = true;
+        check();
+        x->is_checking = false;
+    }
+
+    /// The field isn't in a struct literal, so the default value is used
+    void
+    use_default(const FieldInfo& field, const Offset& offset)
+    {
+        auto* x = field.default_value.get();
+        if(x->is_checking)
+        {
+            reporter->error(offset, fmt::format("The default value of '{}' can't be used here, since it depends on this", field.name));
+            return;
+        }
+        const auto errors = reporter->errors;
+        check_default_once(x);
+        if(reporter->errors > errors && is_checking_consts)
+        {
+            reporter->note(offset, "the default value is used by this const, that only can use the ones before it");
+        }
+        if(x->error) { reporter->mark_as_failed(describe_error(offset, "This depends on something that has a error")); }
     }
 
     static std::string_view
@@ -3799,6 +3892,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     check_consts()
     {
+        is_checking_consts = true;
         for(const auto& declaration: module.consts)
         {
             const auto& x = *declaration.variable;
@@ -3815,6 +3909,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 "const", x.name, x.name_offset, info, declaration.is_exported, check_attributes(x.attributes)
             ) == false;
         }
+        is_checking_consts = false;
+        check_defaults();
     }
 
     /// The value of a expression that already is checked, or nullopt if it isn't known while compiling.
@@ -3946,6 +4042,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return type;
     }
 
+    /// The message is about a const, but default values have the same rules
+    void
+    report_not_constant(const Offset& offset, std::string message)
+    {
+        if(is_checking_default)
+        {
+            const auto start = message.find(" const");
+            message.replace(start, 6, " default value");
+        }
+        reporter->error(offset, message);
+    }
+
     void
     check_constant(const Expression& expression)
     {
@@ -3953,6 +4061,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
+            break;
+        case ExpressionType::undefined_expression:
+            if(is_checking_default == false) { reporter->error(expression.offset, "A const can't be #undefined"); }
             break;
         case ExpressionType::move_expression:
             check_constant(*static_cast<const MoveExpression&>(expression).value);
@@ -3981,9 +4092,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::safeaccess_expression:
         case ExpressionType::nullishvalue_expression:
         case ExpressionType::present_expression:
-            reporter->error(expression.offset, "?? and ?. can't be used in a const");
+            report_not_constant(expression.offset, "?? and ?. can't be used in a const");
             break;
         case ExpressionType::pipeline_expression:
+            // each one has a name in the generated code, that only is unique in this module
+            if(is_checking_default) { reporter->error(expression.offset, "|> can't be used in a default value"); }
             check_constant(*static_cast<const PipelineExpression&>(expression).left);
             check_constant(*static_cast<const PipelineExpression&>(expression).right);
             break;
@@ -3996,7 +4109,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 if(code->expression_types[expression.uid.value].is_error() == false)
                 {
-                    reporter->error(expression.offset, "A const can't call functions");
+                    report_not_constant(expression.offset, "A const can't call functions");
                 }
                 break;
             }
@@ -4018,7 +4131,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::getproperty_expression:
             if(code->function_values.contains(expression.uid.value))
             {
-                reporter->error(expression.offset, "A function can't be used in a const");
+                report_not_constant(expression.offset, "A function can't be used in a const");
                 break;
             }
             check_constant(*static_cast<const GetPropertyExpression&>(expression).object);
@@ -4034,13 +4147,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             break;
         case ExpressionType::lambda_expression:
-            reporter->error(expression.offset, "A function can't be used in a const");
+            report_not_constant(expression.offset, "A function can't be used in a const");
             break;
         case ExpressionType::variable_expression:
             {
                 if(code->function_values.contains(expression.uid.value))
                 {
-                    reporter->error(expression.offset, "A function can't be used in a const");
+                    report_not_constant(expression.offset, "A function can't be used in a const");
                     break;
                 }
                 const auto& name = static_cast<const VariableExpression&>(expression).name;
@@ -4053,13 +4166,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             break;
         case ExpressionType::call_expression:
         case ExpressionType::unnamedcall_expression:
-            reporter->error(expression.offset, "A const can't call functions");
+            report_not_constant(expression.offset, "A const can't call functions");
             break;
         case ExpressionType::format_expression:
-            reporter->error(expression.offset, "Formatted strings can't be used in a const");
+            report_not_constant(expression.offset, "Formatted strings can't be used in a const");
             break;
         case ExpressionType::switch_expression:
-            reporter->error(expression.offset, "A switch can't be used in a const");
+            report_not_constant(expression.offset, "A switch can't be used in a const");
             break;
         }
     }
@@ -4870,6 +4983,40 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 find_known_in_value(*field.value, to, known);
             }
             state = old_state;
+            const auto spread = literal.spread ? code->expression_types.find(literal.spread->uid.value) : code->expression_types.end();
+            const auto* const copied = spread != code->expression_types.end() ? spread->second.structure : nullptr;
+            find_known_defaults(*found->second, copied, literal.fields, path, known);
+        }
+    }
+
+    /// The fields that aren't in a struct literal
+    void
+    find_known_defaults(const StructInfo& structure, const StructInfo* spread, const std::vector<FieldInitializer>& fields, const StatePath& path, State* known)
+    {
+        if(&structure == spread) { return; }
+        for(const auto& field: structure.fields)
+        {
+            auto to = path;
+            to.emplace_back(field.name);
+            if(field.is_embedded)
+            {
+                // it is a error to extend something else than a struct
+                if(field.type.structure != nullptr) { find_known_defaults(*field.type.structure, spread, fields, to, known); }
+                continue;
+            }
+            const auto is_written = std::any_of(fields.begin(), fields.end(), [&field](const FieldInitializer& x) { return x.name == field.name; });
+            if(is_written || field.has_default() == false || field.default_value->kind != DefaultKind::value || field.default_value->is_checking) { continue; }
+
+            // the ids and the names could be the same as in this function
+            State found;
+            auto* const old_code = std::exchange(code, field.default_value->code.get());
+            auto old_state = std::exchange(state, State{});
+            auto old_values = std::exchange(known_values, {});
+            find_known_in_value(*field.default_value->value, to, &found);
+            known_values = std::move(old_values);
+            state = std::move(old_state);
+            code = old_code;
+            for(auto& [other, values]: found.possible) { known->possible.insert_or_assign(other, std::move(values)); }
         }
     }
 
@@ -5421,6 +5568,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
+        case ExpressionType::undefined_expression:
         case ExpressionType::variable_expression:
         case ExpressionType::type_expression:
         case ExpressionType::variantname_expression:
@@ -5901,7 +6049,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     /// Lambda is null if the function has a name
     void
-    check_function_in_context(FunctionInfo* info, const LambdaScope* lambda = nullptr)
+    check_function_in_context(FunctionInfo* info, const LambdaScope* lambda = nullptr, const std::function<void()>& check_instead = nullptr)
     {
         const auto& x = *info->declaration;
         function_status[info] = CheckStatus::checking;
@@ -5995,6 +6143,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
 
+        if(check_instead) { check_instead(); }
         if(x.body)
         {
             check_statements(*x.body);
@@ -7443,6 +7592,23 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(x.offset, "The number doesn't fit in f32");
         }
         return type;
+    }
+
+    Type
+    on_undefined_expression(const UndefinedExpression& x) override
+    {
+        if(expected_type == std::nullopt)
+        {
+            reporter->error(x.offset, "It isn't known what type this #undefined has");
+            return {};
+        }
+        if(expected_type->is_error()) { return {}; }
+        if(expected_type->can_be_undefined() == false)
+        {
+            reporter->error(x.offset, fmt::format("This can't be #undefined, since {} could have a pointer or a function in it", expected_type->to_string()));
+            return {};
+        }
+        return *expected_type;
     }
 
     Type
@@ -9164,6 +9330,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             else if(names.contains(field.name) == false)
             {
+                if(field.has_default())
+                {
+                    use_default(field, offset);
+                    continue;
+                }
                 reporter->error(offset, fmt::format("The field '{}' needs a value", field.name));
             }
         }

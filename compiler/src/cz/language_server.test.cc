@@ -404,6 +404,8 @@ TEST_CASE("language server rename", "[language_server]")
     CHECK(StringEq(rename(files, "if"), {"error: 'if' can't be used as a name"}));
     CHECK(StringEq(rename(files, "a b"), {"error: 'a b' can't be used as a name"}));
 
+    CHECK(StringEq(rename({{"main.cz", "const a| = 1; struct S { x: int = a; } func main() { _ = S{}; }"}}, "b"), {"const b = 1; struct S { x: int = b; } func main() { _ = S{}; }"}));
+
     // a parameter is a argument name too
     CHECK(StringEq(rename({{"main.cz", "func f(a: int, b: int): int { return a + b; } func main() { let x = f(1, b|: 2); }"}}, "c"), {"func f(a: int, c: int): int { return a + c; } func main() { let x = f(1, c: 2); }"}));
     CHECK(StringEq(rename({{"main.cz", "func f(a: int, to b: int): int { return a + b|; } func main() { let x = f(1, to: 2); }"}}, "c"), {"func f(a: int, to c: int): int { return a + c; } func main() { let x = f(1, to: 2); }"}));
@@ -431,7 +433,7 @@ TEST_CASE("language server quick fixes", "[language_server]")
     CHECK(StringEq(run_action("proc f(mut a: int) { a = 1; } func main() { var x = 1; f(x|); }", "Add mut before the argument"), {"proc f(mut a: int) { a = 1; } func main() { var x = 1; f(mut x); }"}));
     CHECK(StringEq(run_action("func f(a: int, to b: int): int { return a + b; } func main() { let x = f(1, 2|); }", "Add 'to:' before the argument"), {"func f(a: int, to b: int): int { return a + b; } func main() { let x = f(1, to: 2); }"}));
     CHECK(StringEq(run_action("enum E { A, B, C }\nfunc f(e: E)\n{\n    sw|itch(e)\n    {\n    case A:\n        break;\n    }\n}", "Add the missing cases"), {"enum E { A, B, C }\nfunc f(e: E)\n{\n    switch(e)\n    {\n    case A:\n        break;\n    case B:\n        break;\n    case C:\n        break;\n    }\n}"}));
-    CHECK(StringEq(run_action("struct A { x: int; s: string; b: bool; } func main() { let a = A|{x: 1}; }", "Add the missing fields"), {"struct A { x: int; s: string; b: bool; } func main() { let a = A{x: 1, s: \"\", b: false}; }"}));
+    CHECK(StringEq(run_action("struct A { x: int; s: string; b: bool = ...; c: int = 3; } func main() { let a = A|{x: 1}; }", "Add the missing fields"), {"struct A { x: int; s: string; b: bool = ...; c: int = 3; } func main() { let a = A{x: 1, s: \"\", b: false}; }"}));
     CHECK(StringEq(run_action("func twice(a: int): int { return a * 2; } func main() { let x: int = .|(1); }", "Use twice(1)"), {"func twice(a: int): int { return a * 2; } func main() { let x: int = twice(1); }"}));
     CHECK(StringEq(run_action("func main() { let x: int = .twi|ce(true); }", "Declare the function"), {"func main() { let x: int = twice(true); }\n\nfunc twice(arg1: bool): i64\n{\n    #assert false, \"not implemented\";\n}"}));
 }

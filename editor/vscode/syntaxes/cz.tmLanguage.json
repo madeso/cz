@@ -702,7 +702,7 @@
                     "name": "keyword.control.cz"
                 },
                 {
-                    "match": "#(array|as|attribute|auto|base|bitset|define|dictionary|extend|imply_after|imply_require|imply_result|imply_var|many)\\b",
+                    "match": "#(array|as|attribute|auto|base|bitset|define|dictionary|extend|imply_after|imply_require|imply_result|imply_var|many|undefined)\\b",
                     "name": "keyword.other.cz"
                 },
                 {

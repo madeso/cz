@@ -1,0 +1,77 @@
+from io import print;
+from array import Array;
+from settings import Settings, Size, Quality;
+
+func describe(settings: Settings): string
+{
+    let quality = settings.quality switch { case .High => "high", case .Low => "low", case .Automatic => "automatic" };
+    return f"{settings.title} {settings.version}: {settings.size.width}x{settings.size.height} {quality} {settings.volume} {settings.is_fullscreen} {settings.max_players}\n";
+}
+
+struct Everything
+{
+    number: int = 0;
+    text: string = "";
+    is_on: bool = false;
+    next: int*? = null;
+    list: Array<string> = Array [];
+}
+
+struct Statistics
+{
+    count: int = 0;
+    // unknown until there is a value
+    smallest: int = #undefined;
+    largest: int = #undefined;
+
+    proc mut add(value: int)
+    {
+        if(this.count == 0 || value < this.smallest) { this.smallest = value; }
+        if(this.count == 0 || value > this.largest) { this.largest = value; }
+        this.count += 1;
+    }
+}
+
+struct Slot<T> { value: T; uses: int = 3; }
+
+struct Animal { name: string; legs: int = 4; }
+struct Bird #extend Animal { can_fly: bool = true; }
+
+enum union Shape { Circle { radius: int = 1 }, Box { size: Size = {} } }
+
+func area(shape: Shape): int
+{
+    switch(shape)
+    {
+        case Circle: return 3 * shape.radius * shape.radius;
+        case Box: return shape.size.width * shape.size.height;
+    }
+}
+
+proc main()
+{
+    print(describe({title: "first", version: 1}));
+    print(describe({title: "second", version: 2, size: {width: 40}, quality: .High, is_fullscreen: true}));
+
+    // values can be undefined too
+    var smaller: Size = #undefined;
+    if(area(.Circle{}) > 2) { smaller = {width: 3, height: #undefined}; } else { smaller = {}; }
+    smaller.height = 4;
+    print(f"{smaller.width}x{smaller.height}\n");
+
+    let all = Everything{};
+    print(f"{all.number} '{all.text}' {all.is_on} {all.next == null} {all.list.size()}\n");
+
+    var statistics = Statistics{};
+    for(Array [5, 2, 8] each value) { statistics.add(value); }
+    print(f"{statistics.count} {statistics.smallest} {statistics.largest}\n");
+
+    print(f"'{Slot<string>{value: ""}.value}' {Slot<Size>{value: {}}.value.width} {Slot<int>{value: 2, uses: 1}.uses}\n");
+
+    let bird: Bird = {name: "duck", legs: 2};
+    let fish: Bird = {...bird, name: "penguin", can_fly: false};
+    let dog: Bird = {name: "dog?"};
+    print(f"{bird.legs} {bird.can_fly} {fish.legs} {fish.can_fly} {dog.legs}\n");
+
+    print(f"{area(Shape.Circle{})} {area(Shape.Box{size: {width: 2}})}\n");
+}

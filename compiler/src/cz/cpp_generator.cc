@@ -827,6 +827,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             // C++ calculates with int for everything smaller than that
             ret.line(fmt::format("template<typename T, typename Result> {} constexpr T cz_wrap(Result result) {{ return static_cast<T>(result); }}", linkage));
         }
+        if(out.text.find("::cz_undefined<") != std::string::npos && pointer_functions.insert("cz_undefined").second)
+        {
+            // the constructor doesn't initialize the value, and hides that from the compiler since a regular variable gives warnings
+            ret.line("template<typename T> struct cz_undefined_value { T value; cz_undefined_value() {} };");
+            ret.line(fmt::format("template<typename T> {} T cz_undefined() {{ auto ret = cz_undefined_value<T>{{}}; return std::move(ret.value); }}", linkage));
+        }
         if(is_needed("cz_is_same"))
         {
             // also works if what they point to is freed
@@ -1585,6 +1591,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
+        case ExpressionType::undefined_expression:
         case ExpressionType::variable_expression:
         case ExpressionType::variantname_expression:
         case ExpressionType::type_expression:
@@ -1703,6 +1710,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
             case ExpressionType::literal_expression:
             case ExpressionType::null_expression:
+            case ExpressionType::undefined_expression:
                 return true;
             case ExpressionType::dereference_expression:
                 x = static_cast<const DereferenceExpression*>(x)->value.get();
@@ -1901,6 +1909,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case TypeKind::f32: case TypeKind::f64: return float_literal(static_cast<double>(i), kind);
         default: return generate_constant(Integer{i, false}, code->expression_types.at(x.uid.value));
         }
+    }
+
+    std::string
+    on_undefined_expression(const UndefinedExpression& x) override
+    {
+        return fmt::format("{}::cz_undefined<{}>()", namespace_name(name), type_name(code->expression_types.at(x.uid.value)));
     }
 
     std::string
@@ -2422,11 +2436,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         const auto generate_literal = [&]() { return generate_struct(x, structure, spread); };
 
         // the only thing that C++ evaluates from left to right is what is inside {}
-        const auto is_same_order = structure->fields.size() == x.fields.size() && std::equal
-        (
-            x.fields.begin(), x.fields.end(), structure->fields.begin(),
-            [](const FieldInitializer& initializer, const FieldInfo& field) { return field.is_embedded == false && initializer.name == field.name; }
-        );
+        auto next_field = structure->fields.begin();
+        const auto is_same_order = x.spread == nullptr && std::all_of(x.fields.begin(), x.fields.end(), [&](const FieldInitializer& initializer)
+        {
+            next_field = std::find_if(next_field, structure->fields.end(), [&](const FieldInfo& field) { return field.is_embedded == false && field.name == initializer.name; });
+            return next_field != structure->fields.end();
+        });
         if(structure == spread || is_same_order)
         {
             return generate_literal();
@@ -2444,13 +2459,55 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         return generate_in_order(values, generate_literal);
     }
 
-    /// The structure is either what the literal creates or something it extends
+    /// Doesn't work for a field that is undefined
+    std::string
+    generate_default(const FieldInfo& field)
+    {
+        assert(field.has_default() && field.is_undefined() == false);
+
+        // the ids could be the same as in this module
+        const auto* const old_code = std::exchange(code, field.default_value->code.get());
+        auto old_evaluated = std::exchange(evaluated, {});
+        auto old_switches = std::exchange(stored_switches, {});
+        auto ret = generate(*field.default_value->value);
+        stored_switches = std::move(old_switches);
+        evaluated = std::move(old_evaluated);
+        code = old_code;
+        return ret;
+    }
+
+    /// The structure is either what the literal creates or something it extends.
     std::string
     generate_struct(const StructLiteralExpression& x, const StructInfo* structure, const StructInfo* spread)
     {
         if(structure == spread)
         {
             return generate_spread(x, structure);
+        }
+
+        const auto find_value = [&x](const FieldInfo& field) -> const Expression*
+        {
+            const auto found = std::find_if(x.fields.begin(), x.fields.end(), [&](const FieldInitializer& initializer) { return initializer.name == field.name; });
+            return found != x.fields.end() ? found->value.get() : nullptr;
+        };
+        const auto is_undefined = [&](const FieldInfo& field) { return field.is_undefined() && find_value(field) == nullptr; };
+        if(std::any_of(structure->fields.begin(), structure->fields.end(), is_undefined))
+        {
+            // {} would set all of the fields. see pipeline for the capture
+            const auto variable = spread_name(next_spread_id++);
+            const auto type = type_name(type_from_struct(structure));
+            const auto capture = can_capture ? "[&]" : "[]";
+            const auto could_capture = std::exchange(can_capture, true);
+            std::string changes;
+            for(const auto& field: structure->fields)
+            {
+                if(is_undefined(field)) { continue; }
+                const auto* const value = find_value(field);
+                changes += fmt::format("{}.{} = {}; ", variable, cpp_name(field.name),
+                    field.is_embedded ? generate_struct(x, field.type.structure, spread) : value != nullptr ? generate(*value) : generate_default(field));
+            }
+            can_capture = could_capture;
+            return fmt::format("{}() -> {} {{ {} {}; {}return {}; }}()", capture, type, type, variable, changes, variable);
         }
 
         // C++ needs the values in the same order as the fields
@@ -2462,12 +2519,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 values.emplace_back(generate_struct(x, field.type.structure, spread));
                 continue;
             }
-            const auto found = std::find_if(x.fields.begin(), x.fields.end(), [&](const FieldInitializer& initializer)
-            {
-                return initializer.name == field.name;
-            });
-            assert(found != x.fields.end());
-            values.emplace_back(generate(*found->value));
+            const auto* const value = find_value(field);
+            values.emplace_back(value != nullptr ? generate(*value) : generate_default(field));
         }
         return fmt::format("{}{{{}}}", type_name(type_from_struct(structure)), fmt::join(values, ", "));
     }

@@ -68,7 +68,10 @@ source_from_offset(const Offset& offset)
 std::string
 field_to_source(const FieldDeclaration& field)
 {
-    return fmt::format("{}{}: {}", field.is_let ? "let " : "", field.name, type_to_source(field.type));
+    const auto value =
+        field.default_kind == DefaultKind::value ? " = " + source_from_offset(field.default_value->offset) :
+        field.default_kind == DefaultKind::undefined ? " = #undefined" : "";
+    return fmt::format("{}{}: {}{}", field.is_let ? "let " : "", field.name, type_to_source(field.type), value);
 }
 
 

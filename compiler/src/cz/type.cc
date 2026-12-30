@@ -59,6 +59,21 @@ Type::is_owner() const
 }
 
 
+bool
+Type::can_be_undefined() const
+{
+    const auto is_ok = [](const FieldInfo& x) { return x.type.can_be_undefined(); };
+    switch(kind)
+    {
+    case TypeKind::pointer: case TypeKind::function: return false;
+    case TypeKind::structure: return structure->collection ? is_owner() == false : std::all_of(structure->fields.begin(), structure->fields.end(), is_ok);
+    case TypeKind::onion:
+        return std::all_of(onion->variants.begin(), onion->variants.end(), [&](const StructInfo* x) { return std::all_of(x->fields.begin(), x->fields.end(), is_ok); });
+    default: return true;
+    }
+}
+
+
 static bool
 has_function_inside(const Type& type, std::vector<const StructInfo*>* checked)
 {

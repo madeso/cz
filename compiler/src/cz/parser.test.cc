@@ -191,6 +191,19 @@ TEST_CASE("parser use sections", "[parser]")
 }
 
 
+TEST_CASE("parser undefined", "[parser]")
+{
+    CHECK(StringEq(parse_body("let a: int = #undefined; a = #undefined; let b = S{x: #undefined};"),
+        "(let a:int #undefined) (= (get a) #undefined) (let b (new S (x #undefined)))"));
+
+    const std::string error = "#undefined can only be all of the value for a variable or a field";
+    CHECK(StringEq(parse("func f() { f(#undefined); }").errors, {"main.cz:1:14 " + error}));
+    CHECK(StringEq(parse("func f() { a += #undefined; }").errors, {"main.cz:1:17 " + error}));
+    CHECK(StringEq(parse("func f() { let a: int = 1 + #undefined; }").errors, {"main.cz:1:29 " + error}));
+    CHECK(StringEq(parse("func f(): int { return #undefined; }").errors, {"main.cz:1:24 " + error}));
+}
+
+
 TEST_CASE("parser anonymous structs", "[parser]")
 {
     CHECK(StringEq(parse("func f(): struct { x: int; y: S; } { return {x: 1, y: S{}}; }").ast,
@@ -208,6 +221,11 @@ TEST_CASE("parser anonymous structs", "[parser]")
 
     CHECK(StringEq(parse("struct S { a: struct { x: struct { y: int; }; }; }").ast, "(module (struct S a:(struct x:(struct y:int))))"));
     CHECK(StringEq(parse("enum union U { V { a: struct { x: int; } } }").ast, "(module (union U (V a:(struct x:int))))"));
+
+    // default values
+    CHECK(StringEq(parse("struct S { a: int = 1 + 2; let b: int = ...; d: int; c: int = #undefined; }").ast, "(module (struct S a:int=(+ 1 2) let b:int d:int c:int=#undefined))"));
+    CHECK(StringEq(parse("enum union U { V { a: int = 1, b: int = ... } }").ast, "(module (union U (V a:int=1 b:int)))"));
+    CHECK(StringEq(parse("struct S { a: int = ... + 1; }").errors, {"main.cz:1:24 Missing ';' after struct field"}));
 
     const std::string auto_error = "#auto can only be used for variables and return types";
     CHECK(StringEq(parse("struct S { a: #auto; }").errors, {"main.cz:1:15 " + auto_error}));

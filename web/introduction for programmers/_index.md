@@ -37,6 +37,7 @@ If you only read one page, then these are the things that probably are different
 - Arguments can't be changed, unless both the function and the call say `mut`.
 - Arguments can have names, and those are a part of the name of the function.
 - `setup({width: 1, height: 2})` works, a struct literal doesn't need the name if it is known what struct it is.
+- A field without a default value has to be specified, it is never silently zero or random. Use `= #undefined` to not initialize it.
 - Unused variables are errors, and so are variables with the same name as another one.
 - `T&` is a pointer that owns what it points to, and `T*` is one that doesn't. There is no garbage collector and nothing is freed automatically, but forgetting to free is a compile error.
 - The compiler remembers what you have checked. After `if(a != null)` you can use `a`, before it you can't.

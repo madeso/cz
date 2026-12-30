@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -78,6 +80,9 @@ struct Type
     /// Is it the same type, except for that only one of them could be null?
     bool is_same_pointer(const Type& other) const;
 
+    /// Can it have any value? That isn't possible for pointers and functions.
+    bool can_be_undefined() const;
+
     /// Could there be a function somewhere in the value? Then something that gets it could call the function.
     bool has_function() const;
 
@@ -111,6 +116,20 @@ struct FunctionTypeInfo
     Type result; // could be nothing
 };
 
+struct CheckedCode;
+struct Expression;
+
+struct FieldDefault
+{
+    DefaultKind kind;
+    const Expression* value = nullptr; // only if there is a value
+    std::shared_ptr<CheckedCode> code = nullptr; // for the value, which could be in another module than where it is used
+
+    std::function<void()> check = nullptr; // null if it is checked, or if that has started
+    bool is_checking = false;
+    std::optional<std::string> error = std::nullopt; // then the value can't be generated
+};
+
 struct FieldInfo
 {
     std::string name;
@@ -118,6 +137,12 @@ struct FieldInfo
     Offset offset;
     bool is_embedded = false; // from #extend, the fields in it can be used as if they were declared in this struct
     bool is_let = false; // can only change if the whole struct is replaced
+    std::shared_ptr<FieldDefault> default_value = nullptr; // null if there is none, and then it is required
+
+    /// Can it be left out in a struct literal?
+    bool has_default() const { return default_value != nullptr; }
+
+    bool is_undefined() const { return default_value != nullptr && default_value->kind == DefaultKind::undefined; }
 };
 
 /// From a field in a struct, to a field in what it extends

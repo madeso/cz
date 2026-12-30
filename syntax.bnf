@@ -18,7 +18,7 @@ enum           -> "enum" "#bitset"? IDENTIFIER ( ":" type )? "{" ( enumValue ( "
 enumValue      -> IDENTIFIER ( "=" expression )? ;
 variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
-field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ;
+field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ( "=" ( expression | "..." | "#undefined" ) )? ; # ... and nothing are the same: the field is required
 type           -> IDENTIFIER typeArguments? ( "." IDENTIFIER )? ( ( "&" | "*" ) "?"? )* | functionType ;
 functionType   -> "(" ( functionTypeParameter ( "," functionTypeParameter )* )? ")" "=>" ( "void" | type ) ;
 functionTypeParameter -> ( "mut" | "move" )? IDENTIFIER ":" type ;
@@ -61,7 +61,7 @@ usedVariable   -> attributes* "mut"? IDENTIFIER ;
 useExport      -> attributes* "export" IDENTIFIER ( ":" newType )? "=" ( "..." | expression ) ";" ;
 varDecl        -> ( "var" | "let" ) variable ;
 constDecl      -> "const" variable ;
-variable       -> IDENTIFIER ( ":" newType )? "=" expression ";" ;
+variable       -> IDENTIFIER ( ":" newType )? "=" ( expression | undefined ) ";" ;
 
 statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | returnStmt | "break" ";" | "continue" ";" | assignStmt | exprStmt | block | macroCall | emit | insert ";" | assert ;
 assert         -> "#assert" expression ( "," expression )? ";" ;
@@ -75,7 +75,7 @@ case           -> caseLabel+ blockItem* ;
 caseLabel      -> ( "case" caseValue | "#case" expression | "default" ) ":" ; # default is only a keyword before a : or =>
 caseValue      -> ( ( IDENTIFIER "." )? | "." ) IDENTIFIER "(" attributes* IDENTIFIER ")" | expression ;
 returnStmt     -> "return" expression? ";" ;
-assignStmt     -> expression ( "=" | "+=" | "-=" | "*=" | "/=" | "./=" | "%=" | "|=" | "&=" | "^=" | "??=" ) expression ";" ;
+assignStmt     -> expression ( ( "+=" | "-=" | "*=" | "/=" | "./=" | "%=" | "|=" | "&=" | "^=" | "??=" ) expression | "=" ( expression | undefined ) ) ";" ;
 exprStmt       -> expression ";" ;
 
 expression     -> pipeline ;
@@ -100,6 +100,7 @@ call           -> primary ( "(" arguments? ")" | ( "." | "?." ) IDENTIFIER | ind
 index          -> "[" ( expression ( "," expression )* ","? )? "]" ; # more or less than one value is only allowed after a #array type
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
+undefined      -> "#undefined" ; # only as all of the value in a varDecl, a assignStmt with = or a fieldValue
 primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | lambda | IDENTIFIER | "$" | "(" expression ")" ;
 lambda         -> "[" captures? "]" "(" ( lambdaParameter ( "," lambdaParameter )* )? ")" ( ":" ( "void" | type | "#auto" ) )? ( "=>" expression | block ) ; # after |> the expression ends at the next |>
 captures       -> ( "=" | "&" | capture ) ( "," capture )* ;
@@ -114,7 +115,7 @@ unnamedCall    -> "." IDENTIFIER? "(" arguments? ")" ;
 variantName    -> "." IDENTIFIER ; # a value in a enum, or a variant next to == or !=
 structLiteral  -> ( type | "." IDENTIFIER )? "{" ( ( spread | fieldValue ) ( "," fieldValue )* ","? )? "}" ;
 spread         -> "..." expression ;
-fieldValue     -> IDENTIFIER ":" expression ;
+fieldValue     -> IDENTIFIER ":" ( expression | undefined ) ;
 literal        -> "true" | "false" | NUMBER | STRING ; # a STRING starts and ends with ', ", ''' or """, where the last two can have several lines. with a r before it there are no escape sequences
 formatString   -> ( "f" | "t" | "rf" | "fr" | "rt" | "tr" ) QUOTE ( TEXT | "{{" | "}}" | formatValue )* QUOTE ; # no space before the first QUOTE, and the same QUOTE (", ', """ or ''') at both ends
 formatValue    -> "{" expression ( ":" ( TEXT | "{" expression "}" )* )? "}" ; # what is after the : is the same as in libfmt for a f

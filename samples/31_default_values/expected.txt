@@ -1,0 +1,8 @@
+first 1: 800x600 automatic 0.5 false 4
+second 2: 40x600 high 0.5 true 4
+3x4
+0 '' false true 0
+3 2 8
+'' 800 1
+2 true 2 false 4
+3 1200

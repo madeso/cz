@@ -92,6 +92,7 @@ keyword_or_identifier(std::string_view str)
         {"#imply_require", TokenType::HASH_IMPLY_REQUIRE},
         {"#imply_result", TokenType::HASH_IMPLY_RESULT},
         {"#imply_var", TokenType::HASH_IMPLY_VAR},
+        {"#undefined", TokenType::HASH_UNDEFINED},
         {"#values", TokenType::HASH_VALUES}
     };
 

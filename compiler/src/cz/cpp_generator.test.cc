@@ -281,6 +281,30 @@ TEST_CASE("generate pipeline", "[generator]")
 }
 
 
+TEST_CASE("generate default values", "[generator]")
+{
+    const auto files = generate
+    ({
+        {"main.cz", "from a import A, B; func main() { let a = A{y: 1}; let b = B{y: 2}; }"},
+        {"a.cz", "const c = 3; export struct A { x: int = c; y: int; z: C = {}; } export struct B { x: int = #undefined; y: int; z: bool = false; } struct C { s: string = \"\"; }"}
+    });
+    const auto source = find_file(files, "main.cpp");
+    CHECK(source.find("a = cz_a::A{cz_a::c, std::int64_t{1}, cz_a::C{std::string(\"\")}};") != std::string::npos);
+    const auto start = source.find("b = [&]() -> cz_a::B { cz_a::B ");
+    REQUIRE(start != std::string::npos);
+    CHECK(source.find(".x = ", start) == std::string::npos);
+    CHECK(source.find(".y = std::int64_t{2}; ", start) != std::string::npos);
+    CHECK(source.find(".z = false; ", start) != std::string::npos);
+}
+
+
+TEST_CASE("generate undefined", "[generator]")
+{
+    const auto files = generate({{"main.cz", "func main() { let a: int = #undefined; }"}});
+    CHECK(find_file(files, "main.cpp").find("const std::int64_t a = cz_main::cz_undefined<std::int64_t>();") != std::string::npos);
+}
+
+
 TEST_CASE("generate anonymous structs", "[generator]")
 {
     const auto files = generate

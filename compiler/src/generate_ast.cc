@@ -299,6 +299,12 @@ write_code
                 }
             },
             {
+                // `#undefined`, only where a value is stored
+                "Undefined",
+                {
+                }
+            },
+            {
                 // `move variable`, the variable can't be used after it
                 "Move",
                 {

@@ -180,6 +180,7 @@ for_each_child(const Expression& expression, const std::function<void(const std:
         break;
     case ExpressionType::literal_expression:
     case ExpressionType::null_expression:
+    case ExpressionType::undefined_expression:
     case ExpressionType::placeholder_expression:
     case ExpressionType::variantname_expression:
     case ExpressionType::variable_expression:
@@ -1357,6 +1358,7 @@ struct Expander
             }
         case ExpressionType::literal_expression: return new_expression<LiteralExpression>(offset, static_cast<const LiteralExpression&>(*expression).value);
         case ExpressionType::null_expression: return new_expression<NullExpression>(offset);
+        case ExpressionType::undefined_expression: return new_expression<UndefinedExpression>(offset);
         case ExpressionType::placeholder_expression: return new_expression<PlaceholderExpression>(offset);
         case ExpressionType::variantname_expression: return new_expression<VariantNameExpression>(offset, static_cast<const VariantNameExpression&>(*expression).name);
         case ExpressionType::move_expression: return new_expression<MoveExpression>(offset, copy_child(static_cast<const MoveExpression&>(*expression).value));

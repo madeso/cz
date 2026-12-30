@@ -587,7 +587,19 @@ struct Parser
         }
         const auto& name = consume(TokenType::IDENTIFIER, "Expected field name");
         consume(TokenType::COLON, "Expected ':' after field name");
-        return FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field), false, is_let, std::move(documentation)};
+        auto ret = FieldDeclaration{std::string{name.lexeme}, name.offset, parse_type(TypeUse::field), false, is_let};
+        ret.documentation = std::move(documentation);
+        if(match({TokenType::EQUAL}))
+        {
+            if(match({TokenType::HASH_UNDEFINED})) { ret.default_kind = DefaultKind::undefined; }
+            else if(match({TokenType::ELLIPSIS})) {} // the same as not specifying it
+            else
+            {
+                ret.default_kind = DefaultKind::value;
+                ret.default_value = parse_expression();
+            }
+        }
+        return ret;
     }
 
     UnionDeclaration
@@ -1955,7 +1967,7 @@ struct Parser
         consume(TokenType::EQUAL, "Expected '=', variables need a initial value");
         auto initializer = is_export && match({TokenType::ELLIPSIS})
             ? std::make_shared<VariableExpression>(previous_offset(), new_expr(), name.name)
-            : parse_expression();
+            : parse_stored_value();
 
         consume_semicolon("variable declaration");
         return std::make_shared<VarStatement>
@@ -2615,7 +2627,7 @@ struct Parser
         {
             const auto op = previous().type;
             const auto op_offset = previous_offset();
-            auto value = parse_expression();
+            auto value = op == TokenType::EQUAL ? parse_stored_value() : parse_expression();
             if(has_semicolon) { consume_semicolon("assignment"); }
             auto set = make_index_set(expression, op, op_offset, value);
             return std::make_shared<AssignStatement>
@@ -2643,6 +2655,15 @@ struct Parser
 
     // --------------------------------------------------------------------------------------------
     // expressions
+
+    /// The value of a variable or a field, the only places where #undefined makes sense
+    std::shared_ptr<Expression>
+    parse_stored_value()
+    {
+        return match({TokenType::HASH_UNDEFINED})
+            ? std::make_shared<UndefinedExpression>(previous_offset(), new_expr())
+            : parse_expression();
+    }
 
     std::shared_ptr<Expression>
     parse_expression()
@@ -3084,6 +3105,11 @@ struct Parser
             return std::make_shared<NullExpression>(previous_offset(), new_expr());
         }
 
+        if(check(TokenType::HASH_UNDEFINED))
+        {
+            throw error(peek().offset, "#undefined can only be all of the value for a variable or a field");
+        }
+
         if(check(TokenType::IDENTIFIER))
         {
             if(is_at_struct_literal())
@@ -3486,7 +3512,7 @@ struct Parser
             }
             const auto name = consume_name("Expected field name");
             consume(TokenType::COLON, "Expected ':' after field name");
-            fields.emplace_back(FieldInitializer{name.name, name.offset, parse_expression()});
+            fields.emplace_back(FieldInitializer{name.name, name.offset, parse_stored_value()});
             if(match({TokenType::COMMA}) == false)
             {
                 break;

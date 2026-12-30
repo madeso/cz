@@ -63,7 +63,7 @@ proc main()
 - `let a = {x: 1};` is a error, since nothing says what struct it is. So is a argument for a generic function, if the type arguments have to be found from it.
 - The compiler never guesses from the names of the fields. If a union is needed then the variant has to be written, `.Circle{radius: 2}` or `Shape.Circle{radius: 2}`. If a pointer is needed, use `new`.
 - Arrays and dictionaries still need their name.
-- All fields need a value, so there are no defaults like in the C example. `.logger.func = slog_func` is written as `{logger: {func: slog_func}}`.
+- All fields without a default value need a value, they aren't zero like in the C example. See {{<link "Default values in structs.md">}}. `.logger.func = slog_func` is written as `{logger: {func: slog_func}}`.
 - `sg.{` isn't implemented. Modules can't be used as a prefix at all, names are imported instead.
 
 ### See also

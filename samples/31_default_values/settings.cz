@@ -1,0 +1,16 @@
+const default_width = 800;
+
+export enum Quality { High = 2, Low = 1, Automatic = 0 }
+
+export struct Size { width: int = default_width; height: int = default_width * 3 ./ 4; }
+
+export struct Settings
+{
+    title: string;              // has to be specified
+    version: int = ...;         // the same, but easier to see
+    size: Size = {};            // the default values in Size
+    quality: Quality = .Automatic;
+    volume: float = 0.5;
+    is_fullscreen: bool = false;
+    max_players: int = 4;
+}

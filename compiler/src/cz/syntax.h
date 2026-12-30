@@ -112,6 +112,14 @@ struct FunctionTypeName
 
 struct Documentation;
 
+/// The value of a field that isn't in a struct literal
+enum class DefaultKind
+{
+    required, // there is none, so the literal needs to have the field. `= ...` or nothing at all
+    value, // `= 3`
+    undefined // `= #undefined`
+};
+
 struct FieldDeclaration
 {
     std::string name;
@@ -119,6 +127,8 @@ struct FieldDeclaration
     TypeName type;
     bool is_embedded = false; // from `#extend`, always first and has the same name as the type
     bool is_let = false; // can only change if the whole struct is replaced, the default is `var`
+    DefaultKind default_kind = DefaultKind::required;
+    std::shared_ptr<const Expression> default_value = nullptr; // only if there is a value
     std::shared_ptr<const Documentation> documentation = nullptr; // null if there is none
 };
 

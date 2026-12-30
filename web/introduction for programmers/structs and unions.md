@@ -24,7 +24,29 @@ proc structs()
 
 The name can be skipped where it is known what struct is needed, like in arguments and return values: `greet({id: 5, name: "Krillin"})`. See {{<link "Implicit struct names.md">}}.
 
-All fields need a value, there are no constructors or defaults. Structs are values, so `let a = b;` is a copy.
+There are no constructors. Structs are values, so `let a = b;` is a copy.
+
+All fields need a value, unless they have a default value:
+
+```c
+struct Window
+{
+    title: string;          // it is a error to not specify it
+    id: int = ...;          // the same
+    width: int = 800;
+    is_open: bool = false;
+    seed: int = #undefined; // not initialized, it could be anything
+}
+
+proc windows()
+{
+    let window = Window{title: "cz", id: 1};
+    print(f"{window.width} {window.is_open}\n");
+    _ = Window{id: 2}; // error: title needs a value
+}
+```
+
+Default values follow the same rules as a `const`. See {{<link "Default values in structs.md">}}.
 
 ## Functions in structs
 
