@@ -378,3 +378,10 @@ TEST_CASE("macros with assert", "[macros]")
     CHECK(StringEq(check("_ = l; @twice(1);"), {"main.cz:3:86 'value' could be evaluated more than once", "main.cz:4:33 note: in '@twice' that is used here", "main.cz:3:16 note: write #many before 'value' if that is ok"}));
     CHECK(StringEq(check_errors("#define @m(value: int): Body { #assert value > 1; } proc main() { @m(1); }"), {"main.cz:1:32 This can't run while compiling, write it in #emit to generate it"}));
 }
+
+TEST_CASE("macros with tuples", "[macros]")
+{
+    const std::string macro = "#define @split(name: Ident, value: Expression<(int, int)>): Body { #emit { let (left, #(name)) = #(value); let swapped: (int, int) = (#(name), left); _ = swapped.0; } }\n";
+    CHECK(StringEq(check_errors(macro + "proc main() { let left = 1; @split(a, (left, 2)); @split(b, (3, a)); _ = a + b; }"), {}));
+    CHECK(StringEq(check_errors(macro + "proc main() { @split(a, 1); }"), {"main.cz:2:25 Expected (i64, i64) but found i64"}));
+}

@@ -709,7 +709,7 @@ struct ActionFinder
         const auto* declared = token != nullptr ? analysis.find_declared({file, token->offset.start}) : nullptr;
         if(declared == nullptr || declared->documentation.empty() == false) { return; }
         const auto* function = declared->function;
-        const auto is_type = declared->kind == NameKind::structure || declared->kind == NameKind::onion || declared->kind == NameKind::enumeration || declared->kind == NameKind::trait;
+        const auto is_type = declared->kind == NameKind::structure || declared->kind == NameKind::interface || declared->kind == NameKind::onion || declared->kind == NameKind::enumeration || declared->kind == NameKind::trait;
         if(function == nullptr && is_type == false) { return; }
         const auto statement = analysis.statements.find(declared->range.start);
         if(statement != analysis.statements.end()) { return; }

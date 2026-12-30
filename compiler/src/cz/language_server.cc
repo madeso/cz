@@ -74,6 +74,7 @@ find_symbol_kind(NameKind kind)
     case NameKind::onion: return 10;
     case NameKind::enumeration: return 10;
     case NameKind::alias: return 5;
+    case NameKind::interface: return 11;
     case NameKind::trait: return 11;
     case NameKind::constant: return 14;
     case NameKind::function: return 12;
@@ -107,6 +108,7 @@ find_completion_kind(const Completion& x)
     case NameKind::onion: return 13;
     case NameKind::enumeration: return 13;
     case NameKind::alias: return 7;
+    case NameKind::interface: return 8;
     case NameKind::trait: return 8;
     case NameKind::constant: return 21;
     case NameKind::function: return 3;
@@ -138,6 +140,7 @@ find_token_type(NameKind kind)
     case NameKind::onion: return 1;
     case NameKind::enumeration: return 1;
     case NameKind::alias: return 2;
+    case NameKind::interface: return 3;
     case NameKind::trait: return 3;
     case NameKind::constant: return 4;
     case NameKind::function: return 5;
@@ -769,7 +772,7 @@ LanguageServer::find_implementations(const std::string& file, std::size_t offset
         for(const auto& place: declared)
         {
             const auto* trait = x->find_declared(place);
-            if(trait == nullptr || trait->kind != NameKind::trait) { continue; }
+            if(trait == nullptr || (trait->kind != NameKind::trait && trait->kind != NameKind::interface)) { continue; }
             for(const auto& [other, name]: x->declared)
             {
                 if(name.kind == NameKind::method && name.container == trait->name && other.file == place.file) { in_trait.insert(other); }

@@ -193,4 +193,52 @@ Without the last loop it is a error, since the boats would be lost. The same goe
 
 See {{<link "Helpful memory management.md">}}.
 
+## Interfaces
+
+A `interface` is for when it isn't known what struct something is. Any struct with the functions can be used, also from other modules:
+
+```c
+from array import Array;
+from io import print;
+from memory import new, free;
+
+interface Animal
+{
+    func legs(): int;
+    proc speak();
+}
+
+struct Dog
+{
+    func legs(): int { return 4; }
+    proc speak() { print("woof\n"); }
+}
+
+struct Bird: Animal // optional, but then a missing function is a error here
+{
+    can_fly: bool;
+    func legs(): int { return 2; }
+    proc speak() { print("tweet\n"); }
+}
+
+func legs_of(animal: Animal*): int { return animal.legs(); }
+
+proc animals()
+{
+    let dog = new(Dog{});
+    print(f"{legs_of(dog)}\n");
+
+    let all = Array<Animal&> [move dog, new(Bird{can_fly: true})];
+    for(all each animal) { animal.speak(); }
+    for(move all each animal) { free(move animal); }
+    let number: Animal& = new(1); // error: a int has no functions
+}
+
+proc values(animal: Animal) { } // error: it can only be used behind a pointer
+```
+
+They are pointers as any other: `Animal&` owns the struct and `Animal*` only looks at it. There is no way to find out what struct it is, use a `enum union` for that. A struct that could own something can only be used as a `Animal*`.
+
+See {{<link "Support both open and closed enum structures.md">}}.
+
 Next: {{<link "what the compiler knows.md">}}

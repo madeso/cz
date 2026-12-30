@@ -56,6 +56,7 @@ struct StructDeclaration
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
     std::vector<HintVariable> hint_variables = {};
     StructKind kind = StructKind::regular;
+    bool is_interface = false; // `interface Name {}`, it only has functions without a body
     std::vector<TypeName> traits = {}; // `struct Name: TraitA, TraitB`, it is a error if the struct doesn't have them
     std::shared_ptr<const Documentation> documentation = nullptr;
 };

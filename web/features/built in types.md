@@ -24,6 +24,8 @@ Just use hacks or a generic compiler hint structure. Using alternate implementat
 Could some basic boolean logic be enough for a good enough editor experience? And types be implemented in a std library? For example using {{<link "./state-hints.md" >}}
 ### Proof of concept
 
+Tuples are built in, see {{<link "tuples.md">}}.
+
 In the proof of concept compiler arrays and dictionaries are types in the standard library, and the only thing that is built in is the syntax for the values. A struct is marked with `#array` or `#dictionary`, and the `cpp` attribute says what C++ type to store the values in:
 
 ```c

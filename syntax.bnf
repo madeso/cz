@@ -1,5 +1,5 @@
 module         -> declaration* EOF ;
-declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | union | enum | typedef | constDecl | function | macro ) attributesAfter* ;
+declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | interface | union | enum | typedef | constDecl | function | macro ) attributesAfter* ;
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* ( IDENTIFIER | MACRO ) ;
@@ -12,6 +12,7 @@ doc            -> "#doc" "#module"? "{" text ( "#param" IDENTIFIER text | "#retu
 example        -> "#example" title? "{" import* blockItem* "}" ;
 traitName      -> IDENTIFIER typeArguments? ;
 trait          -> "trait" IDENTIFIER typeParameters? "{" ( doc? "static"? ( "func" | "proc" ) "mut"? IDENTIFIER functionRest )* "}" ; # without body and hints
+interface      -> "interface" IDENTIFIER typeParameters? "{" ( doc? ( "func" | "proc" ) "mut"? IDENTIFIER functionRest )* "}" ; # without body, hints and #auto
 structFunction -> attributes* ( "static" ( "func" | "proc" ) | ( "func" | "proc" ) "mut"? ) IDENTIFIER functionRest attributesAfter* ;
 union          -> "enum" "union" IDENTIFIER typeParameters? variants ;
 enum           -> "enum" "#bitset"? IDENTIFIER ( ":" type )? "{" ( enumValue ( "," enumValue )* ","? )? "}" ;
@@ -19,7 +20,8 @@ enumValue      -> IDENTIFIER ( "=" expression )? ;
 variants       -> "{" ( variant ( "," variant )* ","? )? "}" ;
 variant        -> IDENTIFIER ( "{" ( field ( "," field )* ","? )? "}" )? ;
 field          -> ( "var" | "let" )? IDENTIFIER ":" ( type | anonymous ) ( "=" ( expression | "..." | "#undefined" ) )? ; # ... and nothing are the same: the field is required
-type           -> IDENTIFIER typeArguments? ( "." IDENTIFIER )? ( ( "&" | "*" ) "?"? )* | functionType ;
+type           -> IDENTIFIER typeArguments? ( "." IDENTIFIER )? ( ( "&" | "*" ) "?"? )* | tupleType ( ( "&" | "*" ) "?"? )* | functionType ;
+tupleType      -> "(" type ( "," type )+ ","? ")" ;
 functionType   -> "(" ( functionTypeParameter ( "," functionTypeParameter )* )? ")" "=>" ( "void" | type ) ;
 functionTypeParameter -> ( "mut" | "move" )? IDENTIFIER ":" type ;
 typeArguments  -> "<" type ( "," type )* ">" ;
@@ -59,7 +61,8 @@ blockItem      -> attributes* ( varDecl | constDecl | struct | union | enum | ty
 useSection     -> "use" "(" ( usedVariable ( "," usedVariable )* )? ")" block ( "with" "(" useExport* ")" ";" )? ;
 usedVariable   -> attributes* "mut"? IDENTIFIER ;
 useExport      -> attributes* "export" IDENTIFIER ( ":" newType )? "=" ( "..." | expression ) ";" ;
-varDecl        -> ( "var" | "let" ) variable ;
+varDecl        -> ( "var" | "let" ) ( variable | tupleVariables ) ;
+tupleVariables -> "(" ( IDENTIFIER | "_" ) ( "," ( IDENTIFIER | "_" ) )+ ","? ")" ( ":" tupleType )? "=" expression ";" ; # at least one has a name, no attributes
 constDecl      -> "const" variable ;
 variable       -> IDENTIFIER ( ":" newType )? "=" ( expression | undefined ) ";" ;
 
@@ -96,12 +99,13 @@ valueCase      -> valueLabel+ ( expression | "return" expression? ) ; # return i
 valueLabel     -> ( "case" caseValue | "#case" expression | "default" ) "=>" ; # the same as a caseLabel, but with =>
 cast           -> unary ( "#as" ( type | "#base" ) )* ;
 unary          -> ( "!" | "-" | "*" | "~" | "move" ) unary | call ;
-call           -> primary ( "(" arguments? ")" | ( "." | "?." ) IDENTIFIER | index )* ;
+call           -> primary ( "(" arguments? ")" | ( "." | "?." ) ( IDENTIFIER | NUMBER ) | index )* ; # a NUMBER for the values in a tuple, as in a.0
 index          -> "[" ( expression ( "," expression )* ","? )? "]" ; # more or less than one value is only allowed after a #array type
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
 undefined      -> "#undefined" ; # only as all of the value in a varDecl, a assignStmt with = or a fieldValue
-primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | lambda | IDENTIFIER | "$" | "(" expression ")" ;
+primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | lambda | tuple | IDENTIFIER | "$" | "(" expression ")" ;
+tuple          -> "(" expression ( "," expression )+ ","? ")" ;
 lambda         -> "[" captures? "]" "(" ( lambdaParameter ( "," lambdaParameter )* )? ")" ( ":" ( "void" | type | "#auto" ) )? ( "=>" expression | block ) ; # after |> the expression ends at the next |>
 captures       -> ( "=" | "&" | capture ) ( "," capture )* ;
 capture        -> ( "&" | "mut" )? IDENTIFIER | IDENTIFIER "=" expression ;

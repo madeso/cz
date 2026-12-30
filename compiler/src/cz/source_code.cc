@@ -33,6 +33,7 @@ type_without_pointers(const TypeName& type)
     case TypeNameKind::anonymous_union:
         for(const auto& x: type.onion->variants) { parts.emplace_back(variant_to_source(x)); }
         return fmt::format("enum union {{ {} }}", fmt::join(parts, ", "));
+    case TypeNameKind::tuple: return fmt::format("({})", fmt::join(arguments, ", "));
     case TypeNameKind::function:
         for(const auto& x: type.function->parameters)
         {
@@ -155,7 +156,11 @@ struct_to_source(const StructDeclaration& x)
         if(field.is_embedded) { extended = " #extend " + type_to_source(field.type); }
         else { lines.emplace_back(field_to_source(field) + ";"); }
     }
-    return block_to_source(fmt::format("struct {}{}{}{}{}", kind, x.name, type_parameters_to_source(x.type_parameters), traits, extended), lines);
+    if(x.is_interface)
+    {
+        for(const auto& function: x.functions) { lines.emplace_back(function_head_to_source(function) + ";"); }
+    }
+    return block_to_source(fmt::format("{} {}{}{}{}{}", x.is_interface ? "interface" : "struct", kind, x.name, type_parameters_to_source(x.type_parameters), traits, extended), lines);
 }
 
 

@@ -624,7 +624,7 @@ TEST_CASE("parser function values", "[parser]")
     CHECK(StringEq(parse_body("let a = [](x: int { let c = 1; }; let b = 1;"), "main.cz:1:29 Expected ')' after parameters but found '{'\n"));
     CHECK(StringEq(parse_body("let a = [](x: int) x + 1; let b = 1;"), "main.cz:1:30 Expected '=>' and a value, or a '{' before the function body but found 'x'\n"));
     CHECK(StringEq(parse_body("let a = [&, =]() => 1; let b = [c, =]() => 1; let d = [&c = 1]() => 1;"), "main.cz:1:23 '=' or '&' for everything that is used needs to be first\nmain.cz:1:46 '=' or '&' for everything that is used needs to be first\nmain.cz:1:69 Only a copy can have a value, remove the '&' before the name\n"));
-    CHECK(StringEq(parse_body("let a: (int) => int = b;"), "main.cz:1:22 Expected ':' after parameter name, a function type is written like (a: int) => int but found ')'\n"));
+    CHECK(StringEq(parse_body("let a: (int) => int = b;"), "main.cz:1:18 The parameters need names, a function type is written like (a: int) => int\n"));
     CHECK(StringEq(parse_body("let a: (b: int) = b;"), "main.cz:1:27 Expected '=>' and what the function returns, or void but found '='\n"));
     CHECK(StringEq(parse_body("let a = f([](x) => x |> g); let b = [](x): void => c(x);"), "(let a (call (get f) (lambda [] (params x) (=> (return (|> (get x) (call (get g) $))))))) (let b (lambda [] (params x) (returns void) (=> (return (call (get c) (get x))))))"));
     CHECK(StringEq(parse_all("func a(): void { }"), "(module (func a (params) ({})))"));
@@ -664,4 +664,22 @@ TEST_CASE("parser documentation", "[parser]")
     CHECK(StringEq(wrong("func f() { #doc { a } let a = 1; #doc { b } }"), "main.cz:1:12 #doc can only be used outside of functions, write a comment with // instead\nmain.cz:1:34 #doc can only be used outside of functions, write a comment with // instead\n"));
     CHECK(StringEq(wrong("func f() { let a = 1; #doc { b } func g() { let b = ; }"), "main.cz:1:23 Expected '}' after block but found '#doc'\nmain.cz:1:53 Expected expression but found ';'\n"));
     CHECK(StringEq(wrong("#doc { #tag } func f() {} #doc { a } let a = 1; #doc { b } func g() { let a = ; }"), "main.cz:1:8 Unknown tag '#tag' in #doc, write \\#tag if it is a part of the text\nmain.cz:1:38 Only const variables are allowed outside of functions\nmain.cz:1:79 Expected expression but found ';'\n"));
+}
+
+TEST_CASE("parser interfaces", "[parser]")
+{
+    CHECK(StringEq(parse_all("export interface A<T> { func a(b: int): T; proc mut c(); } interface B {}"), "(module (export (interface A<T> (func a (params b:int) (returns T)) (proc mut c (params)))) (interface B))"));
+    CHECK(StringEq(parse_all("interface A { static func a(); func b(): #auto; func c() { } [unused] func d(); func e(a: struct { b: int; }); } func f() { }"), "main.cz:1:27 'a' is in a interface, so it can't be static\nmain.cz:1:42 #auto can't be used in a interface, all structs need to return the same type\nmain.cz:1:54 'c' is in a interface, so it can't have a body\nmain.cz:1:62 Expected func or proc in the interface but found '['\n"));
+    CHECK(StringEq(parse_all("interface A { b: int; } func f() { }"), "main.cz:1:15 Expected func or proc in the interface but found 'b'\n"));
+}
+
+
+TEST_CASE("parser tuples", "[parser]")
+{
+    CHECK(StringEq(parse_body("let a: (int, string)&? = (1, f(\"\"),); let b = a.0 + a.1.0.c; let c = (1);"), "(let a:(tuple int string)&? (tuple 1 (call (get f) \"\"))) (let b (+ (. (get a) 0) (. (. (. (get a) 1) 0) c))) (let c (group 1))"));
+    CHECK(StringEq(parse_body("a.0.1 = 2; a.1 ./ 2 |> b;"), "(= (. (. (get a) 0) 1) 2) (expr (|> (./ (. (get a) 1) 2) (call (get b) $)))"));
+    CHECK(StringEq(parse_body("let a = b<(int, (a: int) => int)>{}; let c = [](a: (int, int)): (int, int) => a; let d: ((int, int), int) = e;"), "(let a (new b<(tuple int ((params a:int) => int))>)) (let c (lambda [] (params a:(tuple int int)) (returns (tuple int int)) (=> (return (get a))))) (let d:(tuple (tuple int int) int) (get e))"));
+    CHECK(StringEq(parse_body("var (a, _, b,): (int, int, int) = c; if(d) { let (e, f) = g; }"), "(let (a, _, b)\001" "14:(tuple int int int) (get c)) (var a (move (. (get (a, _, b)\001" "14) 0))) (var b (move (. (get (a, _, b)\001" "14) 2))) (if (get d) ({} (let (e, f)\001" "59 (get g)) (let e (move (. (get (e, f)\001" "59) 0))) (let f (move (. (get (e, f)\001" "59) 1)))))"));
+    CHECK(StringEq(parse_body("let a = (1,); let b: (int) = 1; let c: (int, int) => int = d;"), "main.cz:1:19 A tuple needs at least two values\nmain.cz:1:32 A tuple needs at least two types\nmain.cz:1:50 The parameters need names, a function type is written like (a: int) => int\n"));
+    CHECK(StringEq(parse_body("let (a) = b; let (_, _) = b; const (c, d) = b; [unused] let (e, f) = b;"), "main.cz:1:15 A tuple needs at least two names\nmain.cz:1:28 There needs to be at least one name, write _ = value; to ignore all of it\nmain.cz:1:46 A const can only have one name\nmain.cz:1:59 Attributes can't be used when there is more than one variable\n"));
 }

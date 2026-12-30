@@ -70,6 +70,7 @@ enum class TypeNameKind
     variant, // `.name`, a variant in the union that is expected
     automatic, // `#auto`, use the type of the value
     function, // `(a: int) => int`
+    tuple, // `(int, string)`, or a tuple literal if there are no arguments
     nothing // `void`, only as the result of a function type
 };
 
@@ -89,7 +90,7 @@ struct TypeName
     TypeNameKind kind = TypeNameKind::named;
     std::shared_ptr<const std::vector<FieldDeclaration>> fields = nullptr; // only if anonymous
     std::shared_ptr<const UnionDeclaration> onion = nullptr; // only if anonymous_union
-    std::vector<TypeName> arguments = {}; // `name<a, b>`, they belong to the union if there is a scope
+    std::vector<TypeName> arguments = {}; // `name<a, b>`, they belong to the union if there is a scope. For a tuple it is the types in it
     std::vector<PointerName> pointers = {}; // the & and * after the type
     std::shared_ptr<const FunctionTypeName> function = nullptr; // only if function
 };

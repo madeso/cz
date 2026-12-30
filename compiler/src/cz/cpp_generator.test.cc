@@ -1046,3 +1046,41 @@ TEST_CASE("generate function values", "[generator]")
     // the copy is from before b is changed
     CHECK(generate("var b = 1; _ = add(call([b](x) => x + b), b: next(mut b));").find("const auto cz_value_0 = ") != std::string::npos);
 }
+
+TEST_CASE("generate interfaces", "[generator]")
+{
+    const auto files = generate({{"memory.cz", "[cpp(code: \"\")] export func new<T>(move value: T): T&; [cpp(code: \"\")] export func free<T>([owns_nothing] move pointer: T&?);"}, {"main.cz",
+        "from memory import new, free; interface Shape { func area(times: int): int; proc eat(move text: string); } "
+        "struct Base { func area(times: int): int { return times; } } struct Dot #extend Base { proc eat(move text: string) { _ = text; } } "
+        "proc main() { let a: Shape& = new(Dot{}); let b: Shape* = a; _ = b.area(1); let c: Dot&? = null; let d: Shape*? = c; _ = d == b; free(move a); free(move c); }"
+    }});
+    const auto header = find_file(files, "main.hpp");
+    CAPTURE(header);
+    CHECK(header.find("struct cz_owner_Shape : std::shared_ptr<cz_object_Shape>\n") != std::string::npos);
+    CHECK(header.find("std::int64_t (*function_0)(cz_main::cz_object_Shape*, std::int64_t);") != std::string::npos);
+    CHECK(header.find("void (*function_1)(cz_main::cz_object_Shape*, std::string);") != std::string::npos);
+    const auto code = find_file(files, "main.cpp");
+    CAPTURE(code);
+    // area is in the struct that is extended
+    CHECK(code.find("cz_method_Base_area((*reinterpret_cast<cz_main::Dot*>(cz_object)).Base, cz_argument_1); },\n") != std::string::npos);
+    CHECK(code.find("cz_method_Dot_eat((*reinterpret_cast<cz_main::Dot*>(cz_object)), std::move(cz_argument_1)); },\n") != std::string::npos);
+    CHECK(code.find("return cz_this.functions->function_1(cz_this.value, std::move(text));") != std::string::npos);
+    CHECK(code.find("const cz_main::cz_view_Shape b = cz_main::cz_view_Shape(a);") != std::string::npos);
+    // the same table for both
+    CHECK(code.find("cz_table_0()\n") != std::string::npos);
+    CHECK(code.find("cz_table_1") == std::string::npos);
+}
+
+TEST_CASE("generate tuples", "[generator]")
+{
+    const auto files = generate({{"main.cz", "struct A { b: (int, string); } func f(a: (int, string)): string { return a.1; } proc main() { let a = A{b: (1, \"\")}; let (b, c) = a.b; _ = b; _ = f((2, c)); }"}});
+    const auto header = find_file(files, "main.hpp");
+    CAPTURE(header);
+    CHECK(header.find("#include <tuple>\n") != std::string::npos);
+    CHECK(header.find("std::tuple<std::int64_t, std::string> b;") != std::string::npos);
+    CHECK(header.find("std::string f(const std::tuple<std::int64_t, std::string>& a);") != std::string::npos);
+    const auto code = find_file(files, "main.cpp");
+    CAPTURE(code);
+    CHECK(code.find("return std::get<1>(a);") != std::string::npos);
+    CHECK(code.find("const std::string c = std::get<1>(") != std::string::npos);
+}

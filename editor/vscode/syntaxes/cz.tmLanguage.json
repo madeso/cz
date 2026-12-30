@@ -636,7 +636,7 @@
                     }
                 },
                 {
-                    "match": "\\b(struct|trait|enum\\s+union|enum|type|alias)\\b(?:\\s+(#array|#dictionary|#bitset))?(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+                    "match": "\\b(struct|trait|interface|enum\\s+union|enum|type|alias)\\b(?:\\s+(#array|#dictionary|#bitset))?(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
                     "captures": {
                         "1": {
                             "name": "storage.type.cz"

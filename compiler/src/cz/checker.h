@@ -147,6 +147,14 @@ enum class NullishTest
 };
 
 /// What the checker learned about a function, or all consts in a module. The maps are from the id of a expression/statement.
+/// Use a pointer to a struct as a pointer to a interface
+struct InterfaceConversion
+{
+    const StructInfo* structure;
+    Type type; // the pointer to the interface
+    std::vector<const FunctionInfo*> functions; // the ones to call, in the same order as in the interface
+};
+
 struct CheckedCode
 {
     std::unordered_map<u64, Type> expression_types;
@@ -179,6 +187,9 @@ struct CheckedCode
 
     /// Owning pointers that are used as a pointer that doesn't own anything, with the new type
     std::unordered_map<u64, Type> decays;
+
+    /// Pointers to a struct that are used as a pointer to a interface, after they have decayed
+    std::unordered_map<u64, InterfaceConversion> interfaces;
 
     /// Arguments that need to be copied since the function could change or free them. For `this` it is the id of the callee.
     std::unordered_set<u64> copied_arguments;
@@ -270,6 +281,7 @@ struct CheckedProgram
     int errors = 0;
     std::vector<std::unique_ptr<PointerInfo>> pointers; // used by the types in all modules
     std::vector<std::unique_ptr<FunctionValueInfo>> function_types; // the same
+    std::vector<std::unique_ptr<StructInfo>> tuples; // the same
     std::vector<std::unique_ptr<CheckedModule>> modules; // same order as in the program
     std::unique_ptr<CheckedModule> placeholders; // generic code that is checked without knowing the types, there is nothing to generate for it
     const FunctionInfo* main = nullptr;

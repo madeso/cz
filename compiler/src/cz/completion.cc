@@ -34,7 +34,7 @@ struct Keyword
 constexpr Keyword keywords_in_declarations[] =
 {
     {"func", "func ${1:name}($2)\n{\n    $0\n}"}, {"proc", "proc ${1:name}($2)\n{\n    $0\n}"}, {"struct", "struct ${1:Name}\n{\n    $0\n}"},
-    {"enum", "enum ${1:Name} { $0 }"}, {"enum union", "enum union ${1:Name} { $0 }"}, {"trait", "trait ${1:Name}\n{\n    $0\n}"}, {"const", ""}, {"type", ""}, {"alias", ""},
+    {"enum", "enum ${1:Name} { $0 }"}, {"enum union", "enum union ${1:Name} { $0 }"}, {"trait", "trait ${1:Name}\n{\n    $0\n}"}, {"interface", "interface ${1:Name}\n{\n    $0\n}"}, {"const", ""}, {"type", ""}, {"alias", ""},
     {"export", ""}, {"from", "from ${1:module} import $0;"}, {"#define", "#define @${1:name}($2): Body\n{\n    #emit { $0 }\n}"}, {"#doc", "#doc { $0 }"}
 };
 
@@ -69,7 +69,7 @@ constexpr std::string_view builtin_types[] =
 bool
 is_type(NameKind kind)
 {
-    return kind == NameKind::structure || kind == NameKind::onion || kind == NameKind::enumeration || kind == NameKind::alias;
+    return kind == NameKind::structure || kind == NameKind::interface || kind == NameKind::onion || kind == NameKind::enumeration || kind == NameKind::alias;
 }
 
 
@@ -355,7 +355,7 @@ struct Completer
         switch(x.kind)
         {
         case UnknownName::Kind::type: add_types(analysis, x.local_types); break;
-        case UnknownName::Kind::trait: add_symbols(analysis, [](const DeclaredName& name) { return name.kind == NameKind::trait; }); break;
+        case UnknownName::Kind::trait: add_symbols(analysis, [](const DeclaredName& name) { return name.kind == NameKind::trait || name.kind == NameKind::interface; }); break;
         case UnknownName::Kind::member: add_members(analysis, x.owner, x.is_field); break;
         case UnknownName::Kind::static_member: add_static_members(analysis, x.owner); break;
         case UnknownName::Kind::value:
@@ -550,7 +550,7 @@ struct Completer
         for(auto index = block; index > 0; index -= 1)
         {
             const auto type = tokens[index - 1].type;
-            if(type == TokenType::STRUCT || type == TokenType::TRAIT) { return true; }
+            if(type == TokenType::STRUCT || type == TokenType::TRAIT || type == TokenType::INTERFACE) { return true; }
             if(type == TokenType::SEMICOLON || type == TokenType::RIGHT_PAREN || is_opening(type) || type == TokenType::RIGHT_BRACE) { return false; }
         }
         return false;

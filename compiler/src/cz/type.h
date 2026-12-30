@@ -23,6 +23,7 @@ struct FunctionTypeInfo;
 struct FunctionInfo;
 struct HintVariable;
 struct FunctionDeclaration;
+struct StructDeclaration;
 
 enum class TypeKind
 {
@@ -54,6 +55,9 @@ struct Type
 
     /// The type without any strong typedefs, this is the type in the generated code.
     Type underlying() const;
+
+    /// Is it a interface? It can only be used behind a pointer.
+    bool is_interface() const;
 
     bool is_error() const;
     bool is_int() const; // both signed and unsigned
@@ -191,6 +195,9 @@ struct StructInfo
     std::optional<CollectionInfo> collection = std::nullopt; // set if it isn't a regular struct
     bool is_nullish = false; // has it chosen to follow the Nullish trait? Structs that extend it do too
     bool is_placeholder = false; // used for a type parameter with traits, when a generic function is checked without knowing the type
+
+    const StructDeclaration* interface = nullptr; // set if this is a interface, then it has no fields and the functions have no code
+    bool is_tuple = false; // the arguments are the types in it, and the fields are named 0, 1 and so on. It isn't in any module
 
     bool is_anonymous() const;
 

@@ -11,6 +11,7 @@ namespace cz
 
 
 Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer, enumeration, function}; }
+bool Type::is_interface() const { return kind == TypeKind::structure && structure->interface != nullptr; }
 bool Type::is_error() const { return kind == TypeKind::error; }
 bool Type::is_int() const { return kind == TypeKind::i8 || kind == TypeKind::i16 || kind == TypeKind::i32 || kind == TypeKind::i64 || is_unsigned(); }
 bool Type::is_unsigned() const { return kind == TypeKind::u8 || kind == TypeKind::u16 || kind == TypeKind::u32 || kind == TypeKind::u64; }
@@ -226,6 +227,12 @@ Type::to_string() const
     case TypeKind::boolean:   return "bool";
     case TypeKind::string:    return "string";
     case TypeKind::structure:
+        if(structure->is_tuple)
+        {
+            std::string ret;
+            for(const auto& argument: structure->arguments) { ret += (ret.empty() ? "(" : ", ") + argument.to_string(); }
+            return ret + ")";
+        }
         if(structure->is_anonymous())
         {
             std::string ret = "struct { ";
@@ -258,7 +265,7 @@ Type::to_string() const
 }
 
 
-bool StructInfo::is_anonymous() const { return name.empty(); }
+bool StructInfo::is_anonymous() const { return name.empty() && is_tuple == false; }
 
 
 bool

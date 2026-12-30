@@ -135,4 +135,42 @@ In the generated C++ it is a lambda that is called directly. If there is a `retu
 
 ### Open enum
 
-A open enum would be more a classical interface and virutal functions with inheritence. This is to support adding additional "types" to something that is published.
+A open enum is more like a classical interface with virtual functions. This is to support adding additional "types" to something that is published.
+
+This is a `interface`. It only has functions, and any struct with those functions can be used as one, also in modules that the interface knows nothing about:
+
+```c
+interface Shape
+{
+    func area(): int;
+    proc mut grow(by: int);
+}
+
+struct Square: Shape
+{
+    width: int;
+
+    func area(): int { return this.width * this.width; }
+    proc mut grow(by: int) { this.width += by; }
+}
+
+proc main()
+{
+    var shape: Shape& = new(Square{width: 2});
+    shape.grow(1);
+    print(f"{shape.area()}\n"); // 9
+    free(move shape);
+}
+```
+
+- It isn't known how large the struct is, so a interface can only be used behind a pointer: `Shape&` owns the struct and `Shape*` only looks at it. A array of shapes is a `Array<Shape&>`.
+- A `Square&` can be used where a `Shape&` or a `Shape*` is needed, and a `Square*` where a `Shape*` is needed. There is no way to get the `Square` back, and a interface can't be used in a `switch`. Use a `enum union` when the types are known.
+- What a struct needs is the same as for {{<link "traits.md">}}: the same names, argument names and types. `: Shape` after the name of the struct is optional, and then a missing function is a error in the struct instead of where it is used. Functions from the struct it extends count too.
+- As for all `T*`, only a `func` or a `proc` without `mut` can be called with a `Shape*`.
+- A interface can be generic, like `interface Source<T>`. It can also be used as a trait, `func f<T: Shape>(shape: T*)`, and then the type is known when it is compiled.
+- A struct that could own something can't become a `Shape&`, since `free` can't be used on something that still owns something else, and what is in it isn't known. It can still be used as a `Shape*`.
+- A `proc` in a interface could do anything that one of the structs does. If the `proc` in any struct that is used as a `Shape` prints something, then a `func` can't call it through the interface. This is checked for the whole program.
+
+Things that don't exist: fields, static functions, default implementations and `#auto` in a interface, and interfaces that extend other interfaces.
+
+In the generated C++ a pointer to a interface has two parts, a pointer to the struct and a pointer to a table with the functions. So there is nothing extra in the structs, and they don't use C++ inheritance.

@@ -1,0 +1,37 @@
+from memory import new;
+
+// Anything that has these functions can be used as a shape, also in other modules
+export interface Shape
+{
+    func area(): int;
+    func name(): string;
+    proc mut grow(by: int);
+    func clone(): Shape&;
+}
+
+export interface Source<T>
+{
+    func size(): int;
+    func at(index: int): T;
+}
+
+// `: Shape` is optional, but then a missing function is a error here
+export struct Square: Shape
+{
+    width: int;
+
+    func area(): int { return this.width * this.width; }
+    func name(): string { return "square"; }
+    proc mut grow(by: int) { this.width += by; }
+    func clone(): Shape& { return new(Square{width: this.width}); }
+}
+
+export func area_of(shape: Shape*): int
+{
+    return shape.area();
+}
+
+export func last<T>(source: Source<T>*): T
+{
+    return source.at(source.size() - 1);
+}

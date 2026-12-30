@@ -66,6 +66,8 @@ struct Parser
         std::string name;
         Offset offset;
     };
+    bool is_lambda_result = false; // then a => after the type is the start of the body
+    std::vector<std::shared_ptr<Statement>> following_statements; // that belong after the statement that was parsed
     std::vector<ParsedName> used_variables; // everything that could be a variable, for functions that capture all they use
     std::size_t placeholder_count = 0; // how many $ there are on the right side of the current |>
     std::optional<std::size_t> pipeline_step; // the first token of what is after the last |>
@@ -177,6 +179,18 @@ struct Parser
             try
             {
                 add_if_ok(&module->traits, parse_trait(std::move(attributes), is_exported));
+            }
+            catch(const ParseError&)
+            {
+                if(skip_struct(start) == false) { throw; }
+            }
+        }
+        else if(match({TokenType::INTERFACE}))
+        {
+            const auto start = current;
+            try
+            {
+                add_if_ok(&module->structs, parse_interface(std::move(attributes), is_exported));
             }
             catch(const ParseError&)
             {
@@ -391,12 +405,7 @@ struct Parser
         while(check(TokenType::RIGHT_BRACE) == false)
         {
             if(parse_member_documentation() == false) { break; }
-            const auto is_static = match({TokenType::STATIC});
-            if(match({TokenType::FUNC, TokenType::PROC}) == false)
-            {
-                throw error(peek().offset, fmt::format("Expected func or proc in the trait but found {}", token_to_string(peek())));
-            }
-            if(auto function = parse_struct_function({}, is_static); function && check_trait_function(*function))
+            if(auto function = parse_trait_function("a trait"))
             {
                 ret.functions.emplace_back(std::move(*function));
             }
@@ -405,9 +414,54 @@ struct Parser
         return ret;
     }
 
+    /// `interface Name<T> { func size(): int; }`
+    StructDeclaration
+    parse_interface(std::vector<Attribute> attributes, bool is_exported)
+    {
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected interface name");
+        auto ret = StructDeclaration{std::move(attributes), is_exported, std::string{name.lexeme}, name.offset, {}};
+        ret.is_interface = true;
+        ret.documentation = take_documentation();
+        ret.type_parameters = parse_type_parameters();
+        consume(TokenType::LEFT_BRACE, "Expected '{' after interface name");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            if(parse_member_documentation() == false) { break; }
+            auto function = parse_trait_function("a interface");
+            if(function.has_value() == false) { continue; }
+            if(function->is_static)
+            {
+                error(function->offset, fmt::format("'{}' is in a interface, so it can't be static", function->name));
+            }
+            else if(function->return_type && function->return_type->kind == TypeNameKind::automatic)
+            {
+                error(function->return_type->offset, "#auto can't be used in a interface, all structs need to return the same type");
+            }
+            else
+            {
+                ret.functions.emplace_back(std::move(*function));
+            }
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected '}' after interface functions");
+        return ret;
+    }
+
+    /// Returns nullopt if it can't be used
+    std::optional<FunctionDeclaration>
+    parse_trait_function(std::string_view container)
+    {
+        const auto is_static = match({TokenType::STATIC});
+        if(match({TokenType::FUNC, TokenType::PROC}) == false)
+        {
+            throw error(peek().offset, fmt::format("Expected func or proc in the {} but found {}", container.substr(2), token_to_string(peek())));
+        }
+        auto ret = parse_struct_function({}, is_static);
+        return ret && check_trait_function(*ret, container) ? std::move(ret) : std::nullopt;
+    }
+
     /// returns false if the function can't be used
     bool
-    check_trait_function(const FunctionDeclaration& x)
+    check_trait_function(const FunctionDeclaration& x, std::string_view container)
     {
         if(x.syntax_error)
         {
@@ -421,21 +475,21 @@ struct Parser
         };
         if(x.body)
         {
-            report(x.offset, fmt::format("'{}' is in a trait, so it can't have a body", x.name));
+            report(x.offset, fmt::format("'{}' is in {}, so it can't have a body", x.name, container));
         }
         if(x.attributes.empty() == false)
         {
-            report(x.attributes[0].offset, "Attributes can't be used in a trait");
+            report(x.attributes[0].offset, fmt::format("Attributes can't be used in {}", container));
         }
         if(x.hints.empty() == false)
         {
-            report(x.hints[0].offset, "State hints can't be used in a trait");
+            report(x.hints[0].offset, fmt::format("State hints can't be used in {}", container));
         }
-        const auto check_type = [&report](const TypeName& type)
+        const auto check_type = [&report, container](const TypeName& type)
         {
-            if(type.kind != TypeNameKind::named)
+            if(type.kind != TypeNameKind::named && type.kind != TypeNameKind::tuple && type.kind != TypeNameKind::function)
             {
-                report(type.offset, "The types in a trait need to have a name");
+                report(type.offset, fmt::format("The types in {} need to have a name", container));
             }
         };
         for(const auto& parameter: x.parameters)
@@ -443,7 +497,7 @@ struct Parser
             check_type(parameter.type);
             if(parameter.attributes.empty() == false)
             {
-                report(parameter.attributes[0].offset, "Attributes can't be used in a trait");
+                report(parameter.attributes[0].offset, fmt::format("Attributes can't be used in {}", container));
             }
         }
         if(x.return_type)
@@ -1195,7 +1249,9 @@ struct Parser
     {
         if(check(TokenType::LEFT_PAREN))
         {
-            return parse_function_type();
+            const auto is_function = is_type(1, TokenType::RIGHT_PAREN) || is_type(1, TokenType::MUT)
+                || (is_type(1, TokenType::IDENTIFIER) && (is_type(2, TokenType::COLON) || is_type(2, TokenType::IDENTIFIER)));
+            return is_function ? parse_function_type() : parse_tuple_type();
         }
         const auto first = consume(TokenType::IDENTIFIER, "Expected type");
         auto ret = TypeName{"", std::string{first.lexeme}, first.offset};
@@ -1209,6 +1265,29 @@ struct Parser
             const auto& second = consume(TokenType::IDENTIFIER, "Expected variant name after '.'");
             ret.scope = std::exchange(ret.name, std::string{second.lexeme});
             ret.offset = offset_start_end(first.offset, second.offset);
+        }
+        return ret;
+    }
+
+    /// `(int, string)`
+    TypeName
+    parse_tuple_type()
+    {
+        const auto start = consume(TokenType::LEFT_PAREN, "Expected '('").offset;
+        auto ret = TypeName{"", "", start, TypeNameKind::tuple};
+        do
+        {
+            ret.arguments.emplace_back(parse_pointers(parse_named_type()));
+        } while(match({TokenType::COMMA}));
+        consume(TokenType::RIGHT_PAREN, "Expected ',' or ')' after the type");
+        ret.offset = offset_start_end(start, previous_offset());
+        if(check(TokenType::ARROW) && is_lambda_result == false)
+        {
+            throw error(ret.offset, "The parameters need names, a function type is written like (a: int) => int");
+        }
+        if(ret.arguments.size() < 2)
+        {
+            throw error(ret.offset, "A tuple needs at least two types");
         }
         return ret;
     }
@@ -1281,12 +1360,18 @@ struct Parser
     {
         std::size_t depth = 0;
         auto has_function = false;
+        std::size_t parens = 0; // of tuples
         for(auto index = start; index < tokens.size(); index += 1)
         {
             switch(tokens[index].type)
             {
             case TokenType::LEFT_PAREN:
                 {
+                    if(is_tuple_type(index))
+                    {
+                        parens += 1;
+                        break;
+                    }
                     // `(name:` and `() =>` can't be a part of a expression
                     const auto is_at = [&](std::size_t steps, TokenType type) { return index + steps < tokens.size() && tokens[index + steps].type == type; };
                     const std::size_t name = is_at(1, TokenType::MUT) || is_at(2, TokenType::IDENTIFIER) ? 2 : 1;
@@ -1298,6 +1383,13 @@ struct Parser
                     break;
                 }
             case TokenType::RIGHT_PAREN:
+                if(parens > 0)
+                {
+                    parens -= 1;
+                    break;
+                }
+                if(has_function == false) { return std::nullopt; }
+                break;
             case TokenType::ARROW:
             case TokenType::COLON:
             case TokenType::MUT:
@@ -1987,11 +2079,67 @@ struct Parser
     std::shared_ptr<Statement>
     parse_local_variable(std::vector<Attribute> attributes, VariableKind kind)
     {
+        if(check(TokenType::LEFT_PAREN)) { return parse_tuple_variables(attributes, kind); }
         auto ret = parse_var_declaration(std::move(attributes), kind);
         std::optional<std::string> error;
         parse_attributes_after(&ret->attributes, &error);
         if(error) { return make_error_statement(*error); }
         return ret;
+    }
+
+    /// `let (a, b) = value;` is a variable with the tuple, and then a regular variable for each name. All but the first are placed in following_statements.
+    std::shared_ptr<Statement>
+    parse_tuple_variables(const std::vector<Attribute>& attributes, VariableKind kind)
+    {
+        const auto start = previous_offset();
+        const auto paren = advance().offset;
+        std::vector<ParsedName> names;
+        std::string text;
+        do
+        {
+            if(check(TokenType::RIGHT_PAREN) && names.empty() == false) { break; }
+            names.emplace_back(consume_name("Expected variable name"));
+            const auto& name = names.back().name;
+            text += (names.size() == 1 ? "(" : ", ") + (name[0] == inserted_name_prefix ? name.substr(1) : name);
+        } while(match({TokenType::COMMA}));
+        consume(TokenType::RIGHT_PAREN, "Expected ',' or ')' after the name");
+        const auto offset = offset_start_end(paren, previous_offset());
+        if(attributes.empty() == false) { error(attributes[0].offset, "Attributes can't be used when there is more than one variable"); }
+        if(kind == VariableKind::const_variable) { throw error(offset, "A const can only have one name"); }
+        if(names.size() < 2) { throw error(offset, "A tuple needs at least two names"); }
+        if(std::all_of(names.begin(), names.end(), [](const ParsedName& x) { return x.name == ignored_name; }))
+        {
+            throw error(offset, "There needs to be at least one name, write _ = value; to ignore all of it");
+        }
+
+        std::optional<TypeName> type;
+        if(match({TokenType::COLON})) { type = parse_type(TypeUse::variable); }
+        consume(TokenType::EQUAL, "Expected '=', variables need a initial value");
+        auto value = parse_expression();
+        consume_semicolon("variable declaration");
+        const auto all = offset_start_end(start, previous_offset());
+
+        // what is after the separator is never shown
+        const auto tuple = fmt::format("{}){}{}", text, macro_name_separator, offset.start);
+        std::vector<std::shared_ptr<Statement>> statements;
+        statements.emplace_back(std::make_shared<VarStatement>
+        (
+            all, new_stmt(), std::vector<Attribute>{}, VariableKind::let_variable, tuple, offset, std::move(type), std::move(value)
+        ));
+        for(std::size_t index = 0; index < names.size(); index += 1)
+        {
+            const auto& name = names[index];
+            if(name.name == ignored_name) { continue; }
+            auto object = std::make_shared<VariableExpression>(name.offset, new_expr(), tuple);
+            auto part = std::make_shared<GetPropertyExpression>(name.offset, new_expr(), std::move(object), std::to_string(index), name.offset);
+            auto moved = std::make_shared<MoveExpression>(name.offset, new_expr(), std::move(part));
+            statements.emplace_back(std::make_shared<VarStatement>
+            (
+                all, new_stmt(), std::vector<Attribute>{}, kind, name.name, name.offset, std::nullopt, std::move(moved)
+            ));
+        }
+        following_statements.assign(statements.begin() + 1, statements.end());
+        return statements[0];
     }
 
     /// Adds a type to the function, and returns null if it is ok
@@ -2545,11 +2693,15 @@ struct Parser
                 }
                 if(statement != nullptr)
                 {
+                    const auto is_error = statement->get_type() == StatementType::error_statement;
                     statements.emplace_back(std::move(statement));
+                    auto following = std::exchange(following_statements, {});
+                    if(is_error == false) { statements.insert(statements.end(), following.begin(), following.end()); }
                 }
             }
             catch(const ParseError&)
             {
+                following_statements.clear();
                 auto message = last_error;
                 synchronize_to_statement();
                 skip_attributes_after();
@@ -2969,6 +3121,11 @@ struct Parser
                 const auto offset = offset_start_end(expr->offset, previous_offset());
                 expr = std::make_shared<ValuesExpression>(offset, new_expr(), std::move(expr));
             }
+            else if(check(TokenType::DOT) && (is_type(1, TokenType::NUMBER_INT) || is_type(1, TokenType::NUMBER_FLOAT)))
+            {
+                advance();
+                expr = parse_tuple_access(std::move(expr));
+            }
             else if(match({TokenType::DOT}))
             {
                 // a body could be named else
@@ -2996,6 +3153,26 @@ struct Parser
         }
 
         return expr;
+    }
+
+    /// The number in `tuple.0`, and `a.0.1` has a float in it
+    std::shared_ptr<Expression>
+    parse_tuple_access(std::shared_ptr<Expression> object)
+    {
+        const auto& number = advance();
+        auto offset = number.offset;
+        auto text = number.lexeme;
+        while(true)
+        {
+            const auto dot = text.find('.');
+            const auto name = text.substr(0, dot);
+            offset.end = offset.start + name.size();
+            const auto all = offset_start_end(object->offset, offset);
+            object = std::make_shared<GetPropertyExpression>(all, new_expr(), std::move(object), std::string{name}, offset);
+            if(dot == std::string_view::npos) { return object; }
+            text = text.substr(dot + 1);
+            offset.start = offset.end + 1;
+        }
     }
 
     /// After the [. The type of the object isn't known, so this could also be the values in a array.
@@ -3030,6 +3207,15 @@ struct Parser
     {
         auto callee = std::make_shared<GetPropertyExpression>(offset, new_expr(), std::shared_ptr{object}, function, brackets);
         return std::make_shared<CallExpression>(offset, new_expr(), std::move(callee), std::move(arguments));
+    }
+
+    /// Is the ( the start of a tuple, and not a function?
+    bool
+    is_tuple_type(std::size_t start) const
+    {
+        const auto is_at = [&](std::size_t steps, TokenType type) { return start + steps < tokens.size() && tokens[start + steps].type == type; };
+        if(is_at(1, TokenType::LEFT_PAREN)) { return true; }
+        return is_at(1, TokenType::IDENTIFIER) && is_at(2, TokenType::COLON) == false && is_at(2, TokenType::IDENTIFIER) == false;
     }
 
     bool
@@ -3180,6 +3366,7 @@ struct Parser
         {
             const auto start = previous_offset();
             auto expr = parse_expression();
+            if(check(TokenType::COMMA)) { return parse_tuple(start, std::move(expr)); }
             consume(TokenType::RIGHT_PAREN, "Expected ')' after expression");
             return std::make_shared<GroupingExpression>(offset_start_end(start, previous_offset()), new_expr(), std::move(expr), std::nullopt);
         }
@@ -3203,6 +3390,28 @@ struct Parser
         }
 
         throw error(peek().offset, fmt::format("Expected expression but found {}", token_to_string(peek())));
+    }
+
+    /// `(a, b)`, after the first value. It is a struct literal where the names of the fields are numbers.
+    std::shared_ptr<Expression>
+    parse_tuple(const Offset& start, std::shared_ptr<Expression> first)
+    {
+        std::vector<FieldInitializer> fields;
+        const auto first_offset = first->offset;
+        fields.emplace_back(FieldInitializer{"0", first_offset, std::move(first)});
+        while(match({TokenType::COMMA}) && check(TokenType::RIGHT_PAREN) == false)
+        {
+            auto value = parse_expression();
+            const auto offset = value->offset;
+            fields.emplace_back(FieldInitializer{std::to_string(fields.size()), offset, std::move(value)});
+        }
+        consume(TokenType::RIGHT_PAREN, "Expected ',' or ')' after the value");
+        const auto offset = offset_start_end(start, previous_offset());
+        if(fields.size() < 2)
+        {
+            throw error(offset, "A tuple needs at least two values");
+        }
+        return std::make_shared<StructLiteralExpression>(offset, new_expr(), TypeName{"", "", offset, TypeNameKind::tuple}, nullptr, std::move(fields));
     }
 
     /// It isn't reserved, but it can only be used where something is returned
@@ -3236,7 +3445,9 @@ struct Parser
             parse_lambda_parameters(function.get());
             if(match({TokenType::COLON}))
             {
+                is_lambda_result = true;
                 function->return_type = parse_return_type();
+                is_lambda_result = false;
             }
             if(check(TokenType::ARROW) == false && check(TokenType::LEFT_BRACE) == false)
             {
@@ -3245,6 +3456,7 @@ struct Parser
         }
         catch(const ParseError&)
         {
+            is_lambda_result = false;
             // the body looks like it belongs to the function around this
             if(const auto end = find_end_of_cases()) { current = *end; }
             throw;
@@ -3651,6 +3863,7 @@ struct Parser
         case TokenType::FROM:
         case TokenType::STRUCT:
         case TokenType::TRAIT:
+        case TokenType::INTERFACE:
         case TokenType::ENUM:
         case TokenType::TYPE:
         case TokenType::ALIAS:

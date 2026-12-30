@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <map>
 #include <set>
 
 #include <fmt/format.h>
@@ -66,6 +67,8 @@ enum_name(const EnumInfo& x)
 std::string
 parameter_type(const std::string& name, const Type& type, bool is_mutable, bool is_moved)
 {
+    // the pointers in it are what is used, so it doesn't have to change
+    if(type.is_interface()) { return "const " + name + "&"; }
     return is_mutable ? name + "&" : is_moved || type.is_passed_by_value() ? name : "const " + name + "&";
 }
 
@@ -92,6 +95,12 @@ type_name(const Type& type, DanglingPointers dangling)
     case TypeKind::structure:
         {
             const auto& x = *type.structure;
+            if(x.is_tuple)
+            {
+                std::vector<std::string> types;
+                for(const auto& argument: x.arguments) { types.emplace_back(type_name(argument, dangling)); }
+                return fmt::format("std::tuple<{}>", fmt::join(types, ", "));
+            }
             return x.parent != nullptr
                 ? fmt::format("{}::{}::{}", namespace_name(x.module_name), variant_namespace(*x.parent), struct_name(x))
                 : fmt::format("{}::{}", namespace_name(x.module_name), struct_name(x));
@@ -100,6 +109,11 @@ type_name(const Type& type, DanglingPointers dangling)
     case TypeKind::enumeration: return fmt::format("{}::{}", namespace_name(type.enumeration->module_name), enum_name(*type.enumeration));
     case TypeKind::pointer:
         {
+            if(type.pointer->type.is_interface())
+            {
+                const auto& x = *type.pointer->type.structure;
+                return fmt::format("{}::cz_{}_{}", namespace_name(x.module_name), type.pointer->is_owning ? "owner" : "view", struct_name(x));
+            }
             const auto pointee = type_name(type.pointer->type, dangling);
             // there is only one shared_ptr to each thing, it is used since a weak_ptr knows if it is freed
             const auto is_checked = dangling == DanglingPointers::stop;
@@ -134,6 +148,10 @@ add_includes(std::string* text, std::size_t position)
     if((is_using("std::add_pointer_t<") || is_using("std::is_same_v<")) && is_using("#include <type_traits>\n") == false)
     {
         includes += "#include <type_traits>\n";
+    }
+    if(is_using("std::tuple<") && is_using("#include <tuple>\n") == false)
+    {
+        includes += "#include <tuple>\n";
     }
     if(is_using("std::optional<") && is_using("#include <optional>\n") == false)
     {
@@ -221,6 +239,28 @@ float_literal(double value, TypeKind kind)
         ret += ".0";
     }
     return kind == TypeKind::f32 ? ret + "f" : ret;
+}
+
+
+/// Does it need types that aren't declared yet?
+bool
+has_pointer(const Type& type)
+{
+    return type.kind == TypeKind::pointer || type.kind == TypeKind::function
+        || (type.kind == TypeKind::structure && type.structure->is_tuple && std::any_of(type.structure->arguments.begin(), type.structure->arguments.end(), has_pointer));
+}
+
+
+/// The functions that can be called on a interface. In a generic one only those that are used are known.
+std::vector<const FunctionInfo*>
+find_functions_in_interface(const StructInfo& interface)
+{
+    std::vector<const FunctionInfo*> ret;
+    for(const auto& member: interface.functions)
+    {
+        if(member.function != nullptr) { ret.emplace_back(member.function); }
+    }
+    return ret;
 }
 
 
@@ -326,6 +366,8 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     std::unordered_map<u64, std::string> stored_switches; // from the switch expressions that already are evaluated, to the value
     bool has_errors = false; // is there something that fails in the source?
     DanglingPointers dangling;
+    std::map<std::pair<const StructInfo*, const StructInfo*>, std::string> tables; // for each struct that is used as a interface
+    Output table_functions;
     std::set<std::string> pointer_functions; // the ones that already are generated
 
     ModuleGenerator(const CheckedModule& m, DanglingPointers d)
@@ -389,9 +431,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         const auto has_pointers = std::any_of(module.sorted_types.begin(), module.sorted_types.end(), [](const TypeInfo& type)
         {
             const auto* const* structure = std::get_if<const StructInfo*>(&type);
-            return structure != nullptr && ((*structure)->collection || std::any_of((*structure)->fields.begin(), (*structure)->fields.end(), [](const FieldInfo& field)
+            return structure != nullptr && ((*structure)->collection || (*structure)->interface != nullptr || std::any_of((*structure)->fields.begin(), (*structure)->fields.end(), [](const FieldInfo& field)
             {
-                return field.type.kind == TypeKind::pointer || field.type.kind == TypeKind::function;
+                return has_pointer(field.type);
             }));
         });
         if(has_pointers)
@@ -471,6 +513,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 const auto& x = **structure;
                 const auto declaration = fmt::format("struct {};", struct_name(x));
                 out.line(x.parent != nullptr ? fmt::format("namespace {} {{ {} }}", variant_namespace(*x.parent), declaration) : declaration);
+                if(x.interface != nullptr) { generate_interface_pointers(x); }
             }
         }
         for(const auto& type: module.sorted_types)
@@ -483,9 +526,165 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         out.line();
     }
 
+    /// A pointer to a interface is a pointer to a struct, without the type, and a table with the functions for that struct.
+    /// None of this needs to know the types in the functions, so it can be used in all other types.
+    void
+    generate_interface_pointers(const StructInfo& x)
+    {
+        const auto interface_name = struct_name(x);
+        const auto object = "cz_object_" + interface_name;
+        const auto table = "cz_functions_" + interface_name;
+        const auto owner = "cz_owner_" + interface_name;
+        const auto view = "cz_view_" + interface_name;
+        const auto is_checked = dangling == DanglingPointers::stop;
+
+        out.line(fmt::format("struct {}; // the real struct, this is never defined", object));
+        out.line(fmt::format("struct {};", table));
+        out.line(fmt::format("struct {}", interface_name));
+        out.begin();
+        out.line(fmt::format("{}* value;", object));
+        out.line(fmt::format("const {}* functions;", table));
+        out.end(";");
+        out.line(fmt::format("struct {};", view));
+
+        out.line(fmt::format("struct {}", owner) + (is_checked
+            ? fmt::format(" : std::shared_ptr<{}>", object)
+            : fmt::format(" : std::unique_ptr<{}, void(*)({}*)>", object, object)));
+        out.begin();
+        out.line(fmt::format("using cz_interface = {};", interface_name));
+        out.line(fmt::format("const {}* functions = nullptr;", table));
+        if(is_checked)
+        {
+            out.line(fmt::format("{}() = default;", owner));
+            out.line(fmt::format("{}(std::nullptr_t) {{}}", owner));
+            out.line(fmt::format("template<typename T> {}(std::shared_ptr<T> object, const {}* table)", owner, table));
+            out.line(fmt::format("    : std::shared_ptr<{}>(object, reinterpret_cast<{}*>(object.get())), functions(table) {{}}", object, object));
+        }
+        else
+        {
+            out.line(fmt::format("{}() : {}(nullptr) {{}}", owner, owner));
+            out.line(fmt::format("{}(std::nullptr_t) : std::unique_ptr<{}, void(*)({}*)>(nullptr, []({}*) {{}}) {{}}", owner, object, object, object));
+            out.line(fmt::format("template<typename T> {}(std::unique_ptr<T> object, const {}* table)", owner, table));
+            out.line(fmt::format("    : std::unique_ptr<{}, void(*)({}*)>(reinterpret_cast<{}*>(object.release()), []({}* x) {{ delete reinterpret_cast<T*>(x); }}), functions(table) {{}}", object, object, object, object));
+            out.line(fmt::format("{} get() const;", view));
+            out.line(fmt::format("{}* object() const {{ return std::unique_ptr<{}, void(*)({}*)>::get(); }}", object, object, object));
+        }
+        out.end(";");
+
+        out.line(fmt::format("struct {}", view) + (is_checked ? fmt::format(" : std::weak_ptr<const {}>", object) : ""));
+        out.begin();
+        out.line(fmt::format("using cz_interface = {};", interface_name));
+        if(is_checked == false)
+        {
+            out.line(fmt::format("const {}* value = nullptr;", object));
+        }
+        out.line(fmt::format("const {}* functions = nullptr;", table));
+        out.line(fmt::format("{}() = default;", view));
+        if(is_checked)
+        {
+            out.line(fmt::format("explicit {}(const {}& owner) : std::weak_ptr<const {}>(owner), functions(owner.functions) {{}}", view, owner, object));
+            out.line(fmt::format("template<typename T> {}(const std::weak_ptr<const T>& pointer, const {}* table) : functions(table)", view, table));
+            out.begin();
+            out.line("const auto object = pointer.lock();");
+            out.line(fmt::format("std::weak_ptr<const {}>::operator=(std::shared_ptr<const {}>(object, reinterpret_cast<const {}*>(object.get())));", object, object, object));
+            out.end();
+        }
+        else
+        {
+            out.line(fmt::format("{}(std::nullptr_t) {{}}", view));
+            out.line(fmt::format("{}(const {}* object, const {}* table) : value(object), functions(table) {{}}", view, object, table));
+            out.line(fmt::format("template<typename T> {}(const T* object, const {}* table) : value(reinterpret_cast<const {}*>(object)), functions(table) {{}}", view, table, object));
+            out.line(fmt::format("const {}* object() const {{ return value; }}", object));
+            out.line(fmt::format("bool operator==(const {}& other) const {{ return value == other.value; }}", view));
+            out.line("bool operator==(std::nullptr_t) const { return value == nullptr; }");
+        }
+        out.end(";");
+        if(is_checked == false)
+        {
+            out.line(fmt::format("inline {} {}::get() const {{ return {{object(), functions}}; }}", view, owner));
+        }
+    }
+
+    void
+    generate_function_table(const StructInfo& x)
+    {
+        out.line(fmt::format("struct cz_functions_{}", struct_name(x)));
+        out.begin();
+        const auto functions = find_functions_in_interface(x);
+        for(std::size_t index = 0; index < functions.size(); index += 1)
+        {
+            out.line(fmt::format("{} (*function_{})({});", type_name(functions[index]->return_type), index, generate_table_parameters(*functions[index], false)));
+        }
+        out.end(";");
+    }
+
+    /// The first one is a pointer to the object
+    std::string
+    generate_table_parameters(const FunctionInfo& function, bool has_names) const
+    {
+        const auto& interface = *function.structure;
+        auto ret = fmt::format("{}::cz_object_{}*{}", namespace_name(interface.module_name), struct_name(interface), has_names ? " cz_object" : "");
+        for(std::size_t index = 1; index < function.parameters.size(); index += 1)
+        {
+            const auto& parameter = function.parameters[index];
+            ret += ", " + parameter_type(type_name(parameter.type), parameter.type, parameter.is_mutable, parameter.is_moved) + (has_names ? fmt::format(" cz_argument_{}", index) : "");
+        }
+        return ret;
+    }
+
+    /// The arguments after the object, from something with the same parameters
+    template<typename Name>
+    static std::string
+    generate_forwarded(const FunctionInfo& function, Name find_name)
+    {
+        std::string ret;
+        for(std::size_t index = 1; index < function.parameters.size(); index += 1)
+        {
+            const auto name = find_name(index);
+            ret += ", " + (function.parameters[index].is_moved ? fmt::format("std::move({})", name) : name);
+        }
+        return ret;
+    }
+
+    /// The name of the function that returns the table with the functions for a struct
+    std::string
+    find_table(const InterfaceConversion& conversion)
+    {
+        const auto& interface = *conversion.type.pointer->type.structure;
+        const auto [found, was_added] = tables.try_emplace(std::pair{conversion.structure, &interface}, fmt::format("cz_table_{}", tables.size()));
+        if(was_added == false) { return found->second; }
+
+        const auto table = fmt::format("{}::cz_functions_{}", namespace_name(interface.module_name), struct_name(interface));
+        const auto functions = find_functions_in_interface(interface);
+        table_functions.indent = 1;
+        table_functions.line(fmt::format("static const {}* {}()", table, found->second));
+        table_functions.begin();
+        table_functions.line(fmt::format("static const {} functions =", table));
+        table_functions.begin();
+        for(std::size_t index = 0; index < functions.size(); index += 1)
+        {
+            const auto& function = *conversion.functions[index];
+            const auto object = fmt::format("(*reinterpret_cast<{}*>(cz_object)){}", type_name(type_from_struct(conversion.structure)), generate_path(conversion.structure->find_extended_path(function.structure)));
+            table_functions.line(fmt::format
+            (
+                "[]({}) -> {} {{ return {}::{}({}{}); }},", generate_table_parameters(*functions[index], true), type_name(function.return_type),
+                namespace_name(function.module_name), function_name(function), object, generate_forwarded(*functions[index], [](std::size_t x) { return fmt::format("cz_argument_{}", x); })
+            ));
+        }
+        table_functions.end(";");
+        table_functions.line("return &functions;");
+        table_functions.end();
+        return found->second;
+    }
+
     void
     generate_type(const StructInfo& x)
     {
+        if(x.interface != nullptr)
+        {
+            generate_function_table(x);
+            return;
+        }
         if(x.parent != nullptr)
         {
             out.line(fmt::format("namespace {}", variant_namespace(*x.parent)));
@@ -716,6 +915,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
                 generate_error(*x->structure->collection->error);
             }
+            else if(x->structure != nullptr && x->structure->interface != nullptr)
+            {
+                const auto functions = find_functions_in_interface(*x->structure);
+                const auto index = std::find(functions.begin(), functions.end(), x.get()) - functions.begin();
+                const auto arguments = generate_forwarded(*x, [&x](std::size_t parameter) { return cpp_name(x->parameters[parameter].name); });
+                out.line(fmt::format("return cz_this.functions->function_{}(cz_this.value{});", index, arguments));
+            }
             else if(x->cpp_code)
             {
                 for(std::size_t index = 0; index < x->type_arguments.size(); index += 1)
@@ -771,6 +977,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.end();
         }
 
+        if(table_functions.text.empty() == false)
+        {
+            out.text.insert(start, std::exchange(table_functions.text, {}) + "\n");
+        }
         const auto helpers = generate_pointer_functions("static") + (has_errors ? generate_error_function() : "");
         out.text.insert(start, helpers + (helpers.empty() || module.functions.empty() ? "" : "\n"));
         // what is after a call that always stops the program is unreachable if the call is inlined
@@ -882,7 +1092,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line("std::exit(EXIT_FAILURE);");
             ret.end();
         }
-        if(is_needed("cz_use"))
+        const auto needs_interface = is_needed("cz_use_interface");
+        const auto needs_use = is_needed("cz_use") || (needs_interface && dangling == DanglingPointers::stop && pointer_functions.insert("cz_use").second);
+        if(needs_use)
         {
             ret.line(fmt::format("[[noreturn]] {} void cz_dangling_pointer(const char* message)", linkage));
             ret.begin();
@@ -898,6 +1110,16 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line(fmt::format("template<typename T> {} T& cz_use(const std::weak_ptr<T>& pointer, const char* message)", linkage));
             ret.begin();
             ret.line("return cz_use(pointer.lock(), message);");
+            ret.end();
+        }
+        if(needs_interface)
+        {
+            const auto is_checked = dangling == DanglingPointers::stop;
+            ret.line(fmt::format("template<typename T> {} typename T::cz_interface cz_use_interface(const T& pointer{})", linkage, is_checked ? ", const char* message" : ""));
+            ret.begin();
+            // a view can't call something that changes the object, the checker has already checked that
+            ret.line("using Object = decltype(T::cz_interface::value);");
+            ret.line(fmt::format("return {{const_cast<Object>({}), pointer.functions}};", is_checked ? "&cz_use(pointer, message)" : "pointer.object()"));
             ret.end();
         }
         return std::move(ret.text);
@@ -1539,7 +1761,12 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         if(const auto decay = code->decays.find(x.uid.value); decay != code->decays.end())
         {
-            return dangling == DanglingPointers::stop ? fmt::format("{}({})", type_name(decay->second), value) : value + ".get()";
+            value = dangling == DanglingPointers::stop ? fmt::format("{}({})", type_name(decay->second), value) : value + ".get()";
+            if(code->interfaces.contains(x.uid.value) == false) { return value; }
+        }
+        if(const auto conversion = code->interfaces.find(x.uid.value); conversion != code->interfaces.end())
+        {
+            return fmt::format("{}({}, {}::{}())", type_name(conversion->second.type), value, namespace_name(name), find_table(conversion->second));
         }
         const auto found = code->conversions.find(x.uid.value);
         if(found == code->conversions.end())
@@ -1558,14 +1785,16 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     generate_pointee(const Expression& pointer)
     {
         const auto value = generate(pointer);
+        const auto is_interface = code->expression_types.at(pointer.uid.value).pointer->type.is_interface();
         if(dangling == DanglingPointers::ignore)
         {
+            if(is_interface) { return fmt::format("{}::cz_use_interface({})", namespace_name(name), value); }
             return fmt::format("(*{})", value);
         }
         const auto& offset = pointer.offset;
         const auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
         const auto message = describe_error(offset, fmt::format("What '{}' points to doesn't exist any more", source));
-        return fmt::format("{}::cz_use({}, {})", namespace_name(name), value, c_string_literal(message));
+        return fmt::format("{}::{}({}, {})", namespace_name(name), is_interface ? "cz_use_interface" : "cz_use", value, c_string_literal(message));
     }
 
     /// Does a new variable with the value own something?
@@ -2145,6 +2374,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         if(code->function_values.contains(x.uid.value)) { return generate_function_value(x); }
         const auto [object, structure] = generate_object(x);
+        if(structure->is_tuple) { return fmt::format("std::get<{}>({})", x.name, object); }
         return object + generate_path(structure->find_path(x.name));
     }
 

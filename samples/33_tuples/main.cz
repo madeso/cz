@@ -1,0 +1,61 @@
+from io import print;
+from memory import new, free;
+from array import Array;
+
+alias Entry = (string, int);
+
+func divide(value: int, by: int): (int, int)
+{
+    return (value ./ by, value % by);
+}
+
+func swap<A, B>(pair: (A, B)): (B, A)
+{
+    return (pair.1, pair.0);
+}
+
+proc double(mut value: int)
+{
+    value *= 2;
+}
+
+func open(name: string): (int&, string)
+{
+    return (new(1), "opened " + name);
+}
+
+proc main()
+{
+    let pair = (1, "one");
+    print(f"{pair.0} {pair.1}\n");
+
+    let (quotient, rest) = divide(17, by: 5);
+    print(f"{quotient} {rest}\n");
+    let (_, only_rest) = divide(9, by: 5);
+    print(f"{only_rest}\n");
+
+    let swapped = swap(pair);
+    print(f"{swapped.0} {swapped.1}\n");
+
+    var numbers = (1, 2);
+    numbers.0 = 10;
+    double(mut numbers.1);
+    var (left, right) = numbers;
+    left += right;
+    print(f"{numbers.0} {numbers.1} {left}\n");
+
+    let nested: (i32, (bool, Entry)) = (1, (true, ("deep", 3)));
+    print(f"{nested.1.1.0} {nested.1.1.1}\n");
+
+    let entries = Array<Entry> [("a", 1), ("b", 2)];
+    for(entries each entry)
+    {
+        let (name, count) = entry;
+        print(f"{name}={count}\n");
+    }
+
+    // the part that owns something has to be freed
+    let (handle, message) = open("door");
+    print(f"{message} {*handle}\n");
+    free(move handle);
+}

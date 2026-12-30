@@ -1,0 +1,6 @@
+square 16
+10 20
+total 44
+found red door
+0
+c

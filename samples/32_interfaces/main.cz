@@ -1,0 +1,74 @@
+from io import print;
+from memory import new, free;
+from array import Array;
+from shapes import Shape, Source, Square, area_of, last;
+
+struct Size
+{
+    width: int;
+    height: int;
+
+    func area(): int { return this.width * this.height; }
+}
+
+// nothing in shapes.cz knows about this one, and area is from the struct it extends
+struct Door #extend Size
+{
+    label: string;
+
+    func name(): string { return this.label; }
+    proc mut grow(by: int) { this.height += by; }
+    func clone(): Shape& { return new(Door{...this}); }
+}
+
+struct Letters
+{
+    func size(): int { return 3; }
+    func at(index: int): string { return index switch { case 0 => "a", case 1 => "b", default => "c" }; }
+}
+
+func find(shapes: Array<Shape&>, name: string): Shape*?
+{
+    for(shapes each shape)
+    {
+        if(shape.name() == name) { return shape; }
+    }
+    return null;
+}
+
+func make(is_square: bool): Shape&
+{
+    if(is_square) { return new(Square{width: 3}); }
+    return new(Door{width: 1, height: 2, label: "door"});
+}
+
+// a interface can be used like a trait too, then it is known what type it is
+func twice<T: Shape>(shape: T*): int
+{
+    return shape.area() * 2;
+}
+
+proc main()
+{
+    var square = make(true);
+    square.grow(1);
+    print(f"{square.name()} {square.area()}\n");
+
+    let door = new(Door{width: 2, height: 5, label: "red door"});
+    print(f"{area_of(door)} {twice(door)}\n");
+
+    let shapes = Array<Shape&> [square.clone(), move square, move door, make(false)];
+    var total = 0;
+    for(shapes each shape) { total += shape.area(); }
+    print(f"total {total}\n");
+
+    let found = find(shapes, name: "red door");
+    if(found != null) { print(f"found {found.name()}\n"); }
+    print(f"{find(shapes, name: "window")?.area() ?? 0}\n");
+
+    for(move shapes each shape) { free(move shape); }
+
+    let letters = new(Letters{});
+    print(last(letters #as Source<string>*) + "\n");
+    free(move letters);
+}

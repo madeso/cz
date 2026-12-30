@@ -47,7 +47,7 @@ If you only read one page, then these are the things that probably are different
 
 ## What is missing
 
-The largest things that don't exist yet are open enums, and reading from files or the console. None of the {{<link "ideas/_index.md">}} are implemented either.
+The largest thing that doesn't exist yet is reading from files or the console. None of the {{<link "ideas/_index.md">}} are implemented either.
 
 The folder `samples` in the repository has more and larger examples, and `syntax.bnf` has the whole grammar.
 

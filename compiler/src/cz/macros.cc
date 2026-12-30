@@ -855,6 +855,9 @@ struct MacroChecker
     {
         switch(type.kind)
         {
+        case TypeNameKind::tuple:
+            for(const auto& argument: type.arguments) { check_type(argument); }
+            break;
         case TypeNameKind::named:
             check_name(type.scope.empty() ? type.name : type.scope, type.offset);
             for(const auto& argument: type.arguments) { check_type(argument); }
@@ -1261,6 +1264,11 @@ struct Expander
             }
             function.result = copy_type(function.result, environment);
             ret.function = std::make_shared<FunctionTypeName>(std::move(function));
+            return ret;
+        }
+        if(environment.frame != nullptr && type.kind == TypeNameKind::tuple)
+        {
+            for(auto& argument: ret.arguments) { argument = copy_type(argument, environment); }
             return ret;
         }
         if(environment.frame == nullptr || type.kind != TypeNameKind::named)
@@ -2281,7 +2289,7 @@ struct Expander
             find_ignored(type.function->result, environment, names);
             return;
         }
-        add_ignored_name(type.scope.empty() ? type.name : type.scope, environment, names);
+        if(type.kind != TypeNameKind::tuple) { add_ignored_name(type.scope.empty() ? type.name : type.scope, environment, names); }
         for(const auto& argument: type.arguments) { find_ignored(argument, environment, names); }
     }
 

@@ -89,6 +89,12 @@ name_from_type(const Type& type)
     case TypeKind::structure:
         {
             const auto& x = *type.structure;
+            if(x.is_tuple)
+            {
+                std::string ret = "tuple";
+                for(const auto& argument: x.arguments) { ret += (ret == "tuple" ? "_of_" : "_and_") + name_from_type(argument); }
+                return ret;
+            }
             const auto scope = x.parent != nullptr ? name_from_type(type_from_union(x.parent)) : encode_name(x.module_name);
             return scope + "_" + encode_name(x.generated_name.empty() ? x.name : x.generated_name);
         }

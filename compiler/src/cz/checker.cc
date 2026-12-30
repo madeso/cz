@@ -362,6 +362,15 @@ struct GenericState
     std::unordered_map<const FunctionInfo*, GenericFunction*> generic_functions; // from the info in it
     std::vector<std::unique_ptr<PointerInfo>>* pointers;
     std::vector<std::unique_ptr<FunctionValueInfo>>* function_types;
+    std::vector<std::unique_ptr<StructInfo>>* tuples;
+
+    /// A interface can be used in the same places as a trait
+    struct Interface
+    {
+        TraitDeclaration declaration;
+        TraitInfo info;
+    };
+    std::unordered_map<const StructDeclaration*, std::unique_ptr<Interface>> interfaces;
     CheckListener* listener = nullptr; // null if there is none
 
     /// A function parameter that is used as a argument for another function
@@ -1060,7 +1069,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     tell_name(const std::string& name, const Offset& where, const Offset& declaration, bool is_member = false) const
     {
-        if(auto* listener = find_listener()) { listener->on_name(hide_macro_names(name), where, declaration, is_member); }
+        // the fields in a tuple aren't declared, and neither is the variable for `let (a, b) = tuple`
+        const auto is_from_tuple = name.starts_with('(') || (name.empty() == false && '0' <= name[0] && name[0] <= '9');
+        if(auto* listener = find_listener(); listener != nullptr && is_from_tuple == false) { listener->on_name(hide_macro_names(name), where, declaration, is_member); }
     }
 
     /// A type, function or anything else that isn't a variable or in something. Does nothing if there is no such name.
@@ -1746,16 +1757,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         for(const auto& x: module.structs)
         {
+            const auto* const kind = x.is_interface ? "interface" : "struct";
+            if(x.is_interface) { add_interface(x); }
             if(x.type_parameters.empty() == false)
             {
-                declare_generic("struct", x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, &x, nullptr});
+                declare_generic(kind, x.attributes, x.is_exported, GenericInfo{x.name, x.offset, this, &x, nullptr});
                 continue;
             }
             auto* info = add_struct(x.name, x.offset, nullptr);
             info->hint_variables = &x.hint_variables;
-                info->kind = x.kind;
+            info->kind = x.kind;
+            info->interface = x.is_interface ? &x : nullptr;
             declared_structs.emplace_back(info, &x);
-            if(declare_type("struct", x.name, x.offset, info, x.is_exported, check_attributes(x.attributes, x.kind != StructKind::regular)) == false)
+            if(declare_type(kind, x.name, x.offset, info, x.is_exported, check_attributes(x.attributes, x.kind != StructKind::regular)) == false)
             {
                 info->generated_name = new_type_name("struct", x.name);
             }
@@ -1880,7 +1894,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::size_t ret = 0;
         const auto add = [&](const std::string& name) { ret = std::max(ret, generic_state->outputs.at(name)->order); };
         if(type.strong != nullptr) { add(type.strong->module_name); }
-        if(type.structure != nullptr) { add(type.structure->module_name); }
+        if(type.structure != nullptr && type.structure->is_tuple)
+        {
+            for(const auto& argument: type.structure->arguments) { ret = std::max(ret, find_order(argument)); }
+        }
+        else if(type.structure != nullptr) { add(type.structure->module_name); }
         if(type.onion != nullptr) { add(type.onion->module_name); }
         if(type.enumeration != nullptr) { add(type.enumeration->module_name); }
         if(type.function != nullptr)
@@ -1935,6 +1953,26 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return type_from_function(types.back().get());
     }
 
+    const StructInfo*
+    make_tuple(const std::vector<Type>& types)
+    {
+        auto& tuples = *generic_state->tuples;
+        const auto found = std::find_if(tuples.begin(), tuples.end(), [&](const auto& x) { return x->arguments == types; });
+        if(found != tuples.end())
+        {
+            return found->get();
+        }
+        auto info = std::make_unique<StructInfo>(StructInfo{"", "", Offset{module.source, 0}, nullptr, "", {}});
+        info->is_tuple = true;
+        info->arguments = types;
+        for(const auto& type: types)
+        {
+            info->fields.emplace_back(FieldInfo{std::to_string(info->fields.size()), type, info->offset});
+        }
+        tuples.emplace_back(std::move(info));
+        return tuples.back().get();
+    }
+
     static const FunctionInfo*
     function_from_type(const Type& type)
     {
@@ -1984,7 +2022,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const std::function<void(const Type&)> add_type = [&](const Type& type)
         {
             if(type.pointer != nullptr) { add_type(type.pointer->type); }
-            if(type.structure != nullptr) { add(type.structure->module_name); }
+            if(type.structure != nullptr && type.structure->is_tuple)
+            {
+                for(const auto& argument: type.structure->arguments) { add_type(argument); }
+            }
+            else if(type.structure != nullptr) { add(type.structure->module_name); }
             if(type.onion != nullptr) { add(type.onion->module_name); }
             if(type.function != nullptr)
             {
@@ -2006,7 +2048,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         auto has_error = false;
         for(const auto& name: argument_names)
         {
-            arguments.emplace_back(resolve_type(name));
+            // `Ref<Shape>` is ok if it only has pointers to it
+            arguments.emplace_back(name.pointers.empty() ? resolve_type_without_pointers(name) : resolve_type(name));
             has_error = has_error || arguments.back().is_error();
         }
 
@@ -2087,6 +2130,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 info->arguments = arguments;
                 info->hint_variables = &declaration.hint_variables;
                 info->kind = declaration.kind;
+                info->interface = declaration.is_interface ? &declaration : nullptr;
                 info->is_nullish = is_declared_as_nullish(declaration);
                 for(const auto& function: declaration.functions)
                 {
@@ -2308,6 +2352,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             return false;
         }
+        if(type.kind == TypeNameKind::tuple)
+        {
+            return std::any_of(type.arguments.begin(), type.arguments.end(), [&](const TypeName& x) { return is_using_unknown(parameters, x, known); });
+        }
         if(type.kind != TypeNameKind::named)
         {
             // a new type each time it is resolved
@@ -2342,6 +2390,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             find_type_arguments(parameters, name.function->result, type.function->result, known);
             return;
         }
+        if(name.kind == TypeNameKind::tuple && type.kind == TypeKind::structure && type.structure->is_tuple)
+        {
+            for(std::size_t index = 0; index < std::min(name.arguments.size(), type.structure->arguments.size()); index += 1)
+            {
+                find_type_arguments(parameters, name.arguments[index], type.structure->arguments[index], known);
+            }
+            return;
+        }
         if(type.is_error() || type.kind == TypeKind::nothing || name.kind != TypeNameKind::named)
         {
             return;
@@ -2374,7 +2430,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return;
         }
         if(generic->definition != nullptr && generic->definition->is_strong == false
-            && (generic->definition->type.kind == TypeNameKind::named || generic->definition->type.kind == TypeNameKind::function))
+            && (generic->definition->type.kind == TypeNameKind::named || generic->definition->type.kind == TypeNameKind::function || generic->definition->type.kind == TypeNameKind::tuple))
         {
             // the type only knows what it is, and not that it is from a alias
             TypeArguments in_alias;
@@ -2488,6 +2544,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             owner.find_type_arguments(parameters, *return_type, *expected, cast_value == &x ? &suggested : &known);
         }
+        // `let a: Shape& = new(circle)` is a pointer to the circle that is converted, and not a new Shape
+        TypeArguments interfaces;
+        std::erase_if(known, [&interfaces](const auto& x)
+        {
+            if(x.second.is_interface()) { interfaces.insert(x); }
+            return x.second.is_interface();
+        });
 
         auto has_error = false;
         std::vector<std::size_t> order;
@@ -2540,6 +2603,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             has_error = owner.find_types_from_traits(parameters, x.offset, &known) == false || has_error;
         }
         known.insert(suggested.begin(), suggested.end());
+        known.insert(interfaces.begin(), interfaces.end());
         if(check_argument_traits(owner, name_of_generic, parameters, known, values, x.offset) == false)
         {
             return std::nullopt;
@@ -2646,11 +2710,44 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return std::any_of(parameters.begin(), parameters.end(), [](const TypeParameter& x) { return x.traits.empty() == false; });
     }
 
+    void
+    add_interface(const StructDeclaration& x)
+    {
+        auto declaration = TraitDeclaration{{}, x.is_exported, x.name, x.offset, x.functions, x.type_parameters};
+        auto added = std::make_unique<GenericState::Interface>(GenericState::Interface{std::move(declaration), TraitInfo{x.name, x.offset, this, nullptr}});
+        added->info.declaration = &added->declaration;
+        generic_state->interfaces.insert({&x, std::move(added)});
+    }
+
+    /// Returns null if it isn't the name of a interface
+    const TraitInfo*
+    find_interface(const std::string& name)
+    {
+        const auto* structure = find_symbol<StructInfo>(name);
+        const auto* generic = structure == nullptr ? find_symbol<GenericInfo>(name) : nullptr;
+        const auto* declaration = structure != nullptr ? structure->interface : generic != nullptr ? generic->structure : nullptr;
+        return declaration != nullptr && declaration->is_interface ? &generic_state->interfaces.at(declaration)->info : nullptr;
+    }
+
+    /// The functions that a struct needs to be used as the interface
+    UsedTrait
+    find_trait_of_interface(const StructInfo& interface) const
+    {
+        const auto& info = generic_state->interfaces.at(interface.interface)->info;
+        auto ret = UsedTrait{&info, {}, type_from_struct(&interface).to_string()};
+        for(std::size_t index = 0; index < interface.arguments.size(); index += 1)
+        {
+            ret.arguments.insert({info.declaration->type_parameters[index].name, interface.arguments[index]});
+        }
+        return ret;
+    }
+
     /// Reports a error and returns null if it can't be used
     const TraitInfo*
     find_trait(const TypeName& name)
     {
         const auto* info = find_symbol<TraitInfo>(name.name);
+        if(info == nullptr) { info = find_interface(name.name); }
         tell_symbol(name.name, name.offset);
         if(info == nullptr)
         {
@@ -2806,6 +2903,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(type.kind != TypeKind::structure)
         {
             const auto is_pointer = type.kind == TypeKind::pointer;
+            if(is_pointer && type.pointer->type.is_interface()) { return {{offset, "it is a pointer, and what it points to can't be used without one"}}; }
             return {{offset, is_pointer ? "it is a pointer, write * before the value to use what it points to" : "only structs have functions"}};
         }
 
@@ -2853,6 +2951,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(actual.is_this_mutable && expected.is_this_mutable == false)
             {
                 add(actual.offset, "can't be mut");
+            }
+            if(function->is_returning_reference())
+            {
+                add(actual.offset, fmt::format("returns a value that {} still owns", type.to_string()));
             }
 
             const std::size_t first_parameter = function->has_this() ? 1 : 0;
@@ -3298,7 +3400,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             else if(const auto* structure = find_symbol<StructInfo>(variant.name); structure != nullptr)
             {
                 tell_symbol(variant.name, variant.offset);
-                info->variants.emplace_back(structure);
+                if(structure->interface != nullptr) { report_interface_as_value(type_from_struct(structure), variant.offset); }
+                else { info->variants.emplace_back(structure); }
             }
             else if(find_symbol<TypedefInfo>(variant.name) != nullptr)
             {
@@ -3331,7 +3434,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 continue;
             }
             auto type = resolve_or_declare_type(field.type, field.name);
-            if(field.is_embedded && type.is_error() == false && type.kind != TypeKind::structure)
+            if(field.is_embedded && type.is_error() == false && (type.kind != TypeKind::structure || type.structure->is_tuple))
             {
                 reporter->error(field.offset, fmt::format("Only structs can be extended, but {} isn't a struct", type.to_string()));
                 type = {};
@@ -3568,7 +3671,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     Type
     resolve_type(const TypeName& type)
     {
-        return add_pointers(resolve_type_without_pointers(type), type.pointers);
+        const auto ret = resolve_type_without_pointers(type);
+        if(type.pointers.empty() && ret.is_interface())
+        {
+            report_interface_as_value(ret, type.offset);
+            return {};
+        }
+        return add_pointers(ret, type.pointers);
+    }
+
+    void
+    report_interface_as_value(const Type& type, const Offset& offset)
+    {
+        const auto name = type.to_string();
+        reporter->error(offset, fmt::format("{} is a interface, so it can only be used behind a pointer. Write {}& to own it or {}* to look at it", name, name, name));
     }
 
     Type
@@ -3595,6 +3711,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             const auto result_type = resolve_type(type.function->result);
             return has_error || result_type.is_error() ? Type{} : make_function_type(std::move(parameters), result_type);
+        }
+        if(type.kind == TypeNameKind::tuple)
+        {
+            std::vector<Type> types;
+            for(const auto& x: type.arguments) { types.emplace_back(resolve_type(x)); }
+            const auto has_error = std::any_of(types.begin(), types.end(), [](const Type& x) { return x.is_error(); });
+            return has_error ? Type{} : type_from_struct(make_tuple(types));
         }
         assert(type.kind == TypeNameKind::named);
         const auto& main_name = type.scope.empty() ? type.name : type.scope;
@@ -3825,6 +3948,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    /// Sort what a field contains, and returns false if that is something that isn't finished yet
+    bool
+    sort_field_type(const Type& type)
+    {
+        if(type.kind == TypeKind::onion) { return sort_type(type.onion); }
+        if(type.kind != TypeKind::structure) { return true; }
+        if(type.structure->is_tuple == false) { return sort_type(type.structure); }
+        auto is_ok = true;
+        for(const auto& argument: type.structure->arguments) { is_ok = sort_field_type(argument) && is_ok; }
+        return is_ok;
+    }
+
     /// returns false if the type contains itself
     bool
     sort_type(const TypeInfo& type)
@@ -3851,11 +3986,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             // the infos are owned by this checker, remove what closes a cycle so the type can be generated
             for(auto& field: const_cast<StructInfo*>(*structure)->fields)
             {
-                const auto is_field_ok =
-                    field.type.kind == TypeKind::structure ? sort_type(field.type.structure) :
-                    field.type.kind == TypeKind::onion ? sort_type(field.type.onion) :
-                    true;
-                if(is_field_ok == false)
+                if(sort_field_type(field.type) == false)
                 {
                     field.type = {};
                     is_ok = false;
@@ -4350,7 +4481,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             else
             {
                 structure->functions.emplace_back(MemberFunction{x.name, &x, info, x.offset});
-                if(is_unused == false && is_exported == false)
+                if(is_unused == false && is_exported == false && declaration.is_interface == false)
                 {
                     const auto kind = x.kind == FunctionKind::func ? "func" : "proc";
                     usage_from_member.emplace_back(info, add_usage(fmt::format("The {} '{}'", kind, function_to_string(*info)), x.offset));
@@ -4478,7 +4609,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
 
         resolve_hints(x, info);
-        if(structure == nullptr || structure->is_placeholder == false)
+        if(structure == nullptr || (structure->is_placeholder == false && structure->interface == nullptr))
         {
             check_cpp_attribute(x, info);
         }
@@ -5366,7 +5497,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     continue;
                 }
                 const auto* argument = find_argument(x, object, comparison.parameter);
-                const auto is_copy = argument == nullptr || code->conversions.contains(argument->uid.value);
+                const auto is_copy = argument == nullptr || is_converted(*argument);
                 const auto place = is_copy ? std::nullopt : find_place(skip_casts(*argument));
                 if(place)
                 {
@@ -7187,6 +7318,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    /// Is it a new value, that is made from the one in the expression?
+    bool
+    is_converted(const Expression& expression) const
+    {
+        return code->conversions.contains(expression.uid.value) || code->interfaces.contains(expression.uid.value);
+    }
+
     /// Use a struct as a union. Returns false if it isn't a variant.
     bool
     add_variant_conversion(const Expression& expression, const Type& type, const Type& expected)
@@ -7209,11 +7347,99 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     bool
     add_pointer_conversion(const Expression& expression, const Type& type, const Type& expected)
     {
+        if(add_interface_conversion(expression, type, expected))
+        {
+            return true;
+        }
         const auto is_decaying = type.can_decay_to(expected);
         if(type.is_same_pointer(expected) == false && is_decaying == false)
         {
             return false;
         }
+        check_could_be_null(expression, type, expected);
+        if(is_decaying)
+        {
+            // something else has to own it
+            check_not_lost(expression);
+            code->decays.insert({expression.uid.value, expected});
+        }
+        return true;
+    }
+
+    /// Use a pointer to a struct as a pointer to a interface. Returns false if it isn't that.
+    bool
+    add_interface_conversion(const Expression& expression, const Type& type, const Type& expected)
+    {
+        if(type.kind != TypeKind::pointer || expected.kind != TypeKind::pointer || type.strong != nullptr || expected.strong != nullptr)
+        {
+            return false;
+        }
+        const auto& from = type.pointer->type;
+        const auto& to = expected.pointer->type;
+        const auto is_owning = expected.pointer->is_owning;
+        if(to.is_interface() == false || from.kind != TypeKind::structure || from.is_interface() || (is_owning && type.pointer->is_owning == false))
+        {
+            return false;
+        }
+
+        const auto message = fmt::format("Can't use {} as {}", type.to_string(), expected.to_string());
+        const auto problems = find_trait_problems(from, find_trait_of_interface(*to.structure), expression.offset);
+        if(report_trait_problems(expression.offset, fmt::format("{}, since {} doesn't satisfy {}", message, from.to_string(), to.to_string()), problems) == false)
+        {
+            // it isn't copied, so don't report that too
+            if(is_owning == false) { code->decays.insert({expression.uid.value, expected}); }
+            return true;
+        }
+        if(is_owning && from.is_owner())
+        {
+            reporter->error(expression.offset, fmt::format("{}, since {} could own something", message, from.to_string()));
+            reporter->note(expression.offset, fmt::format("what it owns has to be freed first, and that isn't possible with a {}. Use a {}* and keep the owner", expected.to_string(), to.to_string()));
+            return true;
+        }
+
+        check_could_be_null(expression, type, expected);
+        if(type.pointer->is_owning && is_owning == false)
+        {
+            check_not_lost(expression);
+            code->decays.insert({expression.uid.value, make_pointer(from, false, type.is_nullable())});
+        }
+
+        auto conversion = InterfaceConversion{from.structure, expected, {}};
+        for(const auto& member: to.structure->functions)
+        {
+            const auto* called = get_function(FoundFunction{{}, to.structure, &member});
+            const auto* function = get_function(find_same_function(*from.structure, *member.declaration));
+            const auto has_error = [](const FunctionInfo& x)
+            {
+                return x.return_type.is_error() || std::any_of(x.parameters.begin(), x.parameters.end(), [](const ParameterInfo& parameter) { return parameter.type.is_error(); });
+            };
+            if(called == nullptr || function == nullptr || has_error(*called) || has_error(*function))
+            {
+                mark_as_dependent(expression);
+                return true;
+            }
+            // calling the one in the interface could call any of these, so a func can only do that if none of them affects more than its arguments
+            auto& calls = const_cast<FunctionInfo*>(called)->calls;
+            if(std::none_of(calls.begin(), calls.end(), [function](const CallSite& x) { return x.callee == function; }))
+            {
+                calls.emplace_back(CallSite{function, expression.offset, std::nullopt});
+            }
+            for(std::size_t index = 0; index < called->parameters.size(); index += 1)
+            {
+                if(called->parameters[index].type.kind == TypeKind::function)
+                {
+                    generic_state->passed_functions.emplace_back(GenericState::PassedFunction{called, index, function, index, expression.offset});
+                }
+            }
+            conversion.functions.emplace_back(function);
+        }
+        code->interfaces.insert_or_assign(expression.uid.value, std::move(conversion));
+        return true;
+    }
+
+    void
+    check_could_be_null(const Expression& expression, const Type& type, const Type& expected)
+    {
         if(expected.is_nullable() == false && is_not_null(expression) == false)
         {
             const auto* x = &skip_casts(expression);
@@ -7230,13 +7456,6 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     : fmt::format("Expected {} but this {} could be null, store it in a variable and check it first", expected.to_string(), type.to_string())
             );
         }
-        if(is_decaying)
-        {
-            // something else has to own it
-            check_not_lost(expression);
-            code->decays.insert({expression.uid.value, expected});
-        }
-        return true;
     }
 
     void
@@ -7274,7 +7493,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto find_declaration = [](const Type& x) -> const Offset*
         {
             if(x.strong != nullptr) { return &x.strong->offset; }
-            if(x.kind == TypeKind::structure) { return &x.structure->offset; }
+            if(x.kind == TypeKind::structure) { return x.structure->is_tuple ? nullptr : &x.structure->offset; }
             if(x.kind == TypeKind::onion) { return &x.onion->offset; }
             if(x.kind == TypeKind::enumeration) { return &x.enumeration->offset; }
             return nullptr;
@@ -7648,6 +7867,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         check_not_lost(*x.value);
         const auto pointee = check_pointer(*x.value, type);
+        if(pointee.is_interface())
+        {
+            reporter->error(x.offset, fmt::format("What a {} points to can't be used directly, since it could be any struct. Its functions can be called without *", type.to_string()));
+            return {};
+        }
         add_outcome_of_place(x, pointee);
         return pointee;
     }
@@ -7744,7 +7968,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(type.is_error() || target.is_error() || type.underlying() == target.underlying()
             || add_variant_conversion(*x.value, type, target) || add_pointer_conversion(*x.value, type, target))
         {
-            if(code->conversions.contains(x.value->uid.value))
+            if(is_converted(*x.value))
             {
                 check_not_copied(*x.value);
             }
@@ -7780,7 +8004,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         while(x->get_type() == ExpressionType::as_expression)
         {
             const auto& value = *static_cast<const AsExpression*>(x)->value;
-            if(code->conversions.contains(value.uid.value) || code->decays.contains(value.uid.value))
+            if(is_converted(value) || code->decays.contains(value.uid.value))
             {
                 // the conversion is a copy
                 break;
@@ -9340,10 +9564,50 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    /// `(a, b)`
+    Type
+    check_tuple(const StructLiteralExpression& x, const std::optional<Type>& expected)
+    {
+        const auto is_tuple = expected && expected->kind == TypeKind::structure && expected->structure->is_tuple && expected->structure->fields.size() == x.fields.size();
+        const auto* const wanted = is_tuple ? expected->structure : nullptr;
+        const auto unknown = expected && expected->is_error() ? expected : std::nullopt;
+        std::vector<Type> types;
+        std::vector<OrderedValue> values;
+        for(std::size_t index = 0; index < x.fields.size(); index += 1)
+        {
+            const auto& value = *x.fields[index].value;
+            values.emplace_back(OrderedValue{&value, false});
+            if(wanted != nullptr)
+            {
+                check_stored(value, wanted->fields[index].type);
+                continue;
+            }
+            types.emplace_back(check(value, unknown));
+            if(types.back().kind == TypeKind::nothing)
+            {
+                reporter->error(value.offset, "This doesn't return a value");
+                types.back() = {};
+            }
+            check_not_copied(value);
+        }
+        find_changed_values(values);
+        if(std::any_of(types.begin(), types.end(), [](const Type& type) { return type.is_error(); }))
+        {
+            return {};
+        }
+        const auto* const structure = wanted != nullptr ? wanted : make_tuple(types);
+        code->struct_literals.insert({x.uid.value, structure});
+        return wanted != nullptr ? *expected : type_from_struct(structure);
+    }
+
     Type
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
         const auto expected = expected_type;
+        if(x.type && x.type->kind == TypeNameKind::tuple)
+        {
+            return check_tuple(x, expected);
+        }
         const auto is_empty = x.fields.empty() && x.spread == nullptr;
         auto* const generic = x.type ? find_generic_without_arguments(*x.type) : nullptr;
         const auto* const generic_structure = generic != nullptr ? find_generic_structure(*generic) : nullptr;
@@ -9370,6 +9634,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
         const auto* structure = type.kind == TypeKind::structure ? type.structure : nullptr;
+        if(structure != nullptr && structure->is_tuple)
+        {
+            reporter->error(x.offset, fmt::format("{} is a tuple, write the values as (value, value)", type.to_string()));
+            if(x.spread) { check(*x.spread, std::nullopt); }
+            for(const auto& field: x.fields) { check(*field.value, std::nullopt); }
+            return {};
+        }
         if(structure != nullptr && structure->is_placeholder)
         {
             reporter->error(x.offset, fmt::format("{} could be any type with the traits, so it isn't known what fields it has", type.to_string()));
@@ -9589,7 +9860,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 check_convertible(value, parameter.type);
                 if(parameter.is_moved == false) { pass_function(value, *function, first_parameter + index, name, &references); }
                 const auto is_early = early_arguments.contains(value.uid.value);
-                if(parameter.is_moved ? is_early == false : code->conversions.contains(value.uid.value))
+                if(parameter.is_moved ? is_early == false : is_converted(value))
                 {
                     check_not_copied(value);
                 }
@@ -9604,7 +9875,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 add_value(value, first_parameter + index);
 
                 const auto is_copy = parameter.is_moved || parameter.type.is_passed_by_value()
-                    || code->conversions.contains(value.uid.value) || code->decays.contains(value.uid.value);
+                    || is_converted(value) || code->decays.contains(value.uid.value);
                 if(auto place = find_place(skip_casts(value)); place && is_copy == false)
                 {
                     references.emplace_back(Reference{std::move(*place), false, value.offset, value.uid.value, parameter.type});
@@ -9681,12 +9952,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 continue;
             }
-            if(reference.type.is_owner())
+            if(reference.type.is_owner() || reference.type.is_interface())
             {
                 reporter->error
                 (
                     reference.offset,
-                    fmt::format("'{}' could change or free this while it is used, and it can't be copied since {} could own something", name, reference.type.to_string())
+                    fmt::format("'{}' could change or free this while it is used, and it can't be copied since {} {}", name, reference.type.to_string(),
+                        reference.type.is_interface() ? "is a interface" : "could own something")
                 );
                 continue;
             }
@@ -11021,7 +11293,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 reporter->note(problem.offset, problem.message);
             }
             explain_placeholder(type, container.offset);
-            if(type.kind == TypeKind::pointer && type.pointer->type.kind == TypeKind::structure)
+            if(type.kind == TypeKind::pointer && type.pointer->type.kind == TypeKind::structure && type.pointer->type.is_interface() == false)
             {
                 reporter->note(container.offset, fmt::format("write *{} to use what it points to", source_of(container)));
             }
@@ -11332,7 +11604,19 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     on_var_statement(const VarStatement& x) override
     {
         if(x.kind != VariableKind::const_variable) { allow_return(*x.initializer); }
-        const auto type = check_initializer(x);
+        auto type = check_initializer(x);
+        if(x.name.starts_with('('))
+        {
+            // from `let (a, b) = value`
+            const auto count = static_cast<std::size_t>(std::count(x.name.begin(), x.name.end(), ',')) + 1;
+            const auto is_tuple = type.kind == TypeKind::structure && type.structure->is_tuple;
+            if(type.is_error() == false && (is_tuple == false || type.structure->fields.size() != count))
+            {
+                reporter->error(x.name_offset, fmt::format("Expected a tuple with {} values but found {}", count, type.to_string()));
+                if(is_tuple) { reporter->note(x.name_offset, "use _ for the values that aren't needed"); }
+                type = {};
+            }
+        }
         const auto kind =
             x.kind == VariableKind::var_variable ? LocalKind::var_variable :
             x.kind == VariableKind::let_variable ? LocalKind::let_variable :
@@ -12211,6 +12495,7 @@ check_program(const Program& program, ErrorHandler* program_errors, const Sugges
     GenericState generic_state;
     generic_state.pointers = &result.pointers;
     generic_state.function_types = &result.function_types;
+    generic_state.tuples = &result.tuples;
     generic_state.listener = listener;
 
     result.placeholders = std::make_unique<CheckedModule>();

@@ -141,6 +141,32 @@ proc anonymous()
 
 `#auto` uses the type of what is returned. Structs, unions and other types can also be declared inside of a function. See {{<link "Functions may return anonymous structs.md">}}.
 
+## Tuples
+
+A few values together, when names wouldn't add anything:
+
+```c
+func divide(value: int, by: int): (int, int)
+{
+    return (value ./ by, value % by);
+}
+
+proc tuples()
+{
+    var both = divide(17, by: 5);
+    both.0 += 1;
+    print(f"{both.0} {both.1}\n"); // 4 2
+
+    let (quotient, rest) = divide(17, by: 5);
+    let (_, only_rest) = divide(9, by: 5); // _ for the ones that aren't needed
+    print(f"{quotient} {rest} {only_rest}\n");
+
+    let (a, b, c) = both; // error: there are only two
+}
+```
+
+See {{<link "tuples.md">}}.
+
 ## Unions
 
 A `enum union` is one of its variants, like a enum in rust or a tagged union. A variant is either a struct that already exists or one that is declared in the union:

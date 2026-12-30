@@ -38,7 +38,7 @@ struct PlaceRange
 
 enum class NameKind
 {
-    structure, onion, enumeration, alias, trait, constant, function, method, macro,
+    structure, interface, onion, enumeration, alias, trait, constant, function, method, macro,
     field, variant, enum_value, hint_variable, parameter, type_parameter, variable
 };
 

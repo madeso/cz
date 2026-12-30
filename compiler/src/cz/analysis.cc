@@ -299,7 +299,7 @@ struct DeclarationFinder
         };
         for(const auto& x: structs)
         {
-            add_type(NameKind::structure, x, RangeKind::block, struct_to_source(x));
+            add_type(x.is_interface ? NameKind::interface : NameKind::structure, x, RangeKind::block, struct_to_source(x));
             add_fields(x.fields, x.name);
             for(const auto& function: x.functions) { add_function(function, NameKind::method, x.name); }
             for(const auto& hint: x.hint_variables) { add(NameKind::hint_variable, hint.name, hint.offset, RangeKind::item, x.name, hint.name); }

@@ -58,7 +58,7 @@ Things that don't exist:
 
 - Fields, operators, state hints and default implementations in a trait, and traits that need other traits.
 - Something like `impl` in rust, to give a trait to a type from someone else.
-- A type that could be anything with a trait, like `dyn` in rust. That is a open enum, see {{<link "Support both open and closed enum structures.md">}}.
+- A type that could be anything with a trait, like `dyn` in rust. That is a `interface`, which also can be used as a trait. See {{<link "Support both open and closed enum structures.md">}}.
 
 ### See also
 * {{<link "generic types.md">}}

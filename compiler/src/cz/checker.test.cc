@@ -3116,3 +3116,121 @@ TEST_CASE("checker assert", "[checker]")
         CHECK(StringEq(check(code), errors));
     }
 }
+
+/// Also has the modules for pointers and printing
+static CheckOutput
+check_with_modules(const std::string& code)
+{
+    return check_files
+    ({
+        {"memory.cz", "[cpp(code: \"\")] export func new<T>(move value: T): T&; [cpp(code: \"\")] export func free<T>([owns_nothing] move pointer: T&?);"},
+        {"io.cz", "[cpp(code: \"\")] export proc print(text: string);"},
+        {"main.cz", code}
+    });
+}
+
+
+TEST_CASE("checker interfaces", "[checker]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_with_modules
+        (
+            "from memory import new, free; interface Shape { func area(): int; proc mut grow(by: int); } struct Square { w: int; func area(): int { return this.w; } proc mut grow(by: int) { this.w += by; } }\n"
+            "interface Source<T> { func at(i: int): T; } struct Ints { func at(i: int): int { return i; } } struct Owner { p: int&; func area(): int { return 1; } proc mut grow(by: int) { *this.p = by; } }\n" + code
+        ).errors;
+    };
+    const std::string ok[] =
+    {
+        "proc main() { var a: Shape& = new(Square{w: 1}); a.grow(1); let b: Shape* = a; _ = b.area(); free(move a); }",
+        "func area(s: Shape*): int { return s.area(); } proc main() { let a = new(Square{w: 1}); _ = area(a); let b: Square* = a; _ = area(b); free(move a); }",
+        "struct A: Shape { func area(): int { return 1; } proc mut grow(by: int) { _ = by; } } proc main() { let a: Shape&? = new(A{}); let b: Shape*? = a; _ = b?.area() ?? 0; free(move a); }",
+        // a view doesn't have to free anything
+        "proc main() { let a = new(Owner{p: new(1)}); let b: Shape* = a; _ = b.area(); free(move a.p); free(move a); }",
+        "struct A #extend Square { x: int; } proc main() { let a: Shape& = new(A{w: 1, x: 2}); free(move a); }",
+        // the same as a trait
+        "func f<T: Shape>(s: T*): int { return s.area(); } proc main() { let a: Shape& = new(Square{w: 1}); let b = new(Square{w: 1}); _ = f(a) + f(b); free(move a); free(move b); }",
+        "func f<T>(s: Source<T>*): T { return s.at(1); } proc main() { let a = new(Ints{}); let b: Source<int>* = a; _ = f(b) + 1; free(move a); }",
+        "interface A { func b(): B&; } interface B { func a(): A&; } struct C { func a(): A& { return new(C{}); } func b(): B& { return new(C{}); } } proc main() { let a: A& = new(C{}); let b = a.b(); free(move a); free(move b); }",
+        // a func can create something with a proc that it can't call
+        "from io import print; interface A { proc a(); } struct B { proc a() { print(\"\"); } } func f(): A& { return new(B{}); } proc main() { let a = f(); a.a(); free(move a); }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), std::vector<std::string>{}));
+    }
+    const Wrong wrong =
+    {
+        // only behind pointers
+        {"func f(s: Shape): Shape { return s; } proc main() { let a = Shape{}; }", {"main.cz:3:19 Shape is a interface, so it can only be used behind a pointer. Write Shape& to own it or Shape* to look at it", "main.cz:3:11 Shape is a interface, so it can only be used behind a pointer. Write Shape& to own it or Shape* to look at it", "main.cz:3:61 Shape is a interface, so it can only be used behind a pointer. Write Shape& to own it or Shape* to look at it"}},
+        {"enum union U { Shape } struct A #extend Shape { b: Shape; } proc main() { }", {"main.cz:3:16 Shape is a interface, so it can only be used behind a pointer. Write Shape& to own it or Shape* to look at it", "main.cz:3:41 Shape is a interface, so it can only be used behind a pointer. Write Shape& to own it or Shape* to look at it", "main.cz:3:52 Shape is a interface, so it can only be used behind a pointer. Write Shape& to own it or Shape* to look at it"}},
+        {"proc f(s: Shape*) { let a = *s; } proc main() { }", {"main.cz:3:29 What a Shape* points to can't be used directly, since it could be any struct. Its functions can be called without *"}},
+        // what is missing
+        {"proc main() { let a: Shape& = new(Ints{}); free(move a); }", {"main.cz:3:31 Can't use Ints& as Shape&, since Ints doesn't satisfy Shape", "main.cz:1:54 note: there is no func 'area()'", "main.cz:1:76 note: there is no proc 'grow(_:)'"}},
+        {"struct A: Shape { func area(): string { return \"\"; } } proc main() { }", {"main.cz:3:11 A doesn't satisfy Shape", "main.cz:3:24 note: 'area()' needs to return i64, but it returns string", "main.cz:1:76 note: there is no proc 'grow(_:)'"}},
+        {"proc main() { let a = new(Ints{}); let b: Source<string>* = a; free(move a); }", {"main.cz:3:61 Can't use Ints& as Source<string>*, since Ints doesn't satisfy Source<string>", "main.cz:2:64 note: 'at(_:)' needs to return string, but it returns i64"}},
+        {"proc main() { let a: Shape& = new(1); free(move a); }", {"main.cz:3:31 Expected Shape& but found i64&"}},
+        // ownership
+        {"proc main() { let a: Shape& = new(Owner{p: new(1)}); free(move a); }", {"main.cz:3:31 Can't use Owner& as Shape&, since Owner could own something", "main.cz:3:31 note: what it owns has to be freed first, and that isn't possible with a Shape&. Use a Shape* and keep the owner"}},
+        {"proc main() { let a = new(Square{w: 1}); let b: Shape& = a; free(move a); free(move b); }", {"main.cz:3:58 'a' can't be copied, since Square& could own something", "main.cz:3:58 note: write move a to give it away, or use the type Square* to only look at it"}},
+        {"func f(s: Shape&): int { return s.area(); } proc main() { let a = new(Square{w: 1}); _ = f(a); free(move a); }", {"main.cz:3:92 'a' can't be copied, since Square& could own something", "main.cz:3:92 note: write move a to give it away, or use the type Square* to only look at it"}},
+        {"proc f(mut s: Shape&) { s.grow(1); } proc main() { var a = new(Square{w: 1}); f(mut a); free(move a); }", {"main.cz:3:85 Expected Shape& but found Square&"}},
+        {"proc main() { let a: Shape& = new(Square{w: 1}); }", {"main.cz:3:19 'a' could still own something at the end of its scope, move or free it first"}},
+        {"proc main() { let a: Square&? = null; let b: Shape* = a; free(move a); }", {"main.cz:3:55 Expected Shape* but 'a' could be null, check that a != null first"}},
+        // it could be any struct
+        {"proc main() { let a: Shape& = new(Square{w: 1}); let b: Square& = move a; let c = b.w; free(move b); }", {"main.cz:3:67 Expected Square& but found Shape&"}},
+        {"proc f(s: Shape*) { let a = s.w; switch(s) { default: break; } } proc main() { }", {"main.cz:3:31 There is no field named 'w' in Shape"}},
+        // a func can't call it if one of the structs does something else
+        {"from io import print; interface A { proc a(); } struct B { proc a() { print(\"\"); } } func f(a: A*) { a.a(); } proc main() { let b = new(B{}); f(b); free(move b); }", {"main.cz:3:102 func 'f' can't call proc 'A.a', since it affects more than its arguments", "main.cz:3:42 note: 'A.a' calls 'B.a'", "main.cz:3:65 note: 'B.a' calls 'print'"}},
+        // the function could be kept by one of them
+        {"interface A { proc run(f: () => int); } struct B { proc run(f: () => int) { let g = f; _ = g(); } } proc main() { let x = 1; let a: A& = new(B{}); a.run([&x]() => x); free(move a); }", {"main.cz:3:156 'A.run' could keep the function, so it can't refer to 'x'", "main.cz:3:85 note: it is used for something else than calling it here"}},
+        // it could be freed while it is used
+        {"interface A { proc eat(move a: A&); } struct B { proc eat(move a: A&) { free(move a); } } proc main() { let a: A& = new(B{}); let b: A* = a; b.eat(move a); }", {"main.cz:3:142 'eat' could change or free this while it is used, and it can't be copied since A is a interface"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), errors));
+    }
+    CHECK(StringEq(check_files({{"main.cz", "interface A { func a(); func b(); } struct B { func a() { } func c() { } } func f(a: A*) { a.a(); } func main() { }"}}).warnings, {"main.cz:1:44 The struct 'B' is never used", "main.cz:1:53 The func 'B.a' is never used", "main.cz:1:66 The func 'B.c' is never used", "main.cz:1:81 The func 'f' is never used"}));
+}
+
+
+TEST_CASE("checker tuples", "[checker]")
+{
+    const std::string ok[] =
+    {
+        "func main() { let a = (1, \"a\"); let b: string = a.1; let (c, d) = a; _ = b == d && c == a.0; }",
+        "func f(): (int, (bool, string)) { return (1, (true, \"\")); } func main() { let (_, a) = f(); let (b, _) = a; _ = b; _ = f().1.1; }",
+        "func swap<A, B>(p: (A, B)): (B, A) { return (p.1, p.0); } func main() { let (a, b) = swap((1, \"\")); _ = a + \"b\"; _ = b + 1; }",
+        "alias P<T> = (T, T); func first<T>(p: P<T>): T { return p.0; } func main() { let a: P<int> = (1, 2); _ = first(a) + first((3, 4)); }",
+        "proc add(mut a: int) { a += 1; } func main() { var a = (1, 2); a.0 = 2; add(mut a.1); var (b, c) = a; b += c; _ = b; }",
+        "func main() { let a: (i8, f64, int*?) = (1, 2, null); _ = a; let b: (int, int) = #undefined; _ = b; const c = (1, 2); _ = c.0; }",
+        "from memory import new, free; func f(): (int&, int) { return (new(1), 2); } func main() { let (a, b) = f(); _ = b; free(move a); let c = f(); free(move c.0); }",
+        "struct A { n: (int, A*?); } func main() { let a = A{n: (1, null)}; if(a.n.1 != null) { _ = a.n.1.n.0; } }",
+        "enum union U { A { x: int }, B {} } func main() { let a: (U, int) = (.A{x: 1}, 2); _ = a; }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_with_modules(code).errors, std::vector<std::string>{}));
+    }
+    const Wrong wrong =
+    {
+        {"func main() { let a = (1, 2); a.0 = 1; let b = a.2; let c = a.x; }", {"main.cz:1:31 Can't change 'a', it is declared with let", "main.cz:1:50 There is no field named '2' in (i64, i64)", "main.cz:1:63 There is no field named 'x' in (i64, i64)"}},
+        {"func main() { let a: (int, string) = (1, 2); let b: (int, int) = (1, 2, 3); let c: (int, int) = {}; }", {"main.cz:1:42 Expected string but found i64", "main.cz:1:66 Expected (i64, i64) but found (i64, i64, i64)", "main.cz:1:97 (i64, i64) is a tuple, write the values as (value, value)"}},
+        {"func main() { let (a, b, c) = (1, 2); let (d, e) = 1; _ = a; }", {"main.cz:1:19 Expected a tuple with 3 values but found (i64, i64)", "main.cz:1:19 note: use _ for the values that aren't needed", "main.cz:1:43 Expected a tuple with 2 values but found i64"}},
+        {"func main() { let (a, b) = (1, 2); let (b, c) = (1, 2); }", {"main.cz:1:41 There is already a variable named 'b'", "main.cz:1:23 note: declared here"}},
+        {"func f() { } func main() { let a = (1, null); let b = (f(), 1); }", {"main.cz:1:40 It isn't known what type this null has", "main.cz:1:56 This doesn't return a value"}},
+        {"from memory import new, free; func main() { let a = new(1); let b = (a, 1); let c = (move a, 1); let d = c; }", {"main.cz:1:70 'a' can't be copied, since i64& could own something", "main.cz:1:70 note: write move a to give it away, or use the type i64* to only look at it", "main.cz:1:106 'c' can't be copied, since (i64&, i64) could own something", "main.cz:1:106 note: write move c to give it away"}},
+        {"from memory import new; func main() { let (a, _) = (1, new(2)); _ = a; }", {"main.cz:1:43 '(a, _).1' could still own something at the end of its scope, move or free it first"}},
+        {"struct A { b: (A, int); } struct B #extend (int, int) {} func main() { }", {"main.cz:1:44 Only structs can be extended, but (i64, i64) isn't a struct", "main.cz:1:8 'A' contains itself"}},
+        {"struct A<T> { v: T; } func main() { let a = A<(int, string)>{v: (1, 2)}; _ = a; }", {"main.cz:1:69 Expected string but found i64"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_with_modules(code).errors, errors));
+    }
+}

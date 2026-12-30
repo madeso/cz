@@ -176,7 +176,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
         {
             children.emplace_back(print_function(function));
         }
-        return with_documentation(x.documentation, print_declaration("struct", x.attributes, x.is_exported, children));
+        return with_documentation(x.documentation, print_declaration(x.is_interface ? "interface" : "struct", x.attributes, x.is_exported, children));
     }
 
     std::string
@@ -292,6 +292,7 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             }
         case TypeNameKind::automatic: return "#auto";
         case TypeNameKind::nothing: return "void";
+        case TypeNameKind::tuple: return parenthesize("tuple", arguments);
         case TypeNameKind::function:
             {
                 std::vector<std::string> parameters;
@@ -883,6 +884,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     on_structliteral_expression(const StructLiteralExpression& x) override
     {
+        if(x.type && x.type->kind == TypeNameKind::tuple)
+        {
+            std::vector<std::string> values;
+            for(const auto& field: x.fields) { values.emplace_back(field.value->accept(this)); }
+            return parenthesize("tuple", values);
+        }
         std::vector<std::string> children = {x.type ? type_to_string(*x.type) : "_"};
         if(x.spread)
         {

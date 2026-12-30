@@ -553,3 +553,21 @@ TEST_CASE("language server names the new code", "[language_server]")
     REQUIRE(answer.items().size() == 2);
     CHECK(answer.items()[0]["command"].to_string() == R"({"title":"Rename","command":"cz.renameAt","arguments":["file:///c%3A/test/main.cz",{"line":0,"character":26}]})");
 }
+
+TEST_CASE("language server interfaces and tuples", "[language_server]")
+{
+    const std::string start = "interface Shape { func area(): int; } struct Dot { x: int; func area(): int { return this.x; } }\n";
+    CHECK(StringEq(complete(start + "func f(s: Shape*): int { return s.|; }"), {"area()"}));
+    CHECK(StringEq(complete(start + "func f(s: S|) {}"), {"Dot", "Shape"}));
+    CHECK(StringEq(complete(start + "struct A: | {}"), {"Shape"}));
+    CHECK(StringEq(complete("func main() { let a = (1, \"\"); let b = a.|; }"), {"0", "1"}));
+    CHECK(StringEq(complete("func main() { let (first, second) = (1, \"\"); let b = |; }"), {"first", "main()", "second"}));
+    CHECK(StringEq(hover(start + "func f(s: Sha|pe*) {}"), {"```cz\ninterface Shape\n{\n    func area(): int;\n}\n```"}));
+    CHECK(StringEq(hover("func main() { let (a, b|) = (1, (2, \"\")); }"), {"```cz\nb: (i64, string)\n```"}));
+    CHECK(has_completion("|", "interface"));
+
+    // only what has the function because of the interface
+    const Files files = {{"main.cz", start + "proc g(move a: Dot&) { let s: Shape* = a; let b = s.ar|ea(); } struct Other { func area(): int { return 1; } }"}};
+    CHECK(StringEq(rename(files, "size"), {"interface Shape { func size(): int; } struct Dot { x: int; func size(): int { return this.x; } }\nproc g(move a: Dot&) { let s: Shape* = a; let b = s.size(); } struct Other { func area(): int { return 1; } }"}));
+    CHECK(StringEq(rename({{"main.cz", "func main() { let (a|, b) = (1, 2); let c = a + b; let (d, e) = (a, c); }"}}, "x"), {"func main() { let (x, b) = (1, 2); let c = x + b; let (d, e) = (x, c); }"}));
+}
