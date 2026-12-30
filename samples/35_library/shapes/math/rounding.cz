@@ -1,0 +1,5 @@
+// implemented in C++, in round.cc
+export func rounded(value: f64): int;
+#attribute [cpp(include: "\"round.h\"", code: "return sample::round(value);")]
+
+#test "rounded" { #check rounded(#generate(2.6, 3.4)) == 3; }

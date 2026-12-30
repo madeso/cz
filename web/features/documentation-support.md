@@ -75,7 +75,7 @@ Since the compiler knows about it, it can also find mistakes:
 
 - The parameters in `#param` have to exist, `#return` needs a function that returns something, and the name in a `#see` has to be declared or imported.
 - A unknown tag is a error.
-- The code in a `#example` has the regular syntax. `cz_compiler --examples` makes a program that runs all of the examples in a file, so an example that isn't correct any more is found by compiling and running it.
+- The code in a `#example` has the regular syntax. `cz_compiler --tests` makes a program that runs all of the examples together with the {{<link "built in test framework.md">}}, so an example that isn't correct any more is found by compiling and running it. `#check` works in a example too.
 
 `cz_compiler --doc` writes the documentation as markdown pages, either plain or with shortcodes for hugo. The {{<link "standard library/_index.md">}} is documented like this.
 
@@ -85,7 +85,6 @@ Since the compiler knows about it, it can also find mistakes:
 
 #### Open questions
 
-- Tests that aren't examples have no syntax of their own.
 - A `#example` can't declare functions, only store functions in variables.
 - What the examples print isn't checked.
 

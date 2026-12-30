@@ -526,7 +526,7 @@ TEST_CASE("parser format", "[parser]")
 {
     const auto parsed = parse("func f() { let a = f\"\"; let b = f\"{{a}} {a + 1:>5}{g(f: 1)}\"; let c = t'{S{x: 1}.x:any {a} {b}!}' + f'{\"}\"}'; }");
     CHECK(StringEq(parsed.errors, {}));
-    CHECK(StringEq(parsed.ast, "(module (import template) (func f (params) ({} (let a (f \"\")) (let b (f \"{a} \" ({} (+ (get a) 1) \">5\") \"\" ({} (call (get g) f:1)) \"\")) (let c (+ (t \"\" ({} (. (new S (x 1)) x) \"any {} {}!\" (get a) (get b)) \"\") (f \"\" ({} \"}\") \"\"))))))"));
+    CHECK(StringEq(parsed.ast, "(module (import std/template) (func f (params) ({} (let a (f \"\")) (let b (f \"{a} \" ({} (+ (get a) 1) \">5\") \"\" ({} (call (get g) f:1)) \"\")) (let c (+ (t \"\" ({} (. (new S (x 1)) x) \"any {} {}!\" (get a) (get b)) \"\") (f \"\" ({} \"}\") \"\"))))))"));
 }
 
 TEST_CASE("parser attributes after", "[parser]")
@@ -647,7 +647,7 @@ TEST_CASE("parser documentation", "[parser]")
     CHECK(StringEq(parse_all("#doc { A example.\n #example { f(); }\n #example with a title { from b import c; struct D { #doc { Inner. } x: int; } let d = c('}'); } } func f() {}"), "(module (doc \"A example.\" (example \"\" (expr (call (get f)))) (example \"with a title\" (import b c) (struct D (doc \"Inner.\" x:int)) (let d (call (get c) \"}\"))) (func f (params) ({}))))"));
 
     // the code in a example doesn't change the module
-    CHECK(StringEq(parse_all("#doc { #example { let a = t''; .a(1); @b(); } } func f() {}"), "(module (doc \"\" (example \"\" (import template) (let a (t \"\")) (expr (.a 1)) (@b)) (func f (params) ({}))))"));
+    CHECK(StringEq(parse_all("#doc { #example { let a = t''; .a(1); @b(); } } func f() {}"), "(module (doc \"\" (example \"\" (import std/template) (let a (t \"\")) (expr (.a 1)) (@b)) (func f (params) ({}))))"));
 
     const auto wrong = [](const std::string& code) { return parse_all(code); };
     CHECK(StringEq(wrong("#doc { a } #doc { b } func f() {}"), "main.cz:1:12 What is after this already has a #doc\n"));

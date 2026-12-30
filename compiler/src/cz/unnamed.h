@@ -3,6 +3,7 @@
 // Calls to functions that aren't decided yet: `.(a, b)` and `.name(a, b)`
 
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -41,7 +42,7 @@ struct UnnamedCallsInModule
 {
     const Module* module;
     std::vector<UnnamedCall> calls;
-    std::unordered_set<const FunctionInfo*> usable; // declared or imported
+    std::unordered_map<const FunctionInfo*, std::string> usable; // declared or imported, and what it or the struct it is in is called there
 };
 
 /// Everything that is searched for suggestions

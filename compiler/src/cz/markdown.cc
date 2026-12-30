@@ -9,6 +9,7 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
+#include "cz/cpp_names.h"
 #include "cz/documentation.h"
 #include "cz/errorhandler.h"
 #include "cz/scanner.h"
@@ -16,6 +17,14 @@
 
 
 namespace cz { namespace {
+
+
+/// The name of the file, without the extension
+std::string
+page_name(const Module& module)
+{
+    return cpp_module_name(module.short_name());
+}
 
 
 struct IgnoreErrors : ErrorHandler
@@ -116,7 +125,7 @@ struct PageMaker
         : page{x.program, x.module, {}, {}}
     {
         // the headline of the page, and of the sections
-        make_id(&used_ids, x.module->name);
+        make_id(&used_ids, x.module->short_name());
         const auto& module = *x.module;
         add("Types", module.structs, [this](const StructDeclaration& s) { return make_struct(s); });
         add("Types", module.unions, [this](const UnionDeclaration& u) { return make_union(u); });
@@ -318,7 +327,7 @@ struct PlainWriter : Writer
     static std::string
     link_to(const Page& from, const Target& target)
     {
-        return fmt::format("{}#{}", target.page == &from ? "" : target.page->module->name + ".md", target.id);
+        return fmt::format("{}#{}", target.page == &from ? "" : page_name(*target.page->module) + ".md", target.id);
     }
 
     /// Text in a table has to be on a single line
@@ -431,7 +440,7 @@ struct PlainWriter : Writer
     {
         text = {};
         const auto* documentation = page.module->documentation.get();
-        line("# " + page.module->name);
+        line("# " + page.module->short_name());
         line();
         if(documentation != nullptr)
         {
@@ -460,7 +469,7 @@ struct PlainWriter : Writer
         line("# " + title);
         line();
         std::vector<std::pair<std::string, std::string>> rows;
-        for(const auto& x: pages) { rows.emplace_back(fmt::format("[{}]({}.md)", x.module->name, x.module->name), find_brief(x.module->documentation.get())); }
+        for(const auto& x: pages) { rows.emplace_back(fmt::format("[{}]({}.md)", x.module->short_name(), page_name(*x.module)), find_brief(x.module->documentation.get())); }
         table("Module", rows);
         return text.substr(0, text.find_last_not_of('\n') + 1) + "\n";
     }
@@ -525,7 +534,7 @@ struct HugoWriter : Writer
     static std::string
     link_to(const Page& from, const Target& target)
     {
-        return target.page == &from ? "#" + target.id : fmt::format("{{{{< relref \"{}.md\" >}}}}#{}", target.page->module->name, target.id);
+        return target.page == &from ? "#" + target.id : fmt::format("{{{{< relref \"{}.md\" >}}}}#{}", page_name(*target.page->module), target.id);
     }
 
     /// Code with links to everything that is documented, and the same classes that hugo uses for the colors
@@ -700,7 +709,7 @@ struct HugoWriter : Writer
     {
         text = {};
         const auto* documentation = page.module->documentation.get();
-        write_front_matter(page.module->name, find_brief(documentation));
+        write_front_matter(page.module->short_name(), find_brief(documentation));
         if(documentation != nullptr)
         {
             line(escape_shortcodes(documentation->text));
@@ -757,7 +766,7 @@ generate_markdown(const std::vector<DocumentedModule>& modules, const std::strin
     else { writer = std::make_unique<PlainWriter>(pages, title); }
 
     std::vector<GeneratedFile> ret;
-    for(const auto& page: pages) { ret.emplace_back(GeneratedFile{page.module->name + ".md", writer->write_page(page)}); }
+    for(const auto& page: pages) { ret.emplace_back(GeneratedFile{page_name(*page.module) + ".md", writer->write_page(page)}); }
     // hugo uses _index.md for a folder
     ret.emplace_back(GeneratedFile{format == MarkdownFormat::hugo ? "_index.md" : "readme.md", writer->write_index()});
     return ret;

@@ -86,7 +86,7 @@ struct SavedErrors : cz::ErrorHandler
 
 enum class Mode
 {
-    generate, generate_examples, generate_tests, generate_documentation, print_tokens, print_ast
+    generate, generate_library, generate_tests, generate_documentation, print_tokens, print_ast
 };
 
 struct Arguments
@@ -100,7 +100,14 @@ struct Arguments
     cz::DanglingPointers dangling = cz::DanglingPointers::stop;
     cz::MarkdownFormat documentation_format = cz::MarkdownFormat::plain;
     std::string documentation_title = "Modules";
-    std::vector<std::filesystem::path> files; // only one, except for documentation
+    struct File
+    {
+        std::filesystem::path path;
+        std::filesystem::path root; // empty if it isn't specified
+        std::string library;
+    };
+    std::vector<File> files;
+    std::vector<File> library_files = {};
 };
 
 
@@ -108,18 +115,28 @@ void
 print_usage(std::ostream& stream)
 {
     stream
-        << "Usage: cz_compiler [flags] file.cz\n"
+        << "Usage: cz_compiler [flags] file.cz ...\n"
         << "\n"
-        << "Generates a .hpp and a .cpp for the file and each module it imports.\n"
+        << "Generates a .hpp and a .cpp for each file and each module they import. Imports are relative to the importing file, and if there is no\n"
+        << "such file then to the libraries and last to the standard library. 'main' can be in any of the files.\n"
+        << "\n"
+        << "@file is replaced by the arguments in that file, one on each line.\n"
         << "\n"
         << "FLAGS:\n"
         << "  -o dir     write the generated files to this folder instead of printing them\n"
         << "  --std dir  folder with the standard modules\n"
         << "  -t         only print the tokens in the file\n"
         << "  -a         only print the syntax tree of the file\n"
-        << "  --examples generate a program that runs the examples in the documentation of the file\n"
-        << "  --tests    generate a program that runs each #test in the file and in what it imports, except for the standard library\n"
-        << "  --doc dir  write a markdown page with the documentation of each file to this folder, any number of files can be used\n"
+        << "  --library  there is no 'main', the generated code is used by something else\n"
+        << "  --tests    generate a program that runs each #test and #example in the files and in what they import, except for the standard library\n"
+        << "  --doc dir  write a markdown page with the documentation of each file to this folder\n"
+        << "  --uses file.cz\n"
+        << "             a file in a library, the same as the other files but without its tests, examples and documentation\n"
+        << "  --root dir the names of the modules in all files after this are relative to the folder, and so are imports from a library. The default is\n"
+        << "             the folder that all files are in\n"
+        << "  --library-name name\n"
+        << "             all files after this, until the next --root, are in a library with the name. Then it is the first part of the names of the\n"
+        << "             modules, like name/file. The name of the standard library is always std\n"
         << "  -h         print this help\n"
         << "\n"
         << "  --allow-errors none|non-syntax|all\n"
@@ -165,19 +182,38 @@ parse_arguments(const std::vector<std::string>& args)
     };
 
     Arguments ret;
+    std::filesystem::path root;
+    std::string library;
     for(std::size_t index = 0; index < args.size(); index += 1)
     {
         const auto& arg = args[index];
-        if(arg == "-o" || arg == "--std" || arg == "--doc")
+        if(arg == "-o" || arg == "--std" || arg == "--doc" || arg == "--uses" || arg == "--root")
         {
             index += 1;
             if(index >= args.size())
             {
-                return fail(fmt::format("missing folder after {}", arg));
+                return fail(fmt::format("missing {} after {}", arg == "--uses" ? "file" : "folder", arg));
+            }
+            if(arg == "--uses")
+            {
+                ret.library_files.emplace_back(Arguments::File{args[index], root, library});
+                continue;
+            }
+            if(arg == "--root")
+            {
+                root = args[index];
+                library.clear();
+                continue;
             }
             if(arg == "--doc") { ret.mode = Mode::generate_documentation; }
             if(arg != "--std") { ret.output_dir = args[index]; }
             else { ret.std_dir = args[index]; }
+        }
+        else if(arg == "--library-name")
+        {
+            index += 1;
+            if(index >= args.size()) { return fail("missing name after --library-name"); }
+            library = args[index];
         }
         else if(arg == "--allow-errors")
         {
@@ -225,21 +261,21 @@ parse_arguments(const std::vector<std::string>& args)
         else if(arg == "--no-suggest-sub-folders") { ret.suggestions.sub_folders = false; }
         else if(arg == "--suggest-pipeline") { ret.suggestions.narrow_pipelines = true; }
         else if(arg == "--no-suggest-pipeline") { ret.suggestions.narrow_pipelines = false; }
-        else if(arg == "--examples") { ret.mode = Mode::generate_examples; }
+        else if(arg == "--library") { ret.mode = Mode::generate_library; }
         else if(arg == "--tests") { ret.mode = Mode::generate_tests; }
         else if(arg == "-t") { ret.mode = Mode::print_tokens; }
         else if(arg == "-a") { ret.mode = Mode::print_ast; }
         else if(arg.starts_with("-")) { return fail(fmt::format("unknown flag {}", arg)); }
-        else { ret.files.emplace_back(arg); }
+        else { ret.files.emplace_back(Arguments::File{arg, root, library}); }
     }
 
     if(ret.files.empty())
     {
         return fail("no input file");
     }
-    if(ret.files.size() > 1 && ret.mode != Mode::generate_documentation)
+    if(ret.files.size() > 1 && (ret.mode == Mode::print_tokens || ret.mode == Mode::print_ast))
     {
-        return fail("only one file can be compiled at a time");
+        return fail("only one file can be printed at a time");
     }
     return ret;
 }
@@ -303,12 +339,12 @@ add_expected_files(const std::vector<std::string>& modules, std::vector<cz::Gene
     std::vector<std::string> missing;
     for(const auto& file: *files)
     {
-        if(file.name == cz::test_runner_name) { continue; } // the build system knows about it from --tests
+        if(file.name == cz::test_runner_name || file.name == cz::test_main_name) { continue; } // the build system knows about it from --tests
         const auto name = std::filesystem::path{file.name}.stem().string();
         const auto is_known = std::find(modules.begin(), modules.end(), name) != modules.end() || std::find(missing.begin(), missing.end(), name) != missing.end();
         if(is_known == false) { missing.emplace_back(name); }
     }
-    for(const auto& name: missing) { std::cerr << "ERROR: the module '" << name << "' is imported but isn't in --modules, with cz_add_executable it needs to be added after MODULES\n"; }
+    for(const auto& name: missing) { std::cerr << "ERROR: the module '" << name << "' is imported but isn't in --modules, a file outside of the folder can't be imported with cz_add_executable\n"; }
 
     for(const auto& module: modules)
     {
@@ -321,39 +357,42 @@ add_expected_files(const std::vector<std::string>& modules, std::vector<cz::Gene
 }
 
 
-/// The examples need to compile, but they are only run by the program from --examples
-int
-write_documentation(const Arguments& arguments)
+/// Reads all files, or prints a error and returns nullopt
+std::optional<std::vector<cz::ProgramFile>>
+read_files(const std::vector<Arguments::File>& files)
 {
-    PrintErrors errors;
-    const auto std_dir = std::filesystem::absolute(arguments.std_dir);
-    std::vector<std::unique_ptr<cz::Program>> programs;
-    std::vector<cz::DocumentedModule> modules;
-    auto error_count = 0;
-    for(const auto& file: arguments.files)
+    std::filesystem::path common;
+    for(const auto& file: files)
     {
-        auto content = cz::read_file(file);
+        const auto folder = std::filesystem::absolute(file.path).lexically_normal().parent_path();
+        if(common.empty()) { common = folder; }
+        while(common != common.parent_path() && folder != common && *folder.lexically_relative(common).begin() == "..") { common = common.parent_path(); }
+    }
+
+    std::vector<cz::ProgramFile> ret;
+    for(const auto& [path, root, library]: files)
+    {
+        auto content = cz::read_file(path);
         if(content.has_value() == false)
         {
-            std::cerr << "ERROR: unable to read " << file.string() << "\n";
-            return exit_codes::missing_input;
+            std::cerr << "ERROR: unable to read " << path.string() << "\n";
+            return std::nullopt;
         }
-        auto loaded = cz::load_program(std::filesystem::absolute(file), std::move(*content), std_dir, cz::read_file, &errors, cz::ProgramKind::examples);
-        error_count += loaded.errors;
-        if(loaded.errors > 0) { continue; }
-
-        const auto name = file.stem().string();
-        programs.emplace_back(std::make_unique<cz::Program>(std::move(loaded.program)));
-        const auto& program = *programs.back();
-        const auto module = std::find_if(program.modules.begin(), program.modules.end(), [&name](const auto& x) { return x->name == name; });
-        const auto has_examples = *module != program.modules.back();
-        // without examples it doesn't have to be a complete program
-        error_count += has_examples ? cz::check_program(program, &errors, arguments.suggestions).errors : cz::check_documentation(program, &errors);
-        modules.emplace_back(cz::DocumentedModule{&program, module->get()});
+        ret.emplace_back(cz::ProgramFile{std::filesystem::absolute(path), std::move(*content), root.empty() ? common : std::filesystem::absolute(root).lexically_normal(), library});
     }
-    if(error_count > 0)
+    return ret;
+}
+
+
+int
+write_documentation(const Arguments& arguments, const std::vector<cz::ProgramFile>& files, const cz::Program& program)
+{
+    std::vector<cz::DocumentedModule> modules;
+    for(const auto& file: files)
     {
-        return exit_codes::bad_input;
+        const auto name = file.path.lexically_normal().generic_string();
+        const auto module = std::find_if(program.modules.begin(), program.modules.end(), [&name](const auto& x) { return x->source->filename == name; });
+        if(module != program.modules.end()) { modules.emplace_back(cz::DocumentedModule{&program, module->get()}); }
     }
     return write_files(*arguments.output_dir, cz::generate_markdown(modules, arguments.documentation_title, arguments.documentation_format));
 }
@@ -362,16 +401,10 @@ write_documentation(const Arguments& arguments)
 int
 run(const Arguments& arguments)
 {
-    if(arguments.mode == Mode::generate_documentation)
+    auto files = read_files(arguments.files);
+    const auto library_files = read_files(arguments.library_files);
+    if(files.has_value() == false || library_files.has_value() == false)
     {
-        return write_documentation(arguments);
-    }
-
-    const auto& input = arguments.files.front();
-    auto content = cz::read_file(input);
-    if(content.has_value() == false)
-    {
-        std::cerr << "ERROR: unable to read " << input.string() << "\n";
         return exit_codes::missing_input;
     }
 
@@ -379,17 +412,20 @@ run(const Arguments& arguments)
 
     if(arguments.mode == Mode::print_tokens || arguments.mode == Mode::print_ast)
     {
-        const auto source = std::make_shared<cz::Source>(input.generic_string(), std::move(*content));
+        const auto& input = arguments.files.front().path;
+        const auto source = std::make_shared<cz::Source>(input.generic_string(), std::move(files->front().source));
         return arguments.mode == Mode::print_tokens
             ? print_tokens(source, &errors)
             : print_ast(input.stem().string(), source, &errors);
     }
 
-    const auto main_file = std::filesystem::absolute(input);
     const auto std_dir = std::filesystem::absolute(arguments.std_dir);
-    const auto kind = arguments.mode == Mode::generate_examples ? cz::ProgramKind::examples : arguments.mode == Mode::generate_tests ? cz::ProgramKind::tests : cz::ProgramKind::main;
+    const auto kind = arguments.mode == Mode::generate_library ? cz::ProgramKind::library
+        : arguments.mode == Mode::generate_tests ? cz::ProgramKind::tests
+        : arguments.mode == Mode::generate_documentation ? cz::ProgramKind::examples
+        : cz::ProgramKind::main;
     SavedErrors load_errors;
-    auto loaded = cz::load_program(main_file, std::move(*content), std_dir, cz::read_file, &load_errors, kind);
+    auto loaded = cz::load_project(*files, *library_files, std_dir, cz::read_file, &load_errors, kind);
     const auto can_continue = cz::can_continue(loaded, arguments.allowed_errors);
     errors.is_allowed = can_continue && arguments.allowed_errors != cz::AllowedErrors::none;
     for(const auto& replay: load_errors.saved)
@@ -401,22 +437,6 @@ run(const Arguments& arguments)
         return exit_codes::bad_input;
     }
 
-    if(arguments.mode == Mode::generate_examples && loaded.program.modules.back()->name == input.stem().string())
-    {
-        std::cerr << "ERROR: there are no examples in " << input.string() << "\n";
-        return exit_codes::bad_input;
-    }
-
-    const auto has_tests = std::any_of(loaded.program.modules.begin(), loaded.program.modules.end(), [](const auto& module)
-    {
-        return std::any_of(module->functions.begin(), module->functions.end(), [](const auto& function) { return function.test_name.has_value(); });
-    });
-    if(arguments.mode == Mode::generate_tests && has_tests == false)
-    {
-        std::cerr << "ERROR: there are no tests in " << input.string() << " or in what it imports\n";
-        return exit_codes::bad_input;
-    }
-
     const auto has_unnamed_calls = std::any_of(loaded.program.modules.begin(), loaded.program.modules.end(), [](const auto& module)
     {
         return module->has_unnamed_calls;
@@ -425,7 +445,7 @@ run(const Arguments& arguments)
     {
         cz::load_not_imported
         (
-            &loaded.program, main_file, std_dir, cz::read_file, cz::list_cz_files, arguments.suggestions.sub_folders
+            &loaded.program, files->front().path, std_dir, cz::read_file, cz::list_cz_files, arguments.suggestions.sub_folders
         );
     }
 
@@ -440,21 +460,56 @@ run(const Arguments& arguments)
         std::cerr << "WARNING: " << error_count << " error(s) were allowed, the program stops if it reaches code that doesn't work\n";
     }
 
-    auto files = cz::generate_cpp(checked, arguments.dangling);
-    if(arguments.modules.empty() == false && add_expected_files(arguments.modules, &files) == false)
+    if(arguments.mode == Mode::generate_documentation)
+    {
+        return write_documentation(arguments, *files, loaded.program);
+    }
+
+    auto generated = cz::generate_cpp(checked, arguments.dangling);
+    if(arguments.modules.empty() == false && add_expected_files(arguments.modules, &generated) == false)
     {
         return exit_codes::incorrect_usage;
     }
     if(arguments.output_dir)
     {
-        return write_files(*arguments.output_dir, files);
+        return write_files(*arguments.output_dir, generated);
     }
 
-    for(const auto& file: files)
+    for(const auto& file: generated)
     {
         std::cout << "// ---- " << file.name << "\n" << file.content << "\n";
     }
     return exit_codes::no_error;
+}
+
+
+/// Replaces each @file with the lines in it, since there is a limit to how long a command can be. Returns nullopt if a file can't be read.
+std::optional<std::vector<std::string>>
+read_arguments(int argc, char** argv)
+{
+    std::vector<std::string> ret;
+    for(int index = 1; index < argc; index += 1)
+    {
+        const auto arg = std::string{argv[index]};
+        if(arg.starts_with('@') == false)
+        {
+            ret.emplace_back(arg);
+            continue;
+        }
+        const auto content = cz::read_file(arg.substr(1));
+        if(content.has_value() == false)
+        {
+            std::cerr << "ERROR: unable to read " << arg.substr(1) << "\n";
+            return std::nullopt;
+        }
+        auto lines = std::stringstream{*content};
+        for(std::string line; std::getline(lines, line);)
+        {
+            if(line.ends_with('\r')) { line.pop_back(); }
+            if(line.empty() == false) { ret.emplace_back(line); }
+        }
+    }
+    return ret;
 }
 
 
@@ -464,7 +519,12 @@ run(const Arguments& arguments)
 int
 main(int argc, char** argv)
 {
-    const auto args = std::vector<std::string>(argv + 1, argv + argc);
+    const auto read = read_arguments(argc, argv);
+    if(read.has_value() == false)
+    {
+        return exit_codes::missing_input;
+    }
+    const auto& args = *read;
     if(args.size() == 1 && (args[0] == "-h" || args[0] == "--help"))
     {
         print_usage(std::cout);

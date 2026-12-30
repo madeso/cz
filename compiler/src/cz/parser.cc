@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <deque>
 #include <initializer_list>
 
 #include <set>
@@ -86,6 +87,53 @@ struct Parser
         , scan_errors(std::move(scan))
     {
         assert(tokens.empty() == false && tokens.back().type == TokenType::EOF);
+        join_module_names();
+    }
+
+    std::deque<std::string> joined_names; // for the tokens
+
+    /// After `from a import #all : b;` the names in it are written as `b.name`. That is a single name for everything after this, so nothing else
+    /// has to know about it. The code in examples has its own imports.
+    void
+    join_module_names()
+    {
+        std::set<std::string_view> modules;
+        const auto skip_example = [this](std::size_t* index)
+        {
+            while(tokens[*index].type == TokenType::DOC_EXAMPLE && *index + 1 < tokens.size())
+            {
+                *index = find_documentation_end(*index, TokenType::DOC_EXAMPLE, TokenType::DOC_EXAMPLE_END) + 1;
+            }
+        };
+        for(std::size_t index = 0; index + 2 < tokens.size(); index += 1)
+        {
+            skip_example(&index);
+            const auto is_name = index + 2 < tokens.size() && tokens[index].type == TokenType::HASH_ALL && tokens[index + 1].type == TokenType::COLON && tokens[index + 2].type == TokenType::IDENTIFIER;
+            if(is_name) { modules.insert(tokens[index + 2].lexeme); }
+        }
+        if(modules.empty()) { return; }
+
+        std::vector<Token> joined;
+        for(std::size_t index = 0; index < tokens.size(); index += 1)
+        {
+            const auto first = index;
+            skip_example(&index);
+            joined.insert(joined.end(), tokens.begin() + static_cast<std::ptrdiff_t>(first), tokens.begin() + static_cast<std::ptrdiff_t>(index));
+            auto token = tokens[index];
+            const auto is_after_dot = joined.empty() == false && (joined.back().type == TokenType::DOT || joined.back().type == TokenType::QUESTION_DOT);
+            const auto is_module = token.type == TokenType::IDENTIFIER && is_after_dot == false && modules.contains(token.lexeme) && tokens[index + 1].type == TokenType::DOT;
+            if(is_module && (tokens[index + 2].type == TokenType::IDENTIFIER || tokens[index + 2].type == TokenType::MACRO))
+            {
+                const auto& name = tokens[index + 2];
+                joined_names.emplace_back(fmt::format("{}.{}", token.lexeme, name.lexeme));
+                token.type = name.type;
+                token.lexeme = joined_names.back();
+                token.offset.end = name.offset.end;
+                index += 2;
+            }
+            joined.emplace_back(std::move(token));
+        }
+        tokens = std::move(joined);
     }
 
     // --------------------------------------------------------------------------------------------
@@ -107,9 +155,12 @@ struct Parser
 
         while(is_at_end() == false)
         {
+            const auto start = current;
+            const auto generic_count = count_generic(*module);
             try
             {
                 parse_declaration(module.get());
+                if(count_generic(*module) != generic_count) { add_used_in_generic(module.get(), start); }
             }
             catch(const ParseError&)
             {
@@ -126,6 +177,34 @@ struct Parser
         module->next_statement_uid = next_statement_uid;
         module->next_expression_uid = next_expression_uid;
         return module;
+    }
+
+    static std::ptrdiff_t
+    count_generic(const Module& module)
+    {
+        const auto count = [](const auto& declarations) { return std::count_if(declarations.begin(), declarations.end(), [](const auto& x) { return x.type_parameters.empty() == false; }); };
+        return count(module.functions) + count(module.structs) + count(module.unions) + count(module.typedefs);
+    }
+
+    /// The first name is the one that is declared
+    void
+    add_used_in_generic(Module* module, std::size_t start) const
+    {
+        std::optional<std::string> declared;
+        for(auto index = start; index < current; index += 1)
+        {
+            const auto& token = tokens[index];
+            const auto is_declaring = index > start && token.type == TokenType::IDENTIFIER && declared.has_value() == false && is_before_name(tokens[index - 1].type);
+            if(is_declaring) { declared = token.lexeme; }
+            else if(token.type == TokenType::IDENTIFIER && token.lexeme != declared) { module->used_in_generic.emplace(token.lexeme); }
+        }
+    }
+
+    static bool
+    is_before_name(TokenType type)
+    {
+        return type == TokenType::FUNC || type == TokenType::PROC || type == TokenType::STRUCT || type == TokenType::UNION || type == TokenType::TYPE
+            || type == TokenType::ALIAS || type == TokenType::HASH_ARRAY || type == TokenType::HASH_DICTIONARY || type == TokenType::INTERFACE;
     }
 
     void
@@ -285,11 +364,36 @@ struct Parser
         return ret;
     }
 
+    /// Either `folder/name` or `"../folder/name"`
+    ImportDeclaration
+    parse_module_path()
+    {
+        if(match({TokenType::STRING}))
+        {
+            const auto& file = previous();
+            auto path = std::get<std::string>(file.literal);
+            const auto old_count = error_count;
+            if(path.find('\\') != std::string::npos) { error(file.offset, "Use / and not \\ in the path to a file"); }
+            else if(path.starts_with('/') || path.find(':') != std::string::npos) { error(file.offset, "The path to a file needs to be relative to this file, like \"./name\""); }
+            return ImportDeclaration{false, std::move(path), file.offset, {}, error_count > old_count, false, true};
+        }
+
+        const auto& first = consume(TokenType::IDENTIFIER, "Expected module name after 'from'");
+        auto path = std::string{first.lexeme};
+        auto offset = first.offset;
+        while(match({TokenType::SLASH}))
+        {
+            const auto& next = consume(TokenType::IDENTIFIER, "Expected a name after '/'");
+            path += "/" + std::string{next.lexeme};
+            offset.end = next.offset.end;
+        }
+        return ImportDeclaration{false, std::move(path), offset, {}};
+    }
+
     ImportDeclaration
     parse_import()
     {
-        const auto& module = consume(TokenType::IDENTIFIER, "Expected module name after 'from'");
-        auto ret = ImportDeclaration{false, std::string{module.lexeme}, module.offset, {}};
+        auto ret = parse_module_path();
 
         if(match({TokenType::EXPORT}))
         {
@@ -303,8 +407,29 @@ struct Parser
         do
         {
             auto attributes = parse_attributes();
+            if(match({TokenType::HASH_ALL}))
+            {
+                const auto offset = previous_offset();
+                ret.all = ImportedAll{std::move(attributes), offset, "", offset};
+                if(match({TokenType::COLON}))
+                {
+                    const auto& name = consume(TokenType::IDENTIFIER, "Expected a name for the module after ':'");
+                    ret.all->name = name.lexeme;
+                    ret.all->name_offset = name.offset;
+                    if(ret.is_export) { error(name.offset, "A module can't be exported with a name, only the names in it"); }
+                }
+                if(ret.names.empty() == false || check(TokenType::COMMA)) { throw error(offset, "#all has to be the only thing in the import, write another import for the names"); }
+                break;
+            }
             const auto& name = match({TokenType::MACRO}) ? previous() : consume(TokenType::IDENTIFIER, fmt::format("Expected name to {}", ret.is_export ? "export" : "import"));
-            ret.names.emplace_back(ImportedName{std::move(attributes), std::string{name.lexeme}, name.offset});
+            auto imported = ImportedName{std::move(attributes), std::string{name.lexeme}, name.offset, std::string{name.lexeme}, name.offset};
+            if(match({TokenType::COLON}))
+            {
+                const auto& local = consume(name.type, name.type == TokenType::MACRO ? "Expected a new name for the macro, like @name," : "Expected the new name after ':'");
+                imported.local_name = local.lexeme;
+                imported.local_offset = local.offset;
+            }
+            ret.names.emplace_back(std::move(imported));
         } while(match({TokenType::COMMA}));
         consume_semicolon(ret.is_export ? "export" : "import");
 
@@ -336,7 +461,9 @@ struct Parser
         if(match({TokenType::HASH_EXTEND}))
         {
             auto type = parse_named_type();
-            embedded = FieldDeclaration{type.name, type.offset, type, true};
+            // without the module, `module.name`
+            const auto field_name = type.name.substr(type.name.rfind('.') + 1);
+            embedded = FieldDeclaration{field_name, type.offset, type, true};
         }
 
         consume(TokenType::LEFT_BRACE, embedded ? "Expected '{' after the extended struct" : "Expected '{' or #extend after struct name");

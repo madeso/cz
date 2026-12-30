@@ -3,7 +3,7 @@
     Temperatures, to show how things are documented.
 
     Generate a page with `cz_compiler --doc folder temperature.cz`, and a program that runs the examples with
-    `cz_compiler --examples -o folder temperature.cz`.
+    `cz_compiler --tests -o folder temperature.cz`.
 }
 
 #doc

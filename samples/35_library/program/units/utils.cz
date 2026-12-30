@@ -1,0 +1,5 @@
+#doc
+{
+    #example { #check name() == "cm2"; }
+}
+export func name(): string { return "cm2"; }

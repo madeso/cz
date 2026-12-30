@@ -97,7 +97,7 @@ The tests are always checked, but they aren't a part of a regular build. This ma
 cz_compiler --tests -o some/folder main.cz
 ```
 
-With cmake it is `cz_add_executable(name main.cz TESTS)`. Give the program a part of a name or a `[tag]` to only run some of them. Tests with the tag `hidden` only run that way, and the ones with `should_fail` pass if they fail.
+With cmake it is the target `name-test`, see {{<link "modules and cpp.md">}}. Give the program a part of a name or a `[tag]` to only run some of them. Tests with the tag `hidden` only run that way, and the ones with `should_fail` pass if they fail.
 
 See {{<link "built in test framework.md">}}.
 
@@ -137,13 +137,7 @@ export func length(text: string): int;
 
 ### Examples
 
-A `#example` is the code in a `proc`. It can use everything that is exported from the module, and other things are imported first in the example. A regular build only checks the syntax. This makes a program that runs all of the examples in a file, and stops if a `#assert` isn't true:
-
-```
-cz_compiler --examples -o some/folder text.cz
-```
-
-With cmake it is `cz_add_executable(text_examples text.cz EXAMPLES MODULES io)`.
+A `#example` is the code in a `proc`. It can use everything that is exported from the module, and other things are imported first in the example. A regular build only checks the syntax. The examples are run by the same program as the tests, and have the tag `example`. One fails if a `#assert` or `#check` in it isn't true.
 
 ### Pages
 

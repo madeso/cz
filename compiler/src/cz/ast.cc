@@ -104,10 +104,15 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_import(const ImportDeclaration& x)
     {
-        std::vector<std::string> names = {x.module_name};
+        std::vector<std::string> names = {x.is_file ? quote_string(x.module_name) : x.module_name};
+        if(x.all)
+        {
+            names.emplace_back(print_attributes(x.all->attributes) + "#all" + (x.all->name.empty() ? "" : ":" + x.all->name));
+            return parenthesize(x.is_export ? "export" : "import", names);
+        }
         for(const auto& name: x.names)
         {
-            names.emplace_back(print_attributes(name.attributes) + name.name);
+            names.emplace_back(print_attributes(name.attributes) + name.name + (name.local_name == name.name ? "" : ":" + name.local_name));
         }
         return parenthesize(x.is_export ? "export" : "import", names);
     }

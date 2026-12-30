@@ -284,6 +284,7 @@ struct CheckedProgram
     std::vector<std::unique_ptr<StructInfo>> tuples; // the same
     std::vector<std::unique_ptr<CheckedModule>> modules; // same order as in the program
     std::unique_ptr<CheckedModule> placeholders; // generic code that is checked without knowing the types, there is nothing to generate for it
+    const CheckedModule* main_module = nullptr; // where the program starts, null if it doesn't need a main function
     const FunctionInfo* main = nullptr;
     std::string main_error; // if main is null
     bool is_tests = false; // it runs the tests instead of main

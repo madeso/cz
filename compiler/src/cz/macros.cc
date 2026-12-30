@@ -1,5 +1,7 @@
 #include "cz/macros.h"
 
+#include "cz/cpp_names.h"
+
 #include <algorithm>
 #include <cassert>
 #include <functional>
@@ -1225,7 +1227,7 @@ struct Expander
             return fmt::format("{}{}{}", name, macro_name_separator, environment.frame->id);
         }
         const auto& module_name = environment.frame->module->module->name;
-        auto ret = fmt::format("{}{}~{}", name, macro_name_separator, module_name);
+        auto ret = fmt::format("{}{}~{}", name, macro_name_separator, cpp_module_name(module_name)); // hide_macro_names only knows about regular names
         module->module->macro_names.insert({ret, MacroName{module_name, name}});
         return ret;
     }
@@ -1786,11 +1788,11 @@ struct Expander
         }
         for(const auto& import: start->module->imports)
         {
-            const auto is_imported = std::any_of(import.names.begin(), import.names.end(), [&name](const ImportedName& x) { return x.name == name; });
-            const auto found = is_imported ? modules.find(import.module_name) : modules.end();
+            const auto imported = std::find_if(import.names.begin(), import.names.end(), [&name](const ImportedName& x) { return x.local_name == name; });
+            const auto found = imported != import.names.end() ? modules.find(import.module_name) : modules.end();
             if(found != modules.end() && import_depth < max_macro_depth)
             {
-                return find_const(found->second, name, import_depth + 1);
+                return find_const(found->second, imported->name, import_depth + 1);
             }
         }
         return {nullptr, nullptr};
@@ -2934,22 +2936,24 @@ expand_macros(const Program& program, ErrorHandler* error_handler)
         all.emplace_back(std::make_unique<MacroModule>(MacroModule{module.get(), {}, {}}));
         auto* const x = all.back().get();
         from_name.insert({module->name, x});
-        for(const auto& import: module->imports)
+        // the ones in this module and the ones that are imported by name are used before #all
+        for(const auto is_all: {false, true})
         {
-            const auto found = import.is_failed ? from_name.end() : from_name.find(import.module_name);
-            for(const auto& name: import.names)
+            for(const auto& import: module->imports)
             {
-                if(name.name.starts_with('@') == false) { continue; }
-                const auto macro = found != from_name.end() ? found->second->macros.find(name.name) : x->macros.end();
-                if(found == from_name.end() || macro == found->second->macros.end()) { x->failed_macros.insert(name.name); }
-                else { x->macros.insert({name.name, macro->second}); }
+                if(import.all.has_value() != is_all) { continue; }
+                const auto found = import.is_failed ? from_name.end() : from_name.find(import.module_name);
+                for(const auto& name: import.names)
+                {
+                    if(name.name.starts_with('@') == false) { continue; }
+                    const auto macro = found != from_name.end() ? found->second->macros.find(name.name) : x->macros.end();
+                    if(found == from_name.end() || macro == found->second->macros.end()) { x->failed_macros.insert(name.local_name); }
+                    else { x->macros.insert({name.local_name, macro->second}); }
+                }
             }
+            if(is_all) { break; }
+            for(const auto& macro: module->macros) { x->macros.insert({macro->name, {macro.get(), x}}); }
         }
-        for(const auto& macro: module->macros)
-        {
-            x->macros.insert({macro->name, {macro.get(), x}});
-        }
-
         for(const auto& macro: module->macros)
         {
             auto names = DeclaredNames{x, {}};

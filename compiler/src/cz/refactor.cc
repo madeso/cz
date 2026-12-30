@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <tuple>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -190,8 +191,8 @@ struct ActionFinder
             });
             if(is_found)
             {
-                const auto module = other->main().module->name;
-                add_fix(index, fmt::format("Import '{}' from {}", name, module), {add_import(analysis, module, name)});
+                const auto module = workspace->find_import_name(analysis, other->main_file);
+                add_fix(index, fmt::format("Import '{}' from {}", name, module), {add_import(analysis, other->main_file, module, name)});
             }
         }
     }
@@ -221,6 +222,8 @@ struct ActionFinder
     {
         auto name = find_index(offset);
         auto first = name;
+        // the offset is the new name in `name : new_name`
+        if(first >= 2 && tokens[first - 1].type == TokenType::COLON) { first -= 2; }
         if(first > 0 && tokens[first - 1].type == TokenType::RIGHT_BRACKET)
         {
             while(first > 0 && tokens[first].type != TokenType::LEFT_BRACKET) { first -= 1; }
@@ -253,6 +256,8 @@ struct ActionFinder
         {
             const auto before = find_index(offset);
             const auto type = before > 0 ? tokens[before - 1].type : TokenType::EOF;
+            const auto& diagnostic = analysis.diagnostics[index];
+            if(type == TokenType::COLON && before > 1 && diagnostic.message.starts_with("The import '")) { at = tokens[before - 2].offset.start; }
             if(type == TokenType::LET || type == TokenType::VAR || type == TokenType::CONST) { at = tokens[before - 1].offset.start; }
             // after the start of the list or the parameter before it
             else if(declared != nullptr && declared->kind == NameKind::parameter)
@@ -738,7 +743,7 @@ struct ActionFinder
             std::string module;
             std::map<std::string, std::string> names; // with the attributes
         };
-        std::map<std::pair<bool, std::string>, Import> imports;
+        std::map<std::tuple<bool, std::string, std::string>, Import> imports; // the last is for the ones with #all, that can't be joined
         std::size_t index = 0;
         while(index < tokens.size() && tokens[index].type != TokenType::FROM)
         {
@@ -752,10 +757,16 @@ struct ActionFinder
         {
             // a comment would be lost
             if(source.find_first_not_of(" \t\r\n", end) < tokens[index].offset.start) { return; }
-            const auto module = std::string{tokens[index + 1].lexeme};
-            auto& import = imports[{tokens[index + 2].type == TokenType::EXPORT, module}];
+            const auto first_in_path = index + 1;
+            index = first_in_path + 1;
+            while(index + 2 < tokens.size() && tokens[index].type == TokenType::SLASH) { index += 2; }
+            const auto module = find_text({tokens[first_in_path].offset.start, tokens[index - 1].offset.end});
+            const auto end_of_import = std::find_if(tokens.begin() + static_cast<std::ptrdiff_t>(index), tokens.end(), [](const Token& x) { return x.type == TokenType::SEMICOLON; });
+            const auto is_all = std::any_of(tokens.begin() + static_cast<std::ptrdiff_t>(index), end_of_import, [](const Token& x) { return x.type == TokenType::HASH_ALL; });
+            const auto all = is_all && end_of_import != tokens.end() ? find_text({tokens[index].offset.start, end_of_import->offset.start}) : "";
+            auto& import = imports[{tokens[index].type == TokenType::EXPORT, module, all}];
             import.module = module;
-            index += 3;
+            index += 1;
             while(index + 1 < tokens.size() && tokens[index - 1].type != TokenType::SEMICOLON)
             {
                 const auto first = index;
@@ -782,7 +793,7 @@ struct ActionFinder
         {
             std::vector<std::string> names;
             for(const auto& [name, text]: x.names) { names.emplace_back(text); }
-            if(names.empty() == false) { lines.emplace_back(fmt::format("from {} {} {};", x.module, key.first ? "export" : "import", fmt::join(names, ", "))); }
+            if(names.empty() == false) { lines.emplace_back(fmt::format("from {} {} {};", x.module, std::get<0>(key) ? "export" : "import", fmt::join(names, ", "))); }
         }
         const auto text = fmt::format("{}", fmt::join(lines, "\n"));
         if(find_text({start, end}) == text) { return; }

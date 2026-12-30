@@ -12,6 +12,11 @@ struct FunctionInfo;
 std::string
 encode_name(const std::string& name);
 
+/// The name of the generated files for a module, without the extension, and the namespace without the `cz_` in front of it. `player/utils` is
+/// `player__utils`. CzAddExecutable.cmake does the same thing, and modules.cc reports modules that end up with the same name.
+std::string
+cpp_module_name(const std::string& module_name);
+
 /// Is it a keyword, or something else that can't be used as a name in the generated code?
 bool
 is_reserved_in_cpp(const std::string& name);

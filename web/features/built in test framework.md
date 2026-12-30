@@ -52,7 +52,7 @@ The tests are checked every time the file is compiled, so they can't stop workin
 cz_compiler --tests -o some/folder main.cz
 ```
 
-That is a program that runs the tests in the file and in everything it imports, except for the standard library. The file doesn't need a `main`, and it isn't called if there is one. With cmake it is `cz_add_executable(name main.cz TESTS)`. A test that fails looks like this:
+That is a program that runs the tests in the files and in everything they import, except for the standard library. It also runs each `#example` in the documentation, as a test with the tag `example`. There doesn't have to be a `main`, and it isn't called if there is one. With cmake, `cz_add_executable(name)` and `cz_add_library(name)` add the program as `name-test`, and also add it to ctest. A test that fails looks like this:
 
 ```
 main.cz:12:12: 'result >= 0' is false, -100 >= 0

@@ -1,0 +1,4 @@
+// the same filename as units/utils.cz, but they are different modules
+export func line(text: string): string { return f"{text}\n"; }
+
+#test "line" { #check line("a") == "a\n"; }

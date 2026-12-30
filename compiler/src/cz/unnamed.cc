@@ -7,6 +7,7 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
+#include "cz/modules.h"
 #include "cz/errorhandler.h"
 #include "cz/scanner.h"
 
@@ -214,26 +215,11 @@ find_functions_to_change(const Usages& usages, const SearchArea& area)
 }
 
 
-/// Files in sub folders can't be imported. Returns the ones that need to be moved to be able to import the module.
-std::vector<std::string>
-find_files_to_move(const SearchArea& area, const Module& module)
+/// Names have single quotes in messages, but not a path that already is a string
+std::string
+quote_import(const std::string& name)
 {
-    std::vector<std::string> ret;
-    if(module.sub_folder_path.empty())
-    {
-        return ret;
-    }
-
-    ret.emplace_back(module.sub_folder_path);
-    for(const auto* other: area.modules)
-    {
-        const auto& path = other->module->sub_folder_path;
-        if(path.empty() == false && is_importing(area, module, other->module->name))
-        {
-            ret.emplace_back(path);
-        }
-    }
-    return ret;
+    return name.starts_with('"') ? name : "'" + name + "'";
 }
 
 
@@ -270,7 +256,8 @@ struct Suggestion
     std::size_t missing_arguments;
     bool is_reordered;
     bool needs_import;
-    std::vector<std::string> files_to_move; // from a sub folder
+    std::string import_name; // what to write after `from`
+    std::string name; // the function, or the struct it is in. Could be something else than in the declaration
     std::vector<const FunctionInfo*> functions_to_change; // from func to proc
 };
 
@@ -285,6 +272,11 @@ find_suggestions
 )
 {
     const auto functions_to_change = find_functions_to_change(usages, area);
+    const auto is_file = [&area](const std::filesystem::path& path)
+    {
+        const auto name = path.lexically_normal().generic_string();
+        return std::any_of(area.modules.begin(), area.modules.end(), [&name](const CheckedModule* x) { return x->module->source->filename == name; });
+    };
 
     std::vector<Suggestion> ret;
     for(const auto* module: area.modules)
@@ -292,12 +284,11 @@ find_suggestions
         const auto is_same_module = module->module.get() == unnamed.module;
         const auto creates_cycle = is_same_module == false && is_importing(area, *module->module, unnamed.module->name);
 
-        const auto files_to_move = find_files_to_move(area, *module->module);
-
         for(const auto& function: module->functions)
         {
             const auto is_member = function->has_this();
-            const auto needs_import = is_member == false && unnamed.usable.contains(function.get()) == false;
+            const auto usable = unnamed.usable.find(function.get());
+            const auto needs_import = is_member == false && usable == unnamed.usable.end();
             const auto can_import = is_exported(*module->module, *function) && creates_cycle == false && options.not_imported;
             const auto is_main = function->structure == nullptr && function->declaration->name == "main";
             const auto is_made = function->type_arguments.empty() == false; // from a generic function
@@ -331,7 +322,8 @@ find_suggestions
             const auto missing = function->parameters.size() - first.arguments.size();
             ret.emplace_back(Suggestion
             {
-                function.get(), std::move(parameters), missing, is_reordered, needs_import, files_to_move,
+                function.get(), std::move(parameters), missing, is_reordered, needs_import, quote_import(find_import_name(*unnamed.module, *module->module, is_file)),
+                usable != unnamed.usable.end() ? usable->second : function->structure != nullptr ? type_from_struct(function->structure).to_string() : function->declaration->name,
                 needs_change ? functions_to_change : std::vector<const FunctionInfo*>{}
             });
         }
@@ -340,7 +332,7 @@ find_suggestions
     // best match first
     const auto sort_key = [](const Suggestion& x)
     {
-        return std::make_tuple(x.missing_arguments, x.functions_to_change.size(), x.is_reordered, x.needs_import, x.files_to_move.size());
+        return std::make_tuple(x.missing_arguments, x.functions_to_change.size(), x.is_reordered, x.needs_import);
     };
     std::stable_sort(ret.begin(), ret.end(), [&](const Suggestion& lhs, const Suggestion& rhs)
     {
@@ -356,20 +348,11 @@ requirements_to_string(const Suggestion& suggestion, const Module& module)
 {
     std::vector<std::string> requirements;
 
-    if(suggestion.files_to_move.empty() == false)
-    {
-        requirements.emplace_back(fmt::format
-        (
-            "'{}' {} moved next to '{}.cz'",
-            fmt::join(suggestion.files_to_move, "', '"), suggestion.files_to_move.size() == 1 ? "is" : "are", module.name
-        ));
-    }
-
     if(suggestion.needs_import)
     {
         const auto* structure = suggestion.function->structure;
         const auto name = structure != nullptr ? structure->name : "it";
-        requirements.emplace_back(fmt::format("{} is imported from '{}'", name, suggestion.function->module_name));
+        requirements.emplace_back(fmt::format("{} is imported from {}", name, suggestion.import_name));
     }
 
     if(suggestion.functions_to_change.empty() == false)
@@ -443,7 +426,7 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
         return fmt::format
         (
             "could be {}.{}({}){}, declared in {} as: static {}",
-            type, name, fmt::join(arguments, ", "), requirements_to_string(suggestion, module), type,
+            suggestion.name, name, fmt::join(arguments, ", "), requirements_to_string(suggestion, module), type,
             declaration_to_string(function.declaration->kind == FunctionKind::func, name, parameters, function.return_type)
         );
     }
@@ -451,7 +434,7 @@ suggestion_to_string(const Suggestion& suggestion, const UnnamedCall& call, cons
     return fmt::format
     (
         "could be {}({}){}, declared as: {}",
-        name, fmt::join(arguments, ", "), requirements_to_string(suggestion, module),
+        suggestion.name, fmt::join(arguments, ", "), requirements_to_string(suggestion, module),
         declaration_to_string(function.declaration->kind == FunctionKind::func, name, parameters, function.return_type)
     );
 }

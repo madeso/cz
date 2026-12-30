@@ -1,0 +1,3 @@
+// the same name as in the standard library, that is still available as std/array
+export func describe(count: int): string { return f"{count} values"; }
+export const name = "my own array";

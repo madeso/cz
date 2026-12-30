@@ -10,12 +10,14 @@ set(CZ_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.." CACHE PATH "The folder with the c
 # the last argument is only needed when the folder isn't inside of this one
 add_subdirectory("${CZ_DIR}" cz)
 
-cz_add_executable(guess main.cz)
+enable_testing()
 
-# clock.cz is implemented with C++ from the project
+# All .cz files in this folder. This also adds guess-test that runs the tests, and guess-doc that writes the documentation.
+cz_add_executable(guess)
+
+# clock.cz is implemented with C++ from the project, this is used by guess-test too
 target_include_directories(guess PRIVATE cpp)
 target_sources(guess PRIVATE cpp/clock.cc)
 
-enable_testing()
 add_test(NAME guess COMMAND guess)
 set_tests_properties(guess PROPERTIES PASS_REGULAR_EXPRESSION "found 42 with 7 guesses")

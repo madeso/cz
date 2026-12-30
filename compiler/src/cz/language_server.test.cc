@@ -61,7 +61,12 @@ struct TestWorkspace
         {
             if((path.generic_string() + "/").starts_with(folder) == false) { return list_cz_files(path, include_sub_folders); }
             std::vector<std::filesystem::path> ret;
-            for(const auto& [name, source]: *shared) { ret.emplace_back(folder + name); }
+            for(const auto& [name, source]: *shared)
+            {
+                const auto file_path = std::filesystem::path{folder + name};
+                const auto is_included = include_sub_folders ? file_path.generic_string().starts_with(path.generic_string()) : normalize_path(file_path.parent_path()) + "/" == normalize_path(path) + (path.generic_string().ends_with('/') ? "" : "/");
+                if(is_included && file_path.extension() == ".cz") { ret.emplace_back(file_path); }
+            }
             return ret;
         };
     }
@@ -105,7 +110,7 @@ complete(const std::string& source, const Files& others = {})
     std::vector<std::string> ret;
     for(const auto& x: complete(&test.workspace, test.file, test.cursors[0]).items)
     {
-        const auto is_standard = x.from_module.empty() == false && files.contains(x.from_module + ".cz") == false;
+        const auto is_standard = x.from_module.empty() == false && x.from_module.starts_with('"') == false && files.contains(x.from_module + ".cz") == false;
         const auto is_builtin = x.kind == CompletionKind::keyword || (x.kind == CompletionKind::type && x.name_kind.has_value() == false);
         if(is_standard || is_builtin) { continue; }
         ret.emplace_back(x.text + (x.from_module.empty() ? "" : " from " + x.from_module));
@@ -326,6 +331,14 @@ TEST_CASE("language server completes imports", "[language_server]")
     CHECK(StringEq(complete("from shapes import area, |", {{"shapes.cz", shapes}}), {"Point"}));
     CHECK(StringEq(complete("func main() { let x = are|; }", {{"shapes.cz", shapes}}), {"Point from shapes", "area(${1:p}) from shapes", "main()"}));
     CHECK(has_completion("from | import a;", "array"));
+
+    // in folders
+    const Files folders = {{"a/shapes.cz", shapes}, {"b-c/colors.cz", "export const red = 1;"}};
+    CHECK(StringEq(complete("from a/shapes import area, |", folders), {"Point"}));
+    CHECK(StringEq(complete("from \"./b-c/colors.cz\" import |", folders), {"red"}));
+    CHECK(StringEq(complete("from \"./b-c/colors\" import |", folders), {"red"}));
+    CHECK(StringEq(complete("func main() { let x = re|; }", folders), {"Point from a/shapes", "area(${1:p}) from a/shapes", "main()", "red from \"./b-c/colors\""}));
+    CHECK(StringEq(complete("from a/| import area;", folders), {"shapes"}));
 }
 
 
@@ -580,4 +593,105 @@ TEST_CASE("language server tests", "[language_server]")
     CHECK(StringEq(rename({{"main.cz", "#test { let a| = 1; #section \"b\" { let c = #generate(a, 2); #check a == c; } }"}}, "b"), {"#test { let b = 1; #section \"b\" { let c = #generate(b, 2); #check b == c; } }"}));
     CHECK(StringEq(rename({{"main.cz", "func f(): int { return 1; } #test { let a| = #generate(1, f()); #check a == f(); }"}}, "b"), {"func f(): int { return 1; } #test { let b = #generate(1, f()); #check b == f(); }"}));
     CHECK(StringEq(rename({{"main.cz", "func f(): int { return 1; } #test { let a = #generate(1, f|()); #check a == f(); }"}}, "g"), {"func g(): int { return 1; } #test { let a = #generate(1, g()); #check a == g(); }"}));
+}
+
+
+TEST_CASE("language server projects in several folders", "[language_server]")
+{
+    const Files files =
+    {
+        {"one/main.cz", "from a/inner import inside; from shapes import area; func main() { let x = inside() + area(1); }"},
+        {"one/a/inner.cz", "from \"../b/outer.cz\" import outside; export func inside(): int { return outside(); }"},
+        {"one/b/outer.cz", "export func outside(): int { return 1; }"},
+        {"two/CMakeLists.txt", ""},
+        {"two/shapes.cz", "export func area(x: int): int { return x; }"},
+        {"two/b/outer.cz", "export func outside(): string { return \"\"; }"}
+    };
+    const auto diagnostics = [&](const std::string& name)
+    {
+        TestWorkspace test{files};
+        const auto* analysis = test.workspace.find(folder + name);
+        REQUIRE(analysis != nullptr);
+        std::vector<std::string> ret;
+        for(const auto& x: analysis->diagnostics) { if(x.message.find("never used") == std::string::npos) { ret.emplace_back(x.message); } }
+        return ret;
+    };
+    // relative files, and libraries from other projects
+    CHECK(StringEq(diagnostics("one/main.cz"), {}));
+    CHECK(StringEq(diagnostics("one/a/inner.cz"), {}));
+
+    CHECK(StringEq(run_action("func main() { let x = outsid|e(); }", "Import 'outside' from b/outer", {{"b/outer.cz", files.at("one/b/outer.cz")}}), {"from b/outer import outside;\n\nfunc main() { let x = outside(); }"}));
+    CHECK(StringEq(run_action("from \"./b/outer.cz\" import a; func main() { let x = outsid|e() + a(); }", "Import 'outside' from b/outer", {{"b/outer.cz", files.at("one/b/outer.cz") + " export func a(): int { return 1; }"}}),
+        {"from \"./b/outer.cz\" import a, outside; func main() { let x = outside() + a(); }"}));
+
+    TestWorkspace test{files};
+    const auto find_importable = [&test](const std::string& name)
+    {
+        std::vector<std::string> ret;
+        for(const auto* x: test.workspace.find_importable(folder + name))
+        {
+            if(x->main_file.starts_with(folder)) { ret.emplace_back(x->main_file.substr(folder.size())); }
+        }
+        return ret;
+    };
+    // it is imported by the others in the same project
+    CHECK(StringEq(find_importable("one/b/outer.cz"), {}));
+    CHECK(StringEq(find_importable("two/b/outer.cz"), {"two/shapes.cz"}));
+    CHECK(StringEq(find_importable("two/shapes.cz"), {"two/b/outer.cz"}));
+
+    CHECK(test.workspace.find_project(folder + "one/a/inner.cz") == std::filesystem::path{folder + "one"});
+    CHECK(test.workspace.find_project(folder + "two/b/outer.cz") == std::filesystem::path{folder + "two"});
+    CHECK(test.workspace.find_module(folder + "one/a/inner.cz", "../b/outer.cz", true) == folder + "one/b/outer.cz");
+    CHECK(test.workspace.find_module(folder + "one/a/inner.cz", "../b/outer", true) == folder + "one/b/outer.cz");
+    CHECK(test.workspace.find_module(folder + "two/shapes.cz", "b/outer", false) == folder + "two/b/outer.cz");
+    CHECK(test.workspace.find_module(folder + "one/a/inner.cz", "b/outer", false) == folder + "two/b/outer.cz");
+    CHECK(test.workspace.find_module(folder + "two/shapes.cz", "outer", false) == std::nullopt);
+
+    // what the folder is could be in the CMakeLists.txt
+    TestWorkspace cmake{{{"CMakeLists.txt", "# cz_add_library(no lib/a)\ncz_add_executable(app src LIBRARIES l)\ncz_add_library(l \"lib/\" DOC_DIR x)\ncz_add_executable(${name} ${folder})"},
+        {"src/a/main.cz", "from b/c import f; func main() { f(); }"}, {"src/x.cz", ""}, {"lib/a/x.cz", ""}, {"lib/b/c.cz", "export func f() {}"}, {"other/y.cz", ""}}};
+    CHECK(cmake.workspace.find_project(folder + "src/a/main.cz") == std::filesystem::path{folder + "src"});
+    CHECK(cmake.workspace.find_project(folder + "lib/a/x.cz") == std::filesystem::path{folder + "lib"});
+    CHECK(cmake.workspace.find_module(folder + "src/a/main.cz", "l/b/c", false) == folder + "lib/b/c.cz");
+    CHECK(cmake.workspace.find_module(folder + "src/a/main.cz", "std/io", false) == normalize_path(cmake.workspace.std_dir / "io.cz"));
+    CHECK(cmake.workspace.find_project(folder + "other/y.cz") == std::filesystem::path{folder.substr(0, folder.size() - 1)});
+    CHECK(cmake.workspace.find(folder + "src/a/main.cz")->diagnostics.empty());
+
+    // the errors say what it could be
+    auto wrong = files;
+    wrong["one/main.cz"] = "from outer import outside; func main() { outside(); }";
+    TestWorkspace with_error{wrong};
+    const auto& found = with_error.workspace.find(folder + "one/main.cz")->diagnostics;
+    REQUIRE(found.empty() == false);
+    CHECK(StringEq(found[0].message, "Unable to find module 'outer', it could be b/outer"));
+}
+
+
+TEST_CASE("language server imports with other names", "[language_server]")
+{
+    const Files files = {{"shapes.cz", shapes}, {"b.cz", "from shapes export area : new_area;"}};
+
+    // completion
+    CHECK(StringEq(complete("from shapes import #all : s; func main() { let x = s.|; }", files), {"Point", "area(${1:p})"}));
+    CHECK(StringEq(complete("from shapes import #all : s; func f(x: s.|) {}", files), {"Point"}));
+    CHECK(StringEq(complete("from shapes import #all : s; func main() { let x = |; }", {{"shapes.cz", shapes}}), {"main()", "s"}));
+    CHECK(StringEq(complete("from shapes import #all; func main() { let x = |; }", {{"shapes.cz", shapes}}), {"Point", "area(${1:p})", "main()"}));
+    CHECK(StringEq(complete("from shapes import area : size; func main() { let x = si|; }", {{"shapes.cz", shapes}}), {"Point from shapes", "main()", "size(${1:p})"}));
+    CHECK(has_completion("from io import |;", "#all"));
+    CHECK(StringEq(complete("from shapes import area : |;", files), {}));
+
+    // rename
+    CHECK(StringEq(rename({{"main.cz", "from shapes import #all : s|; func f(p: s.Point): int { let x = s.area(p); return x; }"}, {"shapes.cz", shapes}}, "geo"), {"from shapes import #all : geo; func f(p: geo.Point): int { let x = geo.area(p); return x; }"}));
+    CHECK(StringEq(rename({{"main.cz", "from shapes import area : size, Point; func f(p: Point): int { return si|ze(p) + size(p); }"}, {"shapes.cz", shapes}}, "big"), {"from shapes import area : big, Point; func f(p: Point): int { return big(p) + big(p); }"}));
+    const Files uses = {{"main.cz", "from a import #all : m; from a import f : g; from a import #all; func main() { _ = m.f() + g() + f|(); }"}, {"a.cz", "export func f(): int { return 1; }"}};
+    CHECK(StringEq(rename(uses, "h"), {"a.cz: export func h(): int { return 1; }", "main.cz: from a import #all : m; from a import h : g; from a import #all; func main() { _ = m.h() + g() + h(); }"}));
+
+    // fixes
+    CHECK(StringEq(run_action("from shapes import area : si|ze; func main() {}", "Remove the import of 'size'", files), {" func main() {}"}));
+    CHECK(StringEq(run_action("from shapes import #all : s|; func main() {}", "Remove the import of 's'", files), {" func main() {}"}));
+    CHECK(StringEq(run_action("from shapes import #a|ll; func main() {}", "Remove the import of '#all'", files), {" func main() {}"}));
+    CHECK(StringEq(run_action("from shapes import area : si|ze; func main() {}", "Mark 'size' with [unused]", files), {"from shapes import [unused] area : size; func main() {}"}));
+    CHECK(StringEq(run_action("from shapes import #all : s; func main() { let x = s.area(s.Point{x: 1, y: 2}); let y = ar|ea; }", "Import 'area' from shapes", files), {"from shapes import #all : s;\nfrom shapes import area; func main() { let x = s.area(s.Point{x: 1, y: 2}); let y = area; }"}));
+    // a file with the same name as one in the standard library
+    CHECK(StringEq(run_action("func main() { let x = Arr|ay [1]; }", "Import 'Array' from std/array", {{"array.cz", ""}}), {"from std/array import Array;\n\nfunc main() { let x = Array [1]; }"}));
 }

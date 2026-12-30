@@ -128,23 +128,10 @@ add_test(NAME unit COMMAND cz_test)
 # -----------------------------------------------------------------------------
 # examples and documentation in the standard library
 
-# Build the examples in the documentation of a module and run them, they stop if a #assert isn't true
-function(add_std_examples module)
-    set(name "examples_${module}")
-    cz_add_executable(${name} std/${module}.cz EXAMPLES ${ARGN})
-    target_link_libraries(${name} PRIVATE cz_project_warnings)
-    set_target_properties(${name} PROPERTIES FOLDER "Examples")
-    add_test(NAME ${name} COMMAND ${name})
-endfunction()
-
-add_std_examples(array)
-add_std_examples(convert)
-add_std_examples(dictionary MODULES array)
-add_std_examples(memory)
-add_std_examples(optional MODULES nullish)
-add_std_examples(random MODULES array convert)
-add_std_examples(sequence MODULES array dictionary memory nullish optional)
-add_std_examples(template MODULES array)
+# only to test it, a program always includes its own copy
+cz_add_library(cz_std std)
+target_link_libraries(cz_std PRIVATE cz_project_warnings)
+set_target_properties(cz_std cz_std-doc cz_std-test PROPERTIES FOLDER "Standard library")
 
 file(GLOB std_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/std/*.cz)
 set(std_pages "${PROJECT_SOURCE_DIR}/web/standard library")

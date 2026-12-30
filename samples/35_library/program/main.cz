@@ -1,0 +1,12 @@
+from io import print;
+from shapes import describe; // shapes.cz in this folder
+from shapes/shapes import Circle, area, largest; // shapes.cz in the library shapes
+from output/report import show;
+from units/utils import name;
+
+proc main()
+{
+    print(describe(2));
+    let circle = largest(Circle{radius: 1.0}, or: Circle{radius: 2.0}, by: [](x) => area(x));
+    show(circle, in: name());
+}

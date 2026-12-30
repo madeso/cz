@@ -1,11 +1,13 @@
 #include "cz/documentation.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <set>
 #include <vector>
 
 #include <fmt/format.h>
 
+#include "cz/modules.h"
 #include "cz/errorhandler.h"
 
 
@@ -61,24 +63,36 @@ find_module(const Program& program, const std::string& name)
 }
 
 
+struct Owner
+{
+    const Module* module;
+    std::string name; // could be something else than in the module that imports it
+};
+
+
 /// The module where something is declared
-const Module*
+std::optional<Owner>
 find_owner(const Program& program, const Module& from, const std::string& name, std::size_t depth = 0)
 {
     if(is_declared(from, name))
     {
-        return &from;
+        return Owner{&from, name};
     }
-    for(const auto& import: from.imports)
+    // the ones with a name are used before #all
+    for(const auto is_all: {false, true})
     {
-        const auto is_imported = std::any_of(import.names.begin(), import.names.end(), [&name](const ImportedName& x) { return x.name == name; });
-        const auto* module = is_imported && depth < max_import_depth ? find_module(program, import.module_name) : nullptr;
-        if(module != nullptr)
+        for(const auto& import: from.imports)
         {
-            return find_owner(program, *module, name, depth + 1);
+            const auto imported = std::find_if(import.names.begin(), import.names.end(), [&name](const ImportedName& x) { return x.local_name == name; });
+            const auto is_found = import.all.has_value() == is_all && imported != import.names.end() && depth < max_import_depth;
+            const auto* module = is_found ? find_module(program, import.module_name) : nullptr;
+            if(module != nullptr)
+            {
+                return find_owner(program, *module, imported->name, depth + 1);
+            }
         }
     }
-    return nullptr;
+    return std::nullopt;
 }
 
 
@@ -129,7 +143,7 @@ struct DocumentationChecker
             }
             else if(found->module != &module)
             {
-                module.imports_in_documentation.insert(x.name.substr(0, x.name.find('.')));
+                module.imports_in_documentation.insert(split_documented(module, x.name).first);
             }
         }
     }
@@ -278,7 +292,13 @@ struct DocumentationChecker
 };
 
 
-/// Everything that other modules can import
+}}
+
+
+namespace cz
+{
+
+
 std::set<std::string>
 find_exported_names(const Module& module)
 {
@@ -308,18 +328,11 @@ find_exported_names(const Module& module)
     {
         for(const auto& name: import.names)
         {
-            if(import.is_export) { ret.insert(name.name); }
+            if(import.is_export) { ret.insert(name.local_name); }
         }
     }
     return ret;
 }
-
-
-}}
-
-
-namespace cz
-{
 
 
 bool
@@ -329,28 +342,37 @@ is_link(const std::string& name)
 }
 
 
+std::pair<std::string, std::string>
+split_documented(const Module& from, const std::string& name)
+{
+    auto dot = name.find('.');
+    if(dot == std::string::npos) { return {name, ""}; }
+    const auto is_module = std::any_of(from.imports.begin(), from.imports.end(), [&](const ImportDeclaration& x) { return x.all && x.all->name == name.substr(0, dot); });
+    if(is_module) { dot = name.find('.', dot + 1); }
+    return dot == std::string::npos ? std::pair{name, std::string{}} : std::pair{name.substr(0, dot), name.substr(dot + 1)};
+}
+
+
 std::optional<DocumentedName>
 find_documented(const Program& program, const Module& from, std::string_view type_name, const std::string& name)
 {
-    const auto dot = name.find('.');
-    if(dot == std::string::npos)
+    const auto [declared, member] = split_documented(from, name);
+    if(member.empty())
     {
         if(const auto type = std::string{type_name}; type.empty() == false && has_member(from, type, name))
         {
             return DocumentedName{&from, type, name};
         }
-        const auto* owner = find_owner(program, from, name);
-        return owner != nullptr ? std::optional{DocumentedName{owner, name, ""}} : std::nullopt;
+        const auto owner = find_owner(program, from, declared);
+        return owner ? std::optional{DocumentedName{owner->module, owner->name, ""}} : std::nullopt;
     }
 
-    const auto type = name.substr(0, dot);
-    const auto member = name.substr(dot + 1);
-    const auto* owner = find_owner(program, from, type);
-    if(owner == nullptr || has_member(*owner, type, member) == false)
+    const auto owner = find_owner(program, from, declared);
+    if(owner.has_value() == false || has_member(*owner->module, owner->name, member) == false)
     {
         return std::nullopt;
     }
-    return DocumentedName{owner, type, member};
+    return DocumentedName{owner->module, owner->name, member};
 }
 
 
@@ -415,6 +437,7 @@ make_example_module(const Module& module)
     auto ret = std::make_shared<Module>();
     ret->name = module.name + "_examples";
     ret->source = module.source;
+    ret->library = module.library;
     ret->next_statement_uid = module.next_statement_uid;
     ret->next_expression_uid = module.next_expression_uid;
 
@@ -425,12 +448,14 @@ make_example_module(const Module& module)
     {
         for(auto import: example->imports)
         {
+            const auto path = std::filesystem::path{find_import_filename(import.module_name, import.is_file)}.lexically_normal().generic_string();
             std::erase_if(import.names, [&](const ImportedName& x)
             {
-                imported_names.insert(x.name);
-                return imported.insert({import.module_name, x.name}).second == false;
+                imported_names.insert(x.local_name);
+                return imported.insert({path, x.name + ":" + x.local_name}).second == false;
             });
-            if(import.names.empty() == false || import.is_for_templates) { ret->imports.emplace_back(std::move(import)); }
+            const auto is_new = import.all && imported.insert({path, "#all:" + import.all->name}).second;
+            if(import.names.empty() == false || is_new || import.is_for_templates) { ret->imports.emplace_back(std::move(import)); }
         }
     }
 
@@ -438,35 +463,28 @@ make_example_module(const Module& module)
     for(const auto* example: examples)
     {
         auto import = ImportDeclaration{false, module.name, example->offset, {}};
+        import.written_name = module.name; // it is already found
         for(const auto& name: example->names)
         {
             if(exported.contains(name) && imported_names.insert(name).second)
             {
                 // the name could also be something else in the example
-                import.names.emplace_back(ImportedName{{Attribute{"unused", example->offset, {}}}, name, example->offset});
+                import.names.emplace_back(ImportedName{{Attribute{"unused", example->offset, {}}}, name, example->offset, name, example->offset});
             }
         }
         if(import.names.empty() == false) { ret->imports.emplace_back(std::move(import)); }
     }
 
-    std::vector<std::shared_ptr<Statement>> calls;
     for(std::size_t index = 0; index < examples.size(); index += 1)
     {
         const auto& example = *examples[index];
         auto function = *example.function;
         function.name = fmt::format("example_{}", index + 1);
+        function.test_name = fmt::format("example in {}{}{}", module.short_name(), example.title.empty() ? "" : ": ", example.title);
+        function.test_tags = {"example"};
         ret->has_unnamed_calls = ret->has_unnamed_calls || example.has_unnamed_calls;
-
-        const auto new_expression = [&ret]() { return ExpressionId{ret->next_expression_uid++}; };
-        auto callee = std::make_shared<VariableExpression>(example.offset, new_expression(), function.name);
-        auto call = std::make_shared<CallExpression>(example.offset, new_expression(), std::move(callee), std::vector<Argument>{});
-        calls.emplace_back(std::make_shared<ExpressionStatement>(example.offset, StatementId{ret->next_statement_uid++}, std::move(call)));
         ret->functions.emplace_back(std::move(function));
     }
-    ret->functions.emplace_back(FunctionDeclaration
-    {
-        {}, false, FunctionKind::proc, "main", examples[0]->offset, {}, std::nullopt, std::move(calls), {}, {}, {}, {}, false, std::nullopt
-    });
     return ret;
 }
 

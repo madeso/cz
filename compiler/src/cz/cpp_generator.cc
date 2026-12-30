@@ -25,7 +25,7 @@ namespace cz { namespace {
 std::string
 namespace_name(const std::string& module_name)
 {
-    return "cz_" + encode_name(module_name);
+    return "cz_" + cpp_module_name(module_name);
 }
 
 
@@ -432,14 +432,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             std::vector<std::string> imports = module.generic_modules;
             for(const auto& import: imports)
             {
-                out.line(fmt::format("#include \"{}.hpp\"", import));
+                out.line(fmt::format("#include \"{}.hpp\"", cpp_module_name(import)));
             }
             for(const auto& import: module.module->imports)
             {
                 if(import.is_failed == false && std::find(imports.begin(), imports.end(), import.module_name) == imports.end())
                 {
                     imports.emplace_back(import.module_name);
-                    out.line(fmt::format("#include \"{}.hpp\"", import.module_name));
+                    out.line(fmt::format("#include \"{}.hpp\"", cpp_module_name(import.module_name)));
                 }
             }
             out.line();
@@ -888,7 +888,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         can_capture = true;
         has_errors = false;
         out.line(fmt::format("// generated from {}.cz", name));
-        out.line(fmt::format("#include \"{}.hpp\"", name));
+        out.line(fmt::format("#include \"{}.hpp\"", cpp_module_name(name)));
         out.line();
         out.line("#include <cstdlib>");
         out.line("#include <limits>");
@@ -980,11 +980,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         out.end();
 
-        if(program != nullptr && is_tests)
-        {
-            generate_test_main(*program);
-        }
-        else if(program != nullptr)
+        if(program != nullptr)
         {
             const auto* main = program->main;
             const auto call = main != nullptr ? fmt::format("{}::{}()", namespace_name(name), function_name(*main)) : "";
@@ -1032,51 +1028,6 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         add_includes(&out.text, after_includes);
         return std::move(out.text);
-    }
-
-    /// The tests in the imported modules are first
-    void
-    generate_test_main(const CheckedProgram& program)
-    {
-        out.line();
-        out.line("int main(int argc, char** argv)");
-        out.begin();
-        out.line("return cz_test::run");
-        out.line("({");
-        for(const auto& checked: program.modules)
-        {
-            for(const auto& function: checked->functions)
-            {
-                const auto& test = function->declaration->test_name;
-                if(test.has_value() == false) { continue; }
-                std::string tags;
-                for(const auto& tag: function->declaration->test_tags) { tags += fmt::format("[{}]", tag); }
-                out.line(fmt::format
-                (
-                    "    {{{}, {}, {}, &{}::{}}},", c_string_literal(test->empty() ? "test without a name" : *test), c_string_literal(tags),
-                    c_string_literal(location_to_string(function->declaration->offset)), namespace_name(checked->module->name), function_name(*function)
-                ));
-            }
-        }
-        out.line(fmt::format("}}, {}, argc, argv);", find_set_seed(program)));
-        out.end();
-    }
-
-    /// The function in the random module, if it is used
-    static std::string
-    find_set_seed(const CheckedProgram& program)
-    {
-        for(const auto& checked: program.modules)
-        {
-            if(checked->module->name != random_module_name) { continue; }
-            for(const auto& function: checked->functions)
-            {
-                const auto is_ok = function->declaration->name == set_seed_name && function->structure == nullptr && function->return_type.kind == TypeKind::nothing
-                    && function->parameters.size() == 1 && function->parameters[0].type.kind == TypeKind::i64 && function->parameters[0].is_mutable == false;
-                if(is_ok) { return fmt::format("&{}::{}", namespace_name(checked->module->name), function_name(*function)); }
-            }
-        }
-        return "nullptr";
     }
 
     /// Stop the program, since the code has a error.
@@ -3048,6 +2999,54 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 };
 
 
+/// The function in the random module, if it is used
+std::string
+find_set_seed(const CheckedProgram& program)
+{
+    for(const auto& checked: program.modules)
+    {
+        if(checked->module->name != random_module_name) { continue; }
+        for(const auto& function: checked->functions)
+        {
+            const auto is_ok = function->declaration->name == set_seed_name && function->structure == nullptr && function->return_type.kind == TypeKind::nothing
+                && function->parameters.size() == 1 && function->parameters[0].type.kind == TypeKind::i64 && function->parameters[0].is_mutable == false;
+            if(is_ok) { return fmt::format("&{}::{}", namespace_name(checked->module->name), function_name(*function)); }
+        }
+    }
+    return "nullptr";
+}
+
+
+/// A file of its own, since the tests can be in modules that don't import each other. The tests in the imported modules are first.
+std::string
+generate_test_main(const CheckedProgram& program)
+{
+    std::string includes = fmt::format("#include \"{}\"\n", test_runner_name);
+    std::string tests;
+    for(const auto& checked: program.modules)
+    {
+        includes += fmt::format("#include \"{}.hpp\"\n", cpp_module_name(checked->module->name));
+        for(const auto& function: checked->functions)
+        {
+            const auto& test = function->declaration->test_name;
+            if(test.has_value() == false) { continue; }
+            std::string tags;
+            for(const auto& tag: function->declaration->test_tags) { tags += fmt::format("[{}]", tag); }
+            tests += fmt::format
+            (
+                "        {{{}, {}, {}, &{}::{}}},\n", c_string_literal(test->empty() ? "test without a name" : *test), c_string_literal(tags),
+                c_string_literal(location_to_string(function->declaration->offset)), namespace_name(checked->module->name), function_name(*function)
+            );
+        }
+    }
+    return fmt::format
+    (
+        "// generated by cz_compiler --tests\n{}\nint main(int argc, char** argv)\n{{\n    return cz_test::run\n    ({{\n{}    }}, {}, argc, argv);\n}}\n",
+        includes, tests, find_set_seed(program)
+    );
+}
+
+
 }}
 
 
@@ -3059,13 +3058,17 @@ std::vector<GeneratedFile>
 generate_cpp(const CheckedProgram& program, DanglingPointers dangling)
 {
     std::vector<GeneratedFile> ret;
-    if(program.is_tests) { ret.emplace_back(GeneratedFile{std::string{test_runner_name}, std::string{get_test_runner()}}); }
+    if(program.is_tests)
+    {
+        ret.emplace_back(GeneratedFile{std::string{test_runner_name}, std::string{get_test_runner()}});
+        ret.emplace_back(GeneratedFile{std::string{test_main_name}, generate_test_main(program)});
+    }
     for(const auto& module: program.modules)
     {
-        const auto is_main = module == program.modules.back();
+        const auto is_main = module.get() == program.main_module;
         auto generator = ModuleGenerator{*module, dangling, program.is_tests};
-        ret.emplace_back(GeneratedFile{module->module->name + ".hpp", generator.generate_header()});
-        ret.emplace_back(GeneratedFile{module->module->name + ".cpp", generator.generate_source(is_main ? &program : nullptr)});
+        ret.emplace_back(GeneratedFile{cpp_module_name(module->module->name) + ".hpp", generator.generate_header()});
+        ret.emplace_back(GeneratedFile{cpp_module_name(module->module->name) + ".cpp", generator.generate_source(is_main ? &program : nullptr)});
     }
     return ret;
 }

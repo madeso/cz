@@ -1,0 +1,43 @@
+from io import #all; // everything in it, so print can be used directly
+from std/array import Array; // there is a array.cz here too
+from array import #all;
+from memory import #all : memory;
+from geometry import #all : geo; // everything in it as geo.name
+from player/utils import clamp : clamp_player, max_health; // the first with another name
+from enemy/utils import #all : enemy;
+
+struct Cat #extend geo.Point
+{
+    func name(): string { return "cat"; }
+    func size(): int { return this.x + this.y; }
+}
+
+func name_of<T: geo.Named>(value: T): string { return value.name(); }
+func size_of(value: geo.Sized*): int { return value.size(); }
+func is_red(color: geo.Color): bool { return color == geo.Color.Red; }
+
+// this is used and not the one that is imported with #all
+func describe(count: int): string { return f"<{count}>"; }
+
+proc main()
+{
+    let numbers = Array [1, 2, 3];
+    print(f"{name}: {describe(numbers.size())}\n");
+    print(f"player: {clamp_player(200, to: max_health)}, enemy: {enemy.clamp(200, to: enemy.max_health)}\n");
+
+    let corner = geo.Point.origin();
+    let square = geo.Shape.Square{corner: geo.Point{x: 1, y: 2}, size: 3};
+    print(f"area: {geo.area(corner)} {geo.area(square)}\n");
+    print(f"pipeline: {2 |> geo.double |> geo.double()}\n");
+
+    let pair = geo.swap(geo.Pair<int>{first: 1, second: 2});
+    let change: (x: int) => int = geo.double;
+    let calculate = [=](x: int) => geo.double(x) + pair.first;
+    print(f"{pair.first} {pair.second} {change(3)} {calculate(3)} {is_red(.Red)}\n");
+
+    let cat = Cat{x: 1, y: 2};
+    let sized: geo.Sized& = memory.new(cat);
+    print(f"{name_of(cat)} {size_of(sized)}\n");
+    memory.free(move sized);
+    geo.@twice { print("again\n"); }
+}

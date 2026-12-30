@@ -2419,7 +2419,7 @@ TEST_CASE("checker for each with next", "[checker]")
             "struct May<T>: Nullish { value: T; has: bool; func has_value(): bool { return this.has; } func get(): #auto #imply_require(this.has == true) { return this.value; } }\n"
             "struct Up { at: int; proc mut next(): May<int> { this.at += 1; return May<int>{value: this.at, has: this.at < 5}; } } trait Sequence<T> { proc mut next(): May<T>; }\n"
             "struct Map<S: Sequence<T>, T, R> { s: S; f: (x: T) => R; proc mut next(): May<R> { let x = this.s.next(); return May<R>{value: this.f(x.value), has: x.has}; } }\n";
-        return check_files({{"nullish.cz", nullish}, {"memory.cz", memory}, {"main.cz", start + code}}).errors;
+        return check_files({{"std/nullish.cz", nullish}, {"memory.cz", memory}, {"main.cz", start + code}}).errors;
     };
     const std::string ok[] =
     {
@@ -2604,7 +2604,7 @@ TEST_CASE("checker format", "[checker]")
     CHECK(StringEq(check_format("let a = 1; _ = fuel(f: 1);"), {"main.cz:4:16 There is no function named 'fuel'"}));
 
     // the module needs to be the one from the standard library
-    CHECK(StringEq(check_errors("func main() { _ = f\"{1}\"; _ = t\"\"; }"), {"main.cz:1:31 Unable to find module 'template', t-strings need it"}));
+    CHECK(StringEq(check_errors("func main() { _ = f\"{1}\"; _ = t\"\"; }"), {"main.cz:1:31 Unable to find module 'std/template', t-strings need it"}));
     CHECK(StringEq(check_files({{"main.cz", "func main() { _ = t\"\"; }"}, {"std/template.cz", "export struct Template { strings: string; }"}}).errors, {"main.cz:1:19 t-strings can't be used, the module 'template' isn't the one from the standard library"}));
     CHECK(StringEq(check_files({{"main.cz", "func main() { _ = t\"\"; }"}, {"std/template.cz", "struct Template { strings: string; }"}, {"template.cz", ""}}).errors, {"main.cz:1:19 t-strings can't be used, the module 'template' isn't the one from the standard library"}));
 }
@@ -2682,16 +2682,16 @@ TEST_CASE("checker nullish", "[checker]")
     SECTION("structs")
     {
         CHECK(StringEq(check_nullish("func f(o: Opt<int>, e: Ext, a: Fixed): int { return o ?? e ?? a ?? 1; } func g(o: Opt<Car&>): int { return o?.next?.fuel ?? o?.get_fuel() ?? 1; } func h(o: Opt<Car&>, c: Car*): Car* { return o ?? c; }"), {}));
-        CHECK(StringEq(check_nullish("func f(a: Loose): int { return a ?? 1; } func g(a: Loose): int { return a?.v ?? 1; }"), {"main.cz:5:34 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:4:8 note: add : Nullish after the name, it is in the nullish module", "main.cz:5:74 '?.' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:4:8 note: add : Nullish after the name, it is in the nullish module"}));
+        CHECK(StringEq(check_nullish("func f(a: Loose): int { return a ?? 1; } func g(a: Loose): int { return a?.v ?? 1; }"), {"main.cz:5:34 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:4:8 note: add : Nullish after the name, it is in the std/nullish module", "main.cz:5:74 '?.' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:4:8 note: add : Nullish after the name, it is in the std/nullish module"}));
         CHECK(StringEq(check_nullish("func f(a: Fixed): int { return a ?? 'a'; } func g(a: Fixed): Fixed { return a ?? a; }"), {"main.cz:5:37 Expected i64 but found string", "main.cz:5:82 Expected i64 but found Fixed", "main.cz:5:77 Expected Fixed but found i64"}));
         CHECK(StringEq(check_nullish("func f(o: Opt<Car*?>): int { return o?.fuel ?? 1; } func g(o: Opt<Car*?>): Car*? { return o ?? null; }"), {"main.cz:5:37 get() returns a pointer that could be null too, write (o ?? null) to handle both"}));
         CHECK(StringEq(check_nullish("func make(): Opt<int> { return Opt<int>{data: .None{}}; } func f(): int { return make() ?? 1; }"), {}));
         CHECK(StringEq(check_nullish("struct A: Nullish { a: int; func has_value(): int { return 1; } proc get() { } }"), {"main.cz:5:11 A doesn't satisfy Nullish", "main.cz:5:34 note: 'has_value()' needs to return bool, but it returns i64", "main.cz:5:70 note: 'get()' needs to be a func", "main.cz:5:70 note: 'get()' needs to return something"}));
-        CHECK(StringEq(check_nullish("func f<T: Nullish>(a: T): bool { _ = a ?? 1; return a.has_value(); } func g(a: Fixed): bool { return f(a); } func h(a: Loose): bool { return f(a); }"), {"main.cz:5:40 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:5:142 note: in 'f<Loose>' that is used here", "main.cz:4:8 note: add : Nullish after the name, it is in the nullish module"}));
+        CHECK(StringEq(check_nullish("func f<T: Nullish>(a: T): bool { _ = a ?? 1; return a.has_value(); } func g(a: Fixed): bool { return f(a); } func h(a: Loose): bool { return f(a); }"), {"main.cz:5:40 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is Loose", "main.cz:5:142 note: in 'f<Loose>' that is used here", "main.cz:4:8 note: add : Nullish after the name, it is in the std/nullish module"}));
     }
 
     // it has to be the one from the module
-    CHECK(StringEq(check_errors("trait Nullish { func has_value(): bool; func get(): int; } struct A: Nullish { a: int; func has_value(): bool { return true; } func get(): int { return this.a; } } func f(a: A): int { return a ?? 1; } func main() {}"), {"main.cz:1:194 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is A", "main.cz:1:67 note: add : Nullish after the name, it is in the nullish module"}));
+    CHECK(StringEq(check_errors("trait Nullish { func has_value(): bool; func get(): int; } struct A: Nullish { a: int; func has_value(): bool { return true; } func get(): int { return this.a; } } func f(a: A): int { return a ?? 1; } func main() {}"), {"main.cz:1:194 '??' needs a pointer that can be null or a struct with the trait Nullish, but this is A", "main.cz:1:67 note: add : Nullish after the name, it is in the std/nullish module"}));
 }
 
 
@@ -3266,7 +3266,7 @@ TEST_CASE("checker tests", "[checker]")
         // a function in a struct could be called by something else
         {"#test { struct A { func f() { #check true; } } A{}.f(); } func main() { }", {"main.cz:1:31 #check can only be used in a #test, use #assert in other code"}},
         {"#test { #check 1; #check_false \"\"; #check true, 1; let a = #generate(1, \"\"); let b = #generate(null, null); } func main() { }", {"main.cz:1:16 Expected bool but found i64", "main.cz:1:32 Expected bool but found string", "main.cz:1:49 Expected string but found i64", "main.cz:1:73 Expected i64 but found string", "main.cz:1:70 note: the type is from this value, specify the type of the variable if it is wrong", "main.cz:1:96 It isn't known what type this null has", "main.cz:1:102 It isn't known what type this null has"}},
-        {"#test { return 1; } func main() { }", {"main.cz:1:16 A #test can't return a value"}},
+        {"#test { return 1; } func main() { }", {"main.cz:1:16 A #test or #example can't return a value"}},
         // the test continues, so nothing is known after it
         {"struct A { x: int; } proc f(a: A*?) { #assert a != null; _ = a.x; } #test { let a: A*? = null; #check a != null; _ = a.x; #check_false a == null, f\"{a.x}\"; } func main() { }", {"main.cz:1:118 'a' could be null, check that a != null first", "main.cz:1:150 'a' could be null, check that a != null first"}},
         {"from memory import new, free; #test { let a = new(1); let b = #generate(move a, new(2)); free(move b); } func main() { }", {"main.cz:1:43 'a' isn't always moved, so it could still own something at the end of its scope", "main.cz:1:73 note: moved here"}},

@@ -133,28 +133,28 @@ TEST_CASE("generate a hpp and cpp for each module", "[generator]")
     });
     REQUIRE(files.size() == 4);
 
-    CHECK(StringEq(find_file(files, "io.hpp"),
-        "// generated from io.cz\n"
+    CHECK(StringEq(find_file(files, "std__io.hpp"),
+        "// generated from std/io.cz\n"
         "#pragma once\n"
         "\n"
         "#include <cstdint>\n"
         "#include <string>\n"
         "#include <variant>\n"
         "\n"
-        "namespace cz_io\n"
+        "namespace cz_std__io\n"
         "{\n"
         "    void print(const std::string& message);\n"
         "}\n"
     ));
-    CHECK(StringEq(find_file(files, "io.cpp"),
-        "// generated from io.cz\n"
-        "#include \"io.hpp\"\n"
+    CHECK(StringEq(find_file(files, "std__io.cpp"),
+        "// generated from std/io.cz\n"
+        "#include \"std__io.hpp\"\n"
         "\n"
         "#include <cstdlib>\n"
         "#include <limits>\n"
         "#include <iostream>\n"
         "\n"
-        "namespace cz_io\n"
+        "namespace cz_std__io\n"
         "{\n"
         "    void print([[maybe_unused]] const std::string& message)\n"
         "    {\n"
@@ -173,7 +173,7 @@ TEST_CASE("generate a hpp and cpp for each module", "[generator]")
         "{\n"
         "    void main()\n"
         "    {\n"
-        "        cz_io::print(std::string(\"hi\"));\n"
+        "        cz_std__io::print(std::string(\"hi\"));\n"
         "    }\n"
         "}\n"
         "\n"
@@ -1105,9 +1105,13 @@ TEST_CASE("generate tests", "[generator]")
     CHECK(code.find("if((cz_left == cz_right) == true)") != std::string::npos);
     CHECK(code.find("cz_assert_failed(\"main.cz:1:138: 'x > 0' is false\"") != std::string::npos);
     CHECK(code.find("std::exit") == std::string::npos);
-    CHECK(code.find("{\"test without a name\", \"\", \"other.cz:1:36\", &cz_other::cz_user_cz_test_1},\n") != std::string::npos);
-    CHECK(code.find("{\"a \\\"b\\\"\", \"\", \"main.cz:1:41\", &cz_main::cz_user_cz_test_1},\n") != std::string::npos);
-    CHECK(code.find("in the library") == std::string::npos);
+    CHECK(code.find("int main(") == std::string::npos);
+    const auto main = find_file(files, "cz_test_main.cpp");
+    CAPTURE(main);
+    CHECK(main.find("#include \"other.hpp\"\n") != std::string::npos);
+    CHECK(main.find("{\"test without a name\", \"\", \"other.cz:1:36\", &cz_other::cz_user_cz_test_1},\n") != std::string::npos);
+    CHECK(main.find("{\"a \\\"b\\\"\", \"\", \"main.cz:1:41\", &cz_main::cz_user_cz_test_1},\n") != std::string::npos);
+    CHECK(main.find("in the library") == std::string::npos);
 
     // and nothing of it is in a regular program
     auto regular = source;
@@ -1129,7 +1133,8 @@ TEST_CASE("generate sections and tags", "[generator]")
             {}, cz::AllowedErrors::none, cz::ProgramKind::tests
         );
         CHECK(StringEq(result.errors, std::vector<std::string>{}));
-        return find_file(cz::generate_cpp(result.checked), "main.cpp");
+        const auto files = cz::generate_cpp(result.checked);
+        return find_file(files, "main.cpp") + find_file(files, "cz_test_main.cpp");
     };
 
     const auto sections = generate_test("#test \"a\" [slow, math] { #section \"b\" { #check true; } #section { #section \"c\" { } } #check true; }");
@@ -1142,5 +1147,5 @@ TEST_CASE("generate sections and tags", "[generator]")
 
     const auto random = generate_test("from random import one; #test { #check one() == 1; }");
     CAPTURE(random);
-    CHECK(random.find("}, &cz_random::set_seed, argc, argv);") != std::string::npos);
+    CHECK(random.find("}, &cz_std__random::set_seed, argc, argv);") != std::string::npos);
 }

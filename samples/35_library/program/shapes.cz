@@ -1,0 +1,2 @@
+// the same path as in the library, that is shapes/shapes
+export func describe(count: int): string { return f"{count} circles\n"; }

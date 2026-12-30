@@ -228,6 +228,7 @@ TEST_CASE("unnamed finds functions in files that aren't imported", "[unnamed]")
     CHECK(StringEq(check_files(files).errors,
     {
         "main.cz:1:32 The function to call isn't decided",
+        "not a name.cz:1:30 note: could be e(S{}) if it is imported from \"./not a name\", declared as: func e(x: S)",
         "other.cz:2:13 note: could be f(S{}) if it is imported from 'other', declared as: func f(x: S)"
     }));
 
@@ -270,7 +271,7 @@ TEST_CASE("unnamed can search in sub folders", "[unnamed]")
         {"sub/deep/three.cz", "export func t(): bool { return true; }"},
         {"std/more/four.cz", "export func h(x: string): bool { return true; }"},
 
-        // the file that can be imported is used if the names are the same, and errors are ignored
+        // files in different folders can have the same name, and errors are ignored
         {"sub/near.cz", "export func i(x: string): bool { return true; }"},
         {"sub/error.cz", "export func j(x: string): bool { return 1; }"}
     };
@@ -285,9 +286,10 @@ TEST_CASE("unnamed can search in sub folders", "[unnamed]")
     {
         "main.cz:1:29 The function to call isn't decided",
         near,
-        "std/more/four.cz:1:13 note: could be h(\"\") if 'std/more/four.cz' is moved next to 'main.cz' and it is imported from 'four', declared as: func h(x: string): bool",
-        "sub/one.cz:1:13 note: could be f(\"\") if 'sub/one.cz' is moved next to 'main.cz' and it is imported from 'one', declared as: func f(x: string): bool",
-        "sub/deep/two.cz:1:34 note: could be g(\"\") if 'sub/deep/two.cz', 'sub/deep/three.cz' are moved next to 'main.cz' and it is imported from 'two', declared as: func g(x: string): bool"
+        "std/more/four.cz:1:13 note: could be h(\"\") if it is imported from 'more/four', declared as: func h(x: string): bool",
+        "sub/deep/two.cz:1:34 note: could be g(\"\") if it is imported from 'sub/deep/two', declared as: func g(x: string): bool",
+        "sub/near.cz:1:13 note: could be i(\"\") if it is imported from 'sub/near', declared as: func i(x: string): bool",
+        "sub/one.cz:1:13 note: could be f(\"\") if it is imported from 'sub/one', declared as: func f(x: string): bool"
     }));
 
     // functions that need to be imported aren't wanted

@@ -56,7 +56,7 @@ constexpr Keyword keywords_in_values[] = {{"true", ""}, {"false", ""}, {"null", 
 
 constexpr std::string_view hash_keywords[] =
 {
-    "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#emit", "#extend", "#generate",
+    "#all", "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#emit", "#extend", "#generate",
     "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#section", "#test", "#undefined", "#values"
 };
 
@@ -150,7 +150,7 @@ struct Completer
     }
 
     static std::string
-    make_call(const FunctionDeclaration& function, std::size_t first_argument = 0)
+    make_call(const std::string& name, const FunctionDeclaration& function, std::size_t first_argument = 0)
     {
         std::vector<std::string> arguments;
         for(auto index = first_argument; index < function.parameters.size(); index += 1)
@@ -159,12 +159,12 @@ struct Completer
             const auto label = x.argument_name.empty() ? "" : x.argument_name + ": ";
             arguments.emplace_back(fmt::format("{}{}${{{}:{}}}", label, x.is_mutable ? "mut " : "", arguments.size() + 1, x.name));
         }
-        return fmt::format("{}({})", function.name, fmt::join(arguments, ", "));
+        return fmt::format("{}({})", name, fmt::join(arguments, ", "));
     }
 
     /// Something that is declared, the module is only set if it needs to be imported
     void
-    add_declared(const DeclaredName& x, const std::string& module = "", const Analysis* importing = nullptr)
+    add_declared(const DeclaredName& x, const Analysis* other = nullptr, const Analysis* importing = nullptr)
     {
         auto item = Completion{CompletionKind::name, x.kind, x.name, x.name, false, x.code, x.documentation};
         const auto next = source.find_first_not_of(" \t", offset + (result.replaced.end - result.replaced.start));
@@ -173,28 +173,29 @@ struct Completer
         {
             const auto is_piped = find_before() == TokenType::PIPE;
             // functions with the same name have different argument names
-            item.label = signature_label(*x.function);
+            item.label = signature_label(x.name, *x.function);
             const auto has_no_arguments = is_piped && x.function->parameters.size() <= 1;
             if(has_arguments == false && has_no_arguments == false)
             {
-                item.text = make_call(*x.function, is_piped ? 1 : 0);
+                item.text = make_call(x.name, *x.function, is_piped ? 1 : 0);
                 item.is_snippet = item.text.find('$') != std::string::npos;
             }
         }
         if(importing != nullptr)
         {
-            item.edits.emplace_back(cz::add_import(*importing, module, x.name));
+            const auto module = workspace->find_import_name(*importing, other->main_file);
+            item.edits.emplace_back(cz::add_import(*importing, other->main_file, module, x.name));
             item.from_module = module;
         }
         add(std::move(item));
     }
 
     static std::string
-    signature_label(const FunctionDeclaration& function)
+    signature_label(const std::string& name, const FunctionDeclaration& function)
     {
         std::vector<std::string> names;
         for(const auto& x: function.parameters) { names.emplace_back(x.argument_name.empty() || x.argument_name == x.name ? x.name : x.argument_name + " " + x.name); }
-        return fmt::format("{}({})", function.name, fmt::join(names, ", "));
+        return fmt::format("{}({})", name, fmt::join(names, ", "));
     }
 
     /// Everything that is declared outside of functions and types, also if it isn't imported yet
@@ -204,20 +205,18 @@ struct Completer
     {
         for(const auto& [place, x]: analysis.declared)
         {
-            if(place.file == file && x.container.empty() && x.kind != NameKind::variable && is_wanted(x)) { add_declared(x); }
+            if(place.file == file && x.container.empty() && x.kind != NameKind::variable && (x.kind == NameKind::module || is_wanted(x))) { add_declared(x); }
         }
         std::set<std::string> imported;
         for(const auto& import: analysis.main().module->imports)
         {
-            for(const auto& name: import.names)
+            for(const auto& name: import.names) { imported.insert(name.name); }
+            const auto has_module_name = import.all && import.all->name.empty() == false; // then it is only used after that name
+            if(import.is_export || import.is_for_templates || has_module_name) { continue; }
+            for(const auto& [name, declared]: analysis.find_imported(import))
             {
-                imported.insert(name.name);
-                if(import.is_export || import.is_for_templates) { continue; }
-                for(const auto& place: analysis.graph.find_declarations({file, name.offset.start}))
-                {
-                    const auto* declared = analysis.find_declared(place);
-                    if(declared != nullptr && is_wanted(*declared)) { add_declared(*declared); }
-                }
+                // the ones with a new name are declared in this file
+                if(name == declared->name && is_wanted(*declared)) { add_declared(*declared); }
             }
         }
         for(const auto* other: workspace->find_importable(file)) { add_exported(analysis, *other, imported, is_wanted); }
@@ -235,7 +234,7 @@ struct Completer
         for(const auto& [place, x]: other.declared)
         {
             const auto is_new = place.file == other.main_file && x.is_exported && x.container.empty() && imported.contains(x.name) == false;
-            if(is_new && is_wanted(x)) { add_declared(x, other.main().module->name, &analysis); }
+            if(is_new && is_wanted(x)) { add_declared(x, &other, &analysis); }
         }
     }
 
@@ -351,9 +350,31 @@ struct Completer
         if(type.kind == TypeKind::structure && start.empty()) { add_functions(analysis, *type.structure, true); }
     }
 
+    /// After `name.` for a module that is imported with a name
+    void
+    add_names_in_module(const Analysis& analysis, const std::string& module, UnknownName::Kind kind)
+    {
+        for(const auto& import: analysis.main().module->imports)
+        {
+            if(import.all.has_value() == false || import.all->name != module) { continue; }
+            for(const auto& [name, declared]: analysis.find_imported(import))
+            {
+                const auto is_wanted = kind == UnknownName::Kind::type ? is_type(declared->kind)
+                    : kind == UnknownName::Kind::trait ? declared->kind == NameKind::trait || declared->kind == NameKind::interface
+                    : declared->kind != NameKind::trait;
+                if(is_wanted) { add_declared(*declared); }
+            }
+        }
+    }
+
     void
     add_unknown(const Analysis& analysis, const UnknownName& x)
     {
+        if(const auto dot = x.name.find('.'); dot != std::string::npos)
+        {
+            add_names_in_module(analysis, x.name.substr(0, dot), x.kind);
+            return;
+        }
         switch(x.kind)
         {
         case UnknownName::Kind::type: add_types(analysis, x.local_types); break;
@@ -454,6 +475,13 @@ struct Completer
         return ret;
     }
 
+    /// It could be in a module, `name.marker`
+    static bool
+    is_marker(const UnknownName& x)
+    {
+        return x.name == marker || x.name.ends_with("." + std::string{marker});
+    }
+
     /// Returns null if nothing is found
     std::unique_ptr<Analysis>
     find_with_marker()
@@ -468,7 +496,7 @@ struct Completer
             changed += "\n" + find_missing_blocks(scan_tokens(std::make_shared<Source>(file, changed), &ignore).tokens);
             auto analysis = workspace->analyze_changed(file, {{file, changed}});
             const auto has_marker = [this](const OffsetNoSource& x) { return x.start <= offset && offset < x.end; };
-            const auto is_known = std::any_of(analysis->unknown.begin(), analysis->unknown.end(), [](const UnknownName& x) { return x.name == marker; })
+            const auto is_known = std::any_of(analysis->unknown.begin(), analysis->unknown.end(), &is_marker)
                 || std::any_of(analysis->expected.begin(), analysis->expected.end(), [&](const auto& x) { return has_marker(x.first); });
             if(is_known) { return analysis; }
         }
@@ -497,36 +525,55 @@ struct Completer
     bool
     add_import(const Analysis& analysis)
     {
-        if(find_before() == TokenType::FROM)
+        // what already is written of the path
+        std::string folders;
+        auto from = tokens.size() - 1;
+        while(from >= 2 && tokens[from - 1].type == TokenType::SLASH && tokens[from - 2].type == TokenType::IDENTIFIER)
+        {
+            folders = std::string{tokens[from - 2].lexeme} + "/" + folders;
+            from -= 2;
+        }
+        if(from > 0 && tokens[from - 1].type == TokenType::FROM)
         {
             std::set<std::string> modules;
-            for(const auto* x: workspace->find_importable(file)) { modules.insert(x->main().module->name); }
-            for(const auto& [name, x]: analysis.files) { if(name != file) { modules.insert(x.module->name); } }
-            for(const auto& x: modules) { add(Completion{CompletionKind::module, std::nullopt, x, x, false, "", ""}); }
+            for(const auto* x: workspace->find_importable(file)) { modules.insert(workspace->find_import_name(analysis, x->main_file)); }
+            for(const auto& [name, x]: analysis.files) { if(name != file) { modules.insert(workspace->find_import_name(analysis, name)); } }
+            for(const auto& x: modules)
+            {
+                if(x.starts_with(folders) == false) { continue; }
+                const auto rest = x.substr(folders.size());
+                add(Completion{CompletionKind::module, std::nullopt, rest, rest, false, "", ""});
+            }
             return true;
         }
 
         auto index = tokens.size() - 1;
         std::set<std::string> written;
-        const auto is_in_list = [](TokenType x) { return x == TokenType::IDENTIFIER || x == TokenType::MACRO || x == TokenType::COMMA || x == TokenType::LEFT_BRACKET || x == TokenType::RIGHT_BRACKET; };
+        const auto is_in_list = [](TokenType x) { return x == TokenType::COLON || x == TokenType::HASH_ALL || x == TokenType::IDENTIFIER || x == TokenType::MACRO || x == TokenType::COMMA || x == TokenType::LEFT_BRACKET || x == TokenType::RIGHT_BRACKET; };
         while(index > 0 && is_in_list(tokens[index - 1].type))
         {
             index -= 1;
             written.insert(std::string{tokens[index].lexeme});
         }
-        const auto is_import = index >= 3 && (tokens[index - 1].type == TokenType::IMPORT || tokens[index - 1].type == TokenType::EXPORT) && tokens[index - 3].type == TokenType::FROM;
-        if(is_import == false) { return false; }
-        const auto module = std::string{tokens[index - 2].lexeme} + ".cz";
-        for(const auto& folder: {std::filesystem::path{file}.parent_path(), workspace->std_dir})
+        if(index < 3 || (tokens[index - 1].type != TokenType::IMPORT && tokens[index - 1].type != TokenType::EXPORT)) { return false; }
+        const auto is_file = tokens[index - 2].type == TokenType::STRING;
+        auto name = is_file ? std::get<std::string>(tokens[index - 2].literal) : std::string{tokens[index - 2].lexeme};
+        auto start = index - 2;
+        while(is_file == false && start >= 2 && tokens[start - 1].type == TokenType::SLASH)
         {
-            const auto* other = workspace->find(normalize_path(folder / module));
-            if(other == nullptr) { continue; }
-            for(const auto& [place, x]: other->declared)
-            {
-                if(place.file != other->main_file || x.is_exported == false || x.container.empty() == false || written.contains(x.name)) { continue; }
-                add(Completion{CompletionKind::name, x.kind, x.name, x.name, false, x.code, x.documentation});
-            }
-            return true;
+            name = std::string{tokens[start - 2].lexeme} + "/" + name;
+            start -= 2;
+        }
+        if(start == 0 || tokens[start - 1].type != TokenType::FROM) { return false; }
+        const auto module = workspace->find_module(file, name, is_file);
+        const auto* other = module ? workspace->find(*module) : nullptr;
+        // the new name can be anything
+        if(other == nullptr || find_before() == TokenType::COLON) { return true; }
+        if(written.empty()) { add_keyword("#all"); }
+        for(const auto& [place, x]: other->declared)
+        {
+            if(place.file != other->main_file || x.is_exported == false || x.container.empty() == false || written.contains(x.name)) { continue; }
+            add(Completion{CompletionKind::name, x.kind, x.name, x.name, false, x.code, x.documentation});
         }
         return true;
     }
@@ -622,7 +669,7 @@ struct Completer
         for(const auto& x: found->unknown)
         {
             const auto is_member = x.kind == UnknownName::Kind::member || x.kind == UnknownName::Kind::static_member;
-            if(x.name == marker && (is_after_dot == false || is_member)) { add_unknown(*found, x); }
+            if(x.name == marker ? is_after_dot == false || is_member : is_marker(x)) { add_unknown(*found, x); }
         }
     }
 };
@@ -772,7 +819,7 @@ find_hover(const Analysis& analysis, std::size_t offset)
     if(const auto module = analysis.imported_files.find(place); module != analysis.imported_files.end())
     {
         const auto& documentation = analysis.files.at(module->second).module->documentation;
-        return Hover{range, code_block(fmt::format("from {}", token->lexeme)) + (documentation != nullptr ? "\n\n" + documentation->text : "")};
+        return Hover{range, code_block(fmt::format("from {}", analysis.files.at(module->second).module->name)) + (documentation != nullptr ? "\n\n" + documentation->text : "")};
     }
 
     constexpr std::size_t max_count = 4;

@@ -2,8 +2,9 @@ module         -> declaration* EOF ;
 declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | interface | union | enum | typedef | constDecl | function | macro ) attributesAfter* | test ;
 test           -> "#test" STRING? ( "[" IDENTIFIER ( "," IDENTIFIER )* "]" )? block ; # without export, attributes and documentation
 
-import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
-importedName   -> attributes* ( IDENTIFIER | MACRO ) ;
+import         -> "from" ( IDENTIFIER ( "/" IDENTIFIER )* | STRING ) ( "import" | "export" ) ( importedName ( "," importedName )* | attributes* "#all" ( ":" IDENTIFIER )? ) ";" ;
+importedName   -> attributes* ( IDENTIFIER ( ":" IDENTIFIER )? | MACRO ( ":" MACRO )? ) ;
+# after `#all : name`, a `name.IDENTIFIER` is a single IDENTIFIER and `name.MACRO` a single MACRO in everything below
 
 struct         -> "struct" ( "#array" | "#dictionary" )? IDENTIFIER typeParameters? ( ":" traitName ( "," traitName )* )? ( "#extend" type )? "{" ( doc? field ";" | doc? structFunction | hintVariables )* "}" ;
 typeParameters -> "<" typeParameter ( "," typeParameter )* ">" ;

@@ -1,0 +1,10 @@
+from io import print;
+from shapes import Circle, area;
+from "./utils" import line;
+from "../units/utils" import name;
+
+export proc show(circle: Circle, in unit: string)
+{
+    print(line(f"the largest area is {area(circle)} {unit}"));
+    #assert unit == name();
+}

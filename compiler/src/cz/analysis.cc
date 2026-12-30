@@ -401,7 +401,7 @@ struct DeclarationFinder
         {
             for(const auto& x: import.names)
             {
-                if(x.name == name) { return Place{x.offset.source->filename, x.offset.start}; }
+                if(x.local_name == name && import.all.has_value() == false) { return Place{x.local_offset.source->filename, x.local_offset.start}; }
             }
         }
         for(const auto& [place, x]: analysis->declared)
@@ -604,9 +604,11 @@ struct OtherNames
         {
             if(token.type != TokenType::MACRO) { continue; }
             const auto name = std::string{token.lexeme};
-            const auto found = find_documented(program, module, "", name);
-            const auto place = found ? find_place(*found->module, name, "") : std::nullopt;
-            if(place) { add(name, token.offset.start, *place); }
+            const auto index = static_cast<std::size_t>(&token - file.tokens.data());
+            const auto is_in_module = index >= 2 && file.tokens[index - 1].type == TokenType::DOT;
+            const auto found = find_documented(program, module, "", is_in_module ? fmt::format("{}.{}", file.tokens[index - 2].lexeme, name) : name);
+            const auto place = found ? find_place(*found->module, found->name, "") : std::nullopt;
+            if(place && found->name == name) { add(name, token.offset.start, *place); }
         }
         for_each_documentation(module, [&](const std::string& type_name, const Documentation& documentation)
         {
@@ -614,10 +616,13 @@ struct OtherNames
             {
                 const auto found = is_link(see.name) ? std::nullopt : find_documented(program, module, type_name, see.name);
                 if(found.has_value() == false) { continue; }
-                const auto dot = see.name.find('.');
+                const auto [declared, member] = split_documented(module, see.name);
+                const auto dot = member.empty() ? std::string::npos : declared.size();
                 if(dot != std::string::npos || found->member.empty())
                 {
-                    if(const auto place = find_place(*found->module, found->name, "")) { add(found->name, see.offset.start, *place); }
+                    // the name of the module could be before it, and it could be called something else here
+                    const auto place = find_place(*found->module, found->name, "");
+                    if(place && declared.ends_with(found->name)) { add(found->name, see.offset.start + declared.size() - found->name.size(), *place); }
                 }
                 if(found->member.empty() == false)
                 {
@@ -626,7 +631,38 @@ struct OtherNames
                 }
             }
         });
-        for(const auto& import: module.imports) { add_import(import); }
+        for(const auto& import: module.imports)
+        {
+            add_import(import);
+            if(import.all) { add_module_name(*import.all, 0, file.source->source.size(), false); }
+        }
+    }
+
+    /// `#all : name`, and all places where it is used
+    void
+    add_module_name(const ImportedAll& all, std::size_t start, std::size_t end, bool is_example) const
+    {
+        if(all.name.empty()) { return; }
+        const auto declaration = Place{file.source->filename, all.name_offset.start};
+        analysis->graph.names.insert({declaration, all.name});
+        analysis->declared.insert({declaration, DeclaredName{NameKind::module, all.name, declaration, {all.name_offset.start, all.name_offset.end}, "", false, "import #all : " + all.name}});
+        auto in_example = false;
+        for(std::size_t index = 1; index + 1 < file.tokens.size(); index += 1)
+        {
+            const auto& token = file.tokens[index];
+            if(token.type == TokenType::DOC_EXAMPLE) { in_example = true; }
+            if(token.type == TokenType::DOC_EXAMPLE_END) { in_example = false; }
+            const auto before = file.tokens[index - 1].type;
+            const auto is_use = token.type == TokenType::IDENTIFIER && token.lexeme == all.name && file.tokens[index + 1].type == TokenType::DOT && before != TokenType::DOT && before != TokenType::QUESTION_DOT;
+            if(is_use && in_example == is_example && start <= token.offset.start && token.offset.start < end) { add(all.name, token.offset.start, declaration); }
+        }
+    }
+
+    std::size_t
+    find_example_end(std::size_t start) const
+    {
+        const auto end = std::find_if(file.tokens.begin(), file.tokens.end(), [start](const Token& x) { return x.type == TokenType::DOC_EXAMPLE_END && x.offset.start >= start; });
+        return end != file.tokens.end() ? end->offset.start : start;
     }
 
     /// The names that are imported in examples, where the same name could be imported in several of them
@@ -637,7 +673,17 @@ struct OtherNames
         {
             for(const auto& example: documentation.examples)
             {
-                for(const auto& import: example.imports) { add_import(import); }
+                for(auto import: example.imports)
+                {
+                    // only the copy in the made up module knows what it is
+                    const auto& found = program.modules.back()->imports;
+                    const auto same = std::find_if(found.begin(), found.end(), [&import](const ImportDeclaration& x) { return x.written_name == import.module_name && x.is_file == import.is_file && x.all.has_value() == import.all.has_value(); });
+                    if(same == found.end()) { continue; }
+                    import.module_name = same->module_name;
+                    import.is_failed = same->is_failed;
+                    add_import(import);
+                    if(import.all) { add_module_name(*import.all, example.offset.start, find_example_end(example.offset.start), true); }
+                }
             }
         });
     }
@@ -646,13 +692,30 @@ struct OtherNames
     add_import(const ImportDeclaration& import) const
     {
         const auto found = std::find_if(program.modules.begin(), program.modules.end(), [&import](const auto& x) { return x->name == import.module_name; });
-        if(import.is_for_templates || found == program.modules.end()) { return; }
-        analysis->imported_files.insert({Place{file.source->filename, import.module_offset.start}, (*found)->source->filename});
+        if(import.is_for_templates || import.is_failed || found == program.modules.end()) { return; }
+        for(const auto& token: file.tokens)
+        {
+            const auto is_part = token.offset.start >= import.module_offset.start && token.offset.end <= import.module_offset.end;
+            if(is_part && (token.type == TokenType::IDENTIFIER || token.type == TokenType::STRING)) { analysis->imported_files.insert({Place{file.source->filename, token.offset.start}, (*found)->source->filename}); }
+        }
+        if(import.all) { return; }
         for(const auto& x: import.names)
         {
             const auto declared = find_documented(program, **found, "", x.name);
-            const auto place = declared ? find_place(*declared->module, x.name, "") : std::nullopt;
-            if(place) { add(x.name, x.offset.start, *place); }
+            const auto place = declared ? find_place(*declared->module, declared->name, "") : std::nullopt;
+            if(place && declared->name == x.name) { add(x.name, x.offset.start, *place); }
+            if(place && x.local_name != x.name)
+            {
+                // a new name for the same thing
+                auto renamed = analysis->declared.at(*place);
+                renamed.name = x.local_name;
+                renamed.place = {file.source->filename, x.local_offset.start};
+                renamed.range = {x.offset.start, x.local_offset.end};
+                renamed.is_exported = import.is_export;
+                analysis->graph.names.insert({renamed.place, x.local_name});
+                const auto new_place = renamed.place;
+                analysis->declared.insert({new_place, std::move(renamed)});
+            }
         }
     }
 };
@@ -770,7 +833,9 @@ AnalyzedFile::find_token(std::size_t offset) const
 const Token*
 AnalyzedFile::find_name(std::size_t offset) const
 {
-    const auto is_word = [offset](const Token& x) { return x.offset.start <= offset && offset <= x.offset.end && (x.type == TokenType::MACRO || is_name(std::string{x.lexeme})); };
+    // the file in a import is a name too
+    const auto is_file = [this](const Token& x) { return x.type == TokenType::STRING && &x != tokens.data() && (&x - 1)->type == TokenType::FROM; };
+    const auto is_word = [&](const Token& x) { return x.offset.start <= offset && offset <= x.offset.end && (x.type == TokenType::MACRO || is_name(std::string{x.lexeme}) || is_file(x)); };
     const auto* token = find_token(offset);
     if(token == nullptr) { return nullptr; }
     if(is_word(*token)) { return token; }
@@ -783,6 +848,28 @@ Analysis::find_declared(const Place& place) const
 {
     const auto found = declared.find(place);
     return found != declared.end() ? &found->second : nullptr;
+}
+
+
+std::vector<std::pair<std::string, const DeclaredName*>>
+Analysis::find_imported(const ImportDeclaration& import) const
+{
+    std::vector<std::pair<std::string, const DeclaredName*>> ret;
+    const auto& modules = program().modules;
+    const auto module = std::find_if(modules.begin(), modules.end(), [&import](const auto& x) { return x->name == import.module_name; });
+    if(import.is_failed || module == modules.end()) { return ret; }
+    for(const auto& name: import.names)
+    {
+        const auto found = find_documented(program(), **module, "", name.name);
+        if(found.has_value() == false) { continue; }
+        for(const auto& [place, x]: declared)
+        {
+            // functions can have the same name
+            const auto is_same = x.name == found->name && x.container.empty() && x.kind != NameKind::variable && place.file == found->module->source->filename;
+            if(is_same) { ret.emplace_back(import.all ? name.name : name.local_name, &x); }
+        }
+    }
+    return ret;
 }
 
 
@@ -819,7 +906,7 @@ is_name(const std::string& name)
 
 
 std::unique_ptr<Analysis>
-analyze(const std::string& file, std::string source, const std::filesystem::path& std_dir, const FileReader& read_file)
+analyze(const std::string& file, std::string source, const std::filesystem::path& std_dir, const FileReader& read_file, const ImportSearch& search)
 {
     auto ret = std::make_unique<Analysis>();
     ret->main_file = normalize_path(file);
@@ -827,7 +914,7 @@ analyze(const std::string& file, std::string source, const std::filesystem::path
     const auto run = [&](ProgramKind kind)
     {
         CollectDiagnostics errors;
-        auto loaded = load_program(ret->main_file, source, std_dir, read_file, &errors, kind);
+        auto loaded = load_program(ret->main_file, source, std_dir, read_file, &errors, kind, search);
         ret->runs.emplace_back(std::make_unique<Analysis::Run>(Analysis::Run{std::move(loaded.program), {}}));
         const auto& program = ret->runs.back()->program;
 
@@ -861,7 +948,7 @@ analyze(const std::string& file, std::string source, const std::filesystem::path
         }
     };
     run(ProgramKind::main);
-    if(has_examples(*ret->program().modules.back())) { run(ProgramKind::examples); }
+    if(has_examples(*ret->main().module)) { run(ProgramKind::examples); }
     return ret;
 }
 

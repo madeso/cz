@@ -36,9 +36,9 @@ cmake_minimum_required(VERSION 3.31.1)
 project(my_game LANGUAGES C CXX)
 
 add_subdirectory(external/cz)
-cz_add_executable(my_game main.cz)
+cz_add_executable(my_game)
 ```
 
-The imported modules are found automatically, and `my_game` is a regular CMake target, so it can use C++ code and libraries with `target_sources` and `target_link_libraries`. `samples/external_project` is a complete example to copy.
+All `.cz` files in the folder and its sub folders are included, and one of them needs a `main`. Add a folder after the name to use another one. `my_game` is a regular CMake target, so it can use C++ code and libraries with `target_sources` and `target_link_libraries`. There are two more targets: `my_game-test` runs the tests and the examples in the documentation, and `my_game-doc` writes the documentation. `cz_add_library` is the same but for a library. `samples/external_project` is a complete example to copy.
 
 `editor/vscode` has a extension for Visual Studio Code with autocomplete, navigation and refactoring.

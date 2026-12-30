@@ -1,0 +1,32 @@
+#doc #module { Shapes that have a area. }
+
+from math/rounding import rounded;
+
+export struct Circle { radius: f64; }
+
+#doc
+{
+    The area without decimals.
+
+    #example
+    {
+        #check area(Circle{radius: 1.0}) == 3;
+    }
+}
+export func area(circle: Circle): int
+{
+    return rounded(circle.radius * circle.radius * 3.14159);
+}
+
+#doc { Works for all types, so the code for it is made by the program that uses it. }
+export func largest<T>(first: T, or second: T, by size: (value: T) => int): T
+{
+    if(size(first) < size(second)) { return second; }
+    return first;
+}
+
+#test "largest"
+{
+    #check largest(1, or: 2, by: [](x) => x) == 2;
+    #check largest(1, or: 2, by: [](x) => -x) == 1;
+}

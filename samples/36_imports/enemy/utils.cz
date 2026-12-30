@@ -1,0 +1,2 @@
+export func clamp(x: int, to max: int): int { if(x > max) { return 0; } return x; }
+export const max_health = 10;

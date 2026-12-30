@@ -1,0 +1,8 @@
+my own array: <3>
+player: 100, enemy: 0
+area: 0 9
+pipeline: 8
+2 1 6 8 true
+cat 3
+again
+again

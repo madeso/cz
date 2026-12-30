@@ -85,6 +85,7 @@ find_symbol_kind(NameKind kind)
     case NameKind::enum_value: return 22;
     case NameKind::hint_variable: return 7;
     case NameKind::type_parameter: return 26;
+    case NameKind::module: return 3;
     case NameKind::parameter: case NameKind::variable: break;
     }
     return 13;
@@ -119,6 +120,7 @@ find_completion_kind(const Completion& x)
     case NameKind::enum_value: return 20;
     case NameKind::hint_variable: return 10;
     case NameKind::type_parameter: return 25;
+    case NameKind::module: return 9;
     case NameKind::parameter: case NameKind::variable: break;
     }
     return 6;
@@ -152,6 +154,7 @@ find_token_type(NameKind kind)
     case NameKind::enum_value: return 9;
     case NameKind::parameter: return 10;
     case NameKind::type_parameter: return 11;
+    case NameKind::module: return namespace_token;
     case NameKind::variable: break;
     }
     return 4;
@@ -373,6 +376,7 @@ LanguageServer::handle_notification(const std::string& method, const Json& param
         {
             if(const auto folder = file_from_uri(x["uri"].as_string())) { workspace.folders.emplace_back(*folder); }
         }
+        workspace.forget_saved();
         return;
     }
 

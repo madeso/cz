@@ -86,12 +86,15 @@ struct TraitInfo
 /// Functions with the same name, but with different argument names
 using FunctionSymbols = std::vector<FunctionSymbol>;
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const EnumInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*, const MacroDeclaration*>;
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const EnumInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*, const MacroDeclaration*, const ImportedAll*>; // the last is for the name in `#all : name`
 
 struct SymbolEntry
 {
     Symbol symbol;
     Offset offset;
+    bool is_from_all = false; // imported with #all, so it is replaced by anything else with the same name
+    std::string module_name = {}; // only if it is from #all
+    std::string other_module = {}; // if there is something else with the same name in another #all, then neither of them can be used
 };
 
 using SymbolTable = std::map<std::string, SymbolEntry>;
@@ -166,6 +169,7 @@ struct ModuleExports
 {
     SymbolTable symbols;
     SymbolTable not_exported; // to explain why something can't be imported
+    std::map<std::string, Offset> renamed; // where the new name is written, for the ones that are exported with another name
 };
 
 /// Something that should be used
@@ -313,6 +317,7 @@ find_declared(const Symbol& symbol)
             return ret;
         }
         else if constexpr(std::is_same_v<T, const ConstInfo*>) { return {x->declaration->name_offset}; }
+        else if constexpr(std::is_same_v<T, const ImportedAll*>) { return {x->name_offset}; }
         else { return {x->offset}; }
     }, symbol);
 }
@@ -908,7 +913,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     std::vector<Usage> usages;
     std::map<std::string, std::size_t> usage_from_symbol; // symbols that should be used in this module, except for functions
-    std::unordered_map<const FunctionInfo*, std::size_t> usage_from_function; // functions that should be used in this module
+    std::unordered_map<const FunctionInfo*, std::vector<std::size_t>> usage_from_function; // functions that should be used in this module, can be imported several times
+    std::map<std::string, Offset> renamed; // where the names that are something else than in the declaration are written
     std::vector<std::pair<const FunctionInfo*, std::size_t>> usage_from_member; // functions in structs, can be used by other modules
 
     std::vector<std::map<std::string, Local>> scopes;
@@ -1081,13 +1087,22 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     {
         // the fields in a tuple aren't declared, and neither is the variable for `let (a, b) = tuple`
         const auto is_from_tuple = name.starts_with('(') || (name.empty() == false && '0' <= name[0] && name[0] <= '9');
-        if(auto* listener = find_listener(); listener != nullptr && is_from_tuple == false) { listener->on_name(hide_macro_names(name), where, declaration, is_member); }
+        auto* listener = find_listener();
+        if(listener == nullptr || is_from_tuple) { return; }
+        const auto shown = hide_macro_names(name);
+        // `module.name`
+        const auto dot = is_member ? std::string::npos : shown.find('.');
+        const auto last = dot == std::string::npos ? shown : shown.substr(dot + 1);
+        const auto is_same = std::string_view{declaration.source->source}.substr(declaration.start).starts_with(last);
+        const auto other = is_same || is_member ? renamed.end() : renamed.find(name);
+        listener->on_name(last, where, other != renamed.end() ? other->second : declaration, is_member || dot != std::string::npos);
     }
 
     /// A type, function or anything else that isn't a variable or in something. Does nothing if there is no such name.
     void
     tell_symbol(const std::string& name, const Offset& where) const
     {
+        if(type_arguments.contains(name) == false && local_types.contains(name) == false) { report_if_ambiguous(name, where); }
         auto* listener = find_listener();
         if(listener == nullptr) { return; }
         if(type_arguments.contains(name))
@@ -1099,6 +1114,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto* entry = local != local_types.end() ? &local->second.entry : find_entry(symbols, name);
         if(entry == nullptr) { return; }
         for(const auto& declaration: find_declared(entry->symbol)) { tell_name(name, where, declaration); }
+    }
+
+    void
+    report_if_ambiguous(const std::string& name, const Offset& where) const
+    {
+        const auto* entry = find_entry(symbols, name);
+        if(entry == nullptr || entry->other_module.empty()) { return; }
+        reporter->error(where, fmt::format("'{}' is in both '{}' and '{}', import it by name from one of them", name, entry->module_name, entry->other_module));
     }
 
     void
@@ -1234,6 +1257,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     // --------------------------------------------------------------------------------------------
     // macros
 
+    void
+    mark_function_as_used(const FunctionInfo* function)
+    {
+        const auto found = usage_from_function.find(function);
+        if(found == usage_from_function.end()) { return; }
+        for(const auto usage: found->second) { usages[usage].is_used = true; }
+    }
+
     /// Something in this module, that could be functions
     void
     mark_name_as_used(const std::string& name)
@@ -1243,10 +1274,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             for(const auto& x: *functions)
             {
-                if(const auto usage = usage_from_function.find(x.function); usage != usage_from_function.end())
-                {
-                    usages[usage->second].is_used = true;
-                }
+                mark_function_as_used(x.function);
             }
         }
     }
@@ -1265,6 +1293,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             mark_symbol_as_used(name);
         }
         for(const auto& name: module.imports_in_documentation)
+        {
+            mark_name_as_used(name);
+        }
+        for(const auto& name: module.used_in_generic)
         {
             mark_name_as_used(name);
         }
@@ -1300,6 +1332,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             reporter->error(offset, "Names starting with 'cz_' are reserved for the compiler");
         }
+        if(name.find('.') != std::string::npos)
+        {
+            reporter->error(offset, fmt::format("'{}' is in another module, so it can't be declared here", name));
+        }
         if(name == ignored_name)
         {
             reporter->error(offset, "'_' can't be used as a name here, it is only for things that are ignored");
@@ -1317,6 +1353,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto [found, was_added] = table->try_emplace(name, SymbolEntry{symbol, offset});
         if(was_added)
         {
+            return true;
+        }
+        if(found->second.is_from_all)
+        {
+            found->second = SymbolEntry{symbol, offset};
+            if(table == &symbols)
+            {
+                usage_from_symbol.erase(name);
+                renamed.erase(name);
+            }
             return true;
         }
 
@@ -1346,6 +1392,35 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             is_ok = false;
         }
         return is_ok;
+    }
+
+    /// The same as add_symbol for a name from #all. There are no errors until it is used, since a new name in one of the modules could otherwise
+    /// be a error in every program that uses it. Returns false if something else has the name.
+    bool
+    add_symbol_from_all(const std::string& name, const Offset& offset, const Symbol& symbol, const std::string& module_name)
+    {
+        const auto [found, was_added] = symbols.try_emplace(name, SymbolEntry{symbol, offset, true, module_name});
+        if(was_added) { return true; }
+        auto& known = found->second;
+        if(known.is_from_all == false) { return false; }
+        const auto* added = std::get_if<FunctionSymbols>(&symbol);
+        auto* functions = std::get_if<FunctionSymbols>(&known.symbol);
+        if(added == nullptr || functions == nullptr)
+        {
+            // it could be the same thing that is exported from both
+            const auto before = find_declared(known.symbol);
+            const auto after = find_declared(symbol);
+            const auto is_same = std::equal(before.begin(), before.end(), after.begin(), after.end(), [](const Offset& lhs, const Offset& rhs) { return lhs.source == rhs.source && lhs.start == rhs.start; });
+            if(is_same == false) { known.other_module = module_name; }
+            return true;
+        }
+        for(const auto& x: *added)
+        {
+            const auto same = std::find_if(functions->begin(), functions->end(), [&x](const FunctionSymbol& other) { return has_same_signature(*x.function->declaration, *other.function->declaration); });
+            if(same == functions->end()) { functions->emplace_back(x); }
+            else if(same->function != x.function) { known.other_module = module_name; }
+        }
+        return true;
     }
 
     void
@@ -1398,11 +1473,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             for(const auto& x: *functions)
             {
-                usage_from_function.insert({x.function, usage});
+                usage_from_function[x.function].emplace_back(usage);
             }
             return;
         }
-        usage_from_symbol.insert({name, usage});
+        usage_from_symbol.insert_or_assign(name, usage);
     }
 
     /// Returns null if the name isn't a function
@@ -1472,39 +1547,88 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 continue;
             }
             const auto& exported = exports_from_module.at(import.module_name);
-            for(const auto& name: import.names)
-            {
-                const auto is_unused = check_attributes(name.attributes);
-                const auto* entry = find_entry(exported.symbols, name.name);
-                if(entry == nullptr)
-                {
-                    // use it even if it isn't exported, to not get more errors about a unknown name
-                    entry = find_entry(exported.not_exported, name.name);
-                    if(entry != nullptr)
-                    {
-                        reporter->error(name.offset, fmt::format("'{}' isn't exported from module '{}'", name.name, import.module_name));
-                        reporter->note(entry->offset, "add export here");
-                    }
-                }
+            if(import.all) { import_all(import, exported); }
+            else { import_names(import, exported); }
+        }
+    }
 
+    void
+    import_all(const ImportDeclaration& import, const ModuleExports& exported)
+    {
+        const auto& all = *import.all;
+        const auto is_unused = check_attributes(all.attributes);
+        if(all.name.empty() == false)
+        {
+            check_name(all.name, all.name_offset);
+            if(add_symbol(&symbols, all.name, all.name_offset, &all) == false) { return; }
+        }
+        const auto usage = is_unused || import.is_export ? std::nullopt : std::optional{add_usage(fmt::format("The import '{}'", all.name.empty() ? "#all" : all.name), all.name_offset)};
+        for(const auto& name: import.names)
+        {
+            const auto* entry = find_entry(exported.symbols, name.name);
+            if(entry == nullptr) { continue; } // it is already reported
+            const auto symbol = imported_symbol(*entry, name.offset);
+            if(import.is_export)
+            {
+                export_symbol(name.local_name, name.offset, symbol);
+                continue;
+            }
+            const auto is_added = all.name.empty() ? add_symbol_from_all(name.local_name, name.offset, symbol, import.module_name) : add_symbol(&symbols, name.local_name, name.offset, symbol);
+            if(is_added == false) { continue; }
+            if(const auto other = exported.renamed.find(name.name); other != exported.renamed.end()) { renamed.insert({name.local_name, other->second}); }
+            if(usage) { add_symbol_usage(name.local_name, symbol, *usage); }
+        }
+    }
+
+    void
+    import_names(const ImportDeclaration& import, const ModuleExports& exported)
+    {
+        for(const auto& name: import.names)
+        {
+            const auto is_unused = check_attributes(name.attributes);
+            const auto* entry = find_entry(exported.symbols, name.name);
+            if(entry == nullptr)
+            {
+                // use it even if it isn't exported, to not get more errors about a unknown name
+                entry = find_entry(exported.not_exported, name.name);
                 if(entry != nullptr)
                 {
-                    for(const auto& declaration: find_declared(entry->symbol)) { tell_name(name.name, name.offset, declaration); }
-                }
-                if(entry == nullptr)
-                {
-                    reporter->error(name.offset, fmt::format("There is no '{}' in module '{}'", name.name, import.module_name));
-                }
-                else if(import.is_export)
-                {
-                    export_symbol(name.name, name.offset, imported_symbol(*entry, name.offset));
-                }
-                else if(add_symbol(&symbols, name.name, name.offset, imported_symbol(*entry, name.offset)) && is_unused == false)
-                {
-                    add_symbol_usage(name.name, entry->symbol, add_usage(fmt::format("The import '{}'", name.name), name.offset));
+                    reporter->error(name.offset, fmt::format("'{}' isn't exported from module '{}'", name.name, import.module_name));
+                    reporter->note(entry->offset, "add export here");
                 }
             }
+            if(entry == nullptr)
+            {
+                reporter->error(name.offset, fmt::format("There is no '{}' in module '{}'", name.name, import.module_name));
+                continue;
+            }
+
+            const auto is_renamed = name.local_name != name.name;
+            if(is_renamed) { check_new_name(name); }
+            const auto other = exported.renamed.find(name.name);
+            const auto declared = other != exported.renamed.end() ? std::vector{other->second} : find_declared(entry->symbol);
+            for(const auto& declaration: declared) { tell_name(name.name, name.offset, declaration); }
+            const auto new_name = is_renamed ? std::optional{name.local_offset} : other != exported.renamed.end() ? std::optional{other->second} : std::nullopt;
+
+            const auto symbol = imported_symbol(*entry, name.local_offset);
+            if(import.is_export)
+            {
+                export_symbol(name.local_name, name.local_offset, symbol);
+                if(new_name) { exports.renamed.insert({name.local_name, *new_name}); }
+            }
+            else if(add_symbol(&symbols, name.local_name, name.local_offset, symbol))
+            {
+                if(new_name) { renamed.insert({name.local_name, *new_name}); }
+                if(is_unused == false) { add_symbol_usage(name.local_name, symbol, add_usage(fmt::format("The import '{}'", name.local_name), name.local_offset)); }
+            }
         }
+    }
+
+    void
+    check_new_name(const ImportedName& name)
+    {
+        check_name(name.local_name, name.local_offset);
+        if(find_builtin_type(name.local_name)) { reporter->error(name.local_offset, fmt::format("'{}' is a built in type", name.local_name)); }
     }
 
 
@@ -1876,7 +2000,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
             const auto [other, was_added] = names.insert({parameter.name, parameter.offset});
             const auto* symbol = find_entry(symbols, parameter.name);
-            if(was_added == false || symbol != nullptr)
+            if(was_added == false || (symbol != nullptr && symbol->is_from_all == false))
             {
                 reporter->error(parameter.offset, fmt::format("'{}' is already declared", parameter.name));
                 reporter->note(was_added ? symbol->offset : other->second, "declared here");
@@ -3923,6 +4047,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         const auto local = local_types.find(name);
         const auto* found = local != local_types.end() ? &local->second.entry : find_entry(symbols, name);
+        if(found != nullptr && found->is_from_all) { found = nullptr; }
         if(found != nullptr)
         {
             reporter->error(offset, fmt::format("'{}' is already declared", name));
@@ -6541,10 +6666,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(local.offset, fmt::format("There is already a variable named '{}' outside of this function", name));
             reporter->note(outer->offset, "declared here");
         }
-        if(const auto* symbol = find_entry(symbols, name); symbol != nullptr && std::holds_alternative<const ConstInfo*>(symbol->symbol))
+        if(const auto* symbol = find_entry(symbols, name); symbol != nullptr && symbol->is_from_all == false && (std::holds_alternative<const ConstInfo*>(symbol->symbol) || std::holds_alternative<const ImportedAll*>(symbol->symbol)))
         {
             // still declare it, to not get more errors when it is used
-            reporter->error(local.offset, fmt::format("There is already a const named '{}'", name));
+            reporter->error(local.offset, fmt::format("There is already a {} named '{}'", std::holds_alternative<const ConstInfo*>(symbol->symbol) ? "const" : "module", name));
             reporter->note(symbol->offset, "declared here");
         }
         if(is_unused == false && module.read_in_macros.contains(name) == false)
@@ -8825,6 +8950,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
         if(const auto* functions = find_function_symbols(x.name))
         {
+            report_if_ambiguous(x.name, x.offset);
             std::vector<const FunctionInfo*> all;
             for(const auto& function: *functions) { all.emplace_back(function.function); }
             return check_function_value(x, all, x.name);
@@ -8846,6 +8972,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(x.name == this_name && structure != nullptr)
         {
             reporter->error(x.offset, "'this' can't be used in a static function");
+        }
+        else if(const auto* entry = find_entry(symbols, x.name); entry != nullptr && std::holds_alternative<const ImportedAll*>(entry->symbol))
+        {
+            reporter->error(x.offset, fmt::format("'{}' is a module, write {}.name to use something in it", x.name, x.name));
         }
         else if(is_type_name(x.name))
         {
@@ -8880,7 +9010,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         const auto* entry = find_entry(symbols, name);
         return entry != nullptr
-            ? std::holds_alternative<const ConstInfo*>(entry->symbol) == false && std::holds_alternative<FunctionSymbols>(entry->symbol) == false
+            ? std::holds_alternative<const ConstInfo*>(entry->symbol) == false && std::holds_alternative<FunctionSymbols>(entry->symbol) == false && std::holds_alternative<const ImportedAll*>(entry->symbol) == false
             : find_builtin_type(name).has_value();
     }
 
@@ -10245,13 +10375,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
             function = *std::find_if(all.begin(), all.end(), is_wanted);
         }
-        const auto usage = usage_from_function.find(function);
-        if(usage != usage_from_function.end() && (root_function == nullptr || root_function->declaration != function->declaration))
-        {
-            usages[usage->second].is_used = true;
-        }
+        if(root_function == nullptr || root_function->declaration != function->declaration) { mark_function_as_used(function); }
 
-        tell_name(function->declaration->name, x.offset, function->declaration->offset, x.get_type() == ExpressionType::getproperty_expression);
+        tell_name(x.get_type() == ExpressionType::variable_expression ? name : function->declaration->name, x.offset, function->declaration->offset, x.get_type() == ExpressionType::getproperty_expression);
         if(generic_state->generic_functions.contains(function))
         {
             reporter->error(x.offset, fmt::format("'{}' is generic, so it can't be used as a value. Write a function that calls it, like [](a) => {}(a)", name, name));
@@ -10629,14 +10755,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 for(const auto& x: *functions)
                 {
-                    unnamed.usable.insert(x.function);
+                    unnamed.usable.insert({x.function, name});
                 }
             }
             else if(const auto* const* structure = std::get_if<const StructInfo*>(&entry.symbol))
             {
                 for(const auto& x: (*structure)->functions)
                 {
-                    unnamed.usable.insert(x.function);
+                    unnamed.usable.insert({x.function, name});
                 }
             }
         }
@@ -10886,6 +11012,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             declarations.emplace_back(x.function->declaration);
         }
+        report_if_ambiguous(name, callee.offset);
         const auto selected = find_selected_function(name, declarations, arguments, callee.offset, "");
         if(selected.has_value() == false)
         {
@@ -10895,10 +11022,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         // calling itself doesn't make a function used
         const auto* function = (*functions)[*selected].function;
         const auto is_calling_itself = root_function != nullptr && function->declaration == root_function->declaration;
-        if(const auto usage = usage_from_function.find(function); usage != usage_from_function.end() && is_calling_itself == false)
-        {
-            usages[usage->second].is_used = true;
-        }
+        if(is_calling_itself == false) { mark_function_as_used(function); }
         return function;
     }
 
@@ -11678,7 +11802,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
             check(*x.value, std::nullopt);
             reporter->error(x.value->offset, current_function->declaration->test_name
-                ? "A #test can't return a value"
+                ? "A #test or #example can't return a value"
                 : fmt::format("'{}' has no return type, so it can't return a value", name));
         }
         else
@@ -12653,7 +12777,7 @@ check_program(const Program& program, ErrorHandler* program_errors, const Sugges
         result.modules.emplace_back(std::make_unique<CheckedModule>());
         result.modules.back()->module = module;
 
-        const auto is_main = module == program.modules.back();
+        const auto is_main = module == program.main_module;
         checkers.emplace_back(std::make_unique<ModuleChecker>(&reporter, exports_from_module, result.modules.back().get(), is_main, options.narrow_pipelines, &generic_state));
         checkers.back()->run();
         exports_from_module.insert({module->name, checkers.back()->exports});
@@ -12677,11 +12801,13 @@ check_program(const Program& program, ErrorHandler* program_errors, const Sugges
     }
 
     result.is_tests = program.is_tests;
-    if(result.modules.empty() == false && listener == nullptr && program.is_tests == false)
+    if(result.modules.empty() == false && listener == nullptr && program.needs_main)
     {
         std::optional<std::string> error;
         reporter.failure = &error;
-        result.main = find_main(*result.modules.back(), &reporter);
+        const auto found = std::find_if(result.modules.begin(), result.modules.end(), [&program](const auto& x) { return x->module == program.main_module; });
+        result.main_module = found != result.modules.end() ? found->get() : result.modules.back().get();
+        result.main = find_main(*result.main_module, &reporter);
         reporter.failure = nullptr;
         result.main_error = error.value_or("");
     }
@@ -12728,7 +12854,7 @@ check_program(const Program& program, ErrorHandler* program_errors, const Sugges
         for(const auto& checker: checkers)
         {
             checker->mark_members_as_used(called, ignored);
-            checker->report_unused();
+            if(checker->module.is_in_library == false) { checker->report_unused(); }
         }
     }
 

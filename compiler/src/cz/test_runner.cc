@@ -293,6 +293,11 @@ namespace cz_test
             }
             return EXIT_SUCCESS;
         }
+        if(tests.size() == 0)
+        {
+            std::printf("There are no tests\n");
+            return EXIT_SUCCESS;
+        }
         if(set_seed != nullptr && has_seed == false) { seed = static_cast<std::uint32_t>(std::random_device{}()); }
 
         int count = 0;

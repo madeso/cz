@@ -25,6 +25,19 @@ encode_name(const std::string& name)
 }
 
 
+std::string
+cpp_module_name(const std::string& module_name)
+{
+    std::string ret;
+    for(const char c: module_name)
+    {
+        const auto is_ok = ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9');
+        ret += c == '/' ? "__" : std::string(1, is_ok ? c : '_');
+    }
+    return ret;
+}
+
+
 bool
 is_reserved_in_cpp(const std::string& name)
 {
@@ -75,7 +88,7 @@ name_from_type(const Type& type)
     {
         // it's the same type as another in C++, and there could be a local type with the same name in another function
         const auto position = type.strong->is_local ? fmt::format("_{}", type.strong->offset.start) : "";
-        auto ret = fmt::format("{}_{}{}", encode_name(type.strong->module_name), encode_name(type.strong->name), position);
+        auto ret = fmt::format("{}_{}{}", cpp_module_name(type.strong->module_name), encode_name(type.strong->name), position);
         for(std::size_t index = 0; index < type.strong->arguments.size(); index += 1)
         {
             ret += (index == 0 ? "_of_" : "_and_") + name_from_type(type.strong->arguments[index]);
@@ -95,13 +108,13 @@ name_from_type(const Type& type)
                 for(const auto& argument: x.arguments) { ret += (ret == "tuple" ? "_of_" : "_and_") + name_from_type(argument); }
                 return ret;
             }
-            const auto scope = x.parent != nullptr ? name_from_type(type_from_union(x.parent)) : encode_name(x.module_name);
+            const auto scope = x.parent != nullptr ? name_from_type(type_from_union(x.parent)) : cpp_module_name(x.module_name);
             return scope + "_" + encode_name(x.generated_name.empty() ? x.name : x.generated_name);
         }
     case TypeKind::onion:
-        return encode_name(type.onion->module_name) + "_" + encode_name(type.onion->generated_name.empty() ? type.onion->name : type.onion->generated_name);
+        return cpp_module_name(type.onion->module_name) + "_" + encode_name(type.onion->generated_name.empty() ? type.onion->name : type.onion->generated_name);
     case TypeKind::enumeration:
-        return encode_name(type.enumeration->module_name) + "_" + encode_name(type.enumeration->generated_name.empty() ? type.enumeration->name : type.enumeration->generated_name);
+        return cpp_module_name(type.enumeration->module_name) + "_" + encode_name(type.enumeration->generated_name.empty() ? type.enumeration->name : type.enumeration->generated_name);
     case TypeKind::function:
         {
             std::string ret = "function";

@@ -39,7 +39,8 @@ struct PlaceRange
 enum class NameKind
 {
     structure, interface, onion, enumeration, alias, trait, constant, function, method, macro,
-    field, variant, enum_value, hint_variable, parameter, type_parameter, variable
+    field, variant, enum_value, hint_variable, parameter, type_parameter, variable,
+    module // the name in `#all : name`
 };
 
 struct DeclaredName
@@ -155,6 +156,10 @@ struct Analysis
     /// null if there is none
     const DeclaredName*
     find_declared(const Place& place) const;
+
+    /// Everything in a import in the main file, and what it is called there. For `#all : name` that is without `name.`
+    std::vector<std::pair<std::string, const DeclaredName*>>
+    find_imported(const ImportDeclaration& import) const;
 };
 
 /// The path in the form that is used everywhere here
@@ -164,7 +169,7 @@ normalize_path(const std::filesystem::path& path);
 /// Load and check a file, and everything it imports. This never fails, but with errors there are things that aren't known. The code
 /// in examples is included.
 std::unique_ptr<Analysis>
-analyze(const std::string& file, std::string source, const std::filesystem::path& std_dir, const FileReader& read_file);
+analyze(const std::string& file, std::string source, const std::filesystem::path& std_dir, const FileReader& read_file, const ImportSearch& search = {});
 
 bool
 is_name(const std::string& name);

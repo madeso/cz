@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -16,34 +17,52 @@
 namespace cz
 {
 
+/// What the names of all modules in the standard library start with, in the same way as for other libraries
+constexpr std::string_view standard_library_name = "std";
+
 /// Has the types for t-strings
-constexpr std::string_view template_module_name = "template";
+constexpr std::string_view template_module_name = "std/template";
 // The test runner calls this before a test, so the same seed always gives the same values
-constexpr std::string_view random_module_name = "random";
+constexpr std::string_view random_module_name = "std/random";
 constexpr std::string_view set_seed_name = "set_seed";
 
 /// What has to be implemented to use `??` and `?.`
-constexpr std::string_view nullish_module_name = "nullish";
+constexpr std::string_view nullish_module_name = "std/nullish";
 constexpr std::string_view nullish_trait_name = "Nullish";
 
 struct Documentation;
 
+/// `name` or `name : local_name`
 struct ImportedName
 {
     std::vector<Attribute> attributes;
     std::string name;
     Offset offset;
+    std::string local_name; // what it is called in this module, the same as name if nothing is written
+    Offset local_offset;
+};
+
+/// `#all` or `#all : name`
+struct ImportedAll
+{
+    std::vector<Attribute> attributes;
+    Offset offset;
+    std::string name = {}; // everything is used as `name.something`, or empty if it is used directly
+    Offset name_offset;
 };
 
 /// Either `from a import b;` or `from a export b;`
 struct ImportDeclaration
 {
     bool is_export; // pass the names on to other modules, instead of using them in this module
-    std::string module_name;
+    std::string module_name; // what is written, until modules.cc has found the module and changes it to Module::name
     Offset module_offset;
-    std::vector<ImportedName> names;
+    std::vector<ImportedName> names; // with #all it is empty until modules.cc has found the module, and then it is everything in it
     bool is_failed = false; // the module couldn't be loaded, and that is already reported
     bool is_for_templates = false; // it isn't in the source, the module has a t-string
+    bool is_file = false; // `from "./a" import b;`, it is always relative to this file
+    std::string written_name = {}; // what module_name was before the module was found, empty if it isn't searched for yet
+    std::optional<ImportedAll> all = {};
 };
 
 struct FunctionDeclaration;
@@ -268,6 +287,7 @@ struct Module
 
     // these are known after the macros are expanded
     std::map<std::string, MacroName> macro_names; // in the expanded code
+    std::set<std::string> used_in_generic; // names that are written in generic functions and types, that aren't checked until something uses them
     std::set<std::string> used_macros; // that are called in this module
     std::set<std::string> used_in_macros; // names that are used by the macros in this module
     std::vector<std::pair<std::string, Offset>> unused_in_macros; // descriptions of variables
@@ -281,15 +301,30 @@ struct Module
     bool has_unnamed_calls = false;
     std::set<std::string> imports_in_documentation; // that are used in a #see
 
-    /// Set if the file is in a sub folder, like "shapes/area.cz". It needs to be moved before it can be imported.
-    std::string sub_folder_path;
+    /// From a library that the program uses. It is a part of the program, but its tests and examples belong to the library.
+    bool is_in_library = false;
+    bool is_standard = false; // from the standard library
+    std::string library = {}; // the first part of the name if it is in a library, also when it is the library that is compiled
+
+    /// The name without the library
+    std::string
+    short_name() const { return library.empty() ? name : name.substr(library.size() + 1); }
 };
 
 /// All files needed to build a program.
 struct Program
 {
-    /// A module is always after the modules it imports, so the main module is last.
+    /// A module is always after the modules it imports.
     std::vector<std::shared_ptr<Module>> modules;
+
+    /// The one with the main function, null if there isn't one.
+    std::shared_ptr<Module> main_module = nullptr;
+
+    /// The names of the modules are relative to this. For the ones in a library it is the name of the library and the path in it.
+    std::filesystem::path root;
+
+    /// Is it a error if there is no main function?
+    bool needs_main = true;
 
     /// Modules that could be imported but aren't, only used for suggestions. Sorted in the same way.
     std::vector<std::shared_ptr<Module>> not_imported;

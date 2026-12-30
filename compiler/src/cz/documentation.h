@@ -3,8 +3,10 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "cz/program.h"
 
@@ -21,6 +23,14 @@ struct DocumentedName
     std::string name;
     std::string member; // of the type with the name, empty if it is the type (or something else) itself
 };
+
+/// Everything that other modules can import
+std::set<std::string>
+find_exported_names(const Module& module);
+
+/// `type.member` as the type and the member, where the member is empty for a single name. The type could be in a module with a name, `module.type`.
+std::pair<std::string, std::string>
+split_documented(const Module& from, const std::string& name);
 
 /// Find `name`, `Type.name` or `@name` from a module, also if it is imported. A member of `type_name` is found by only the name.
 /// Returns nullopt if there is no such name.
@@ -40,7 +50,7 @@ for_each_documentation(const Module& module, const std::function<void(const std:
 int
 check_documentation(const Program& program, ErrorHandler* error_handler);
 
-/// A program that runs all examples in the module, null if there are no examples. The examples can use everything that is exported
+/// A module with a test for each example in the module, null if there are no examples. The examples can use everything that is exported
 /// from the module without importing it.
 std::shared_ptr<Module>
 make_example_module(const Module& module);

@@ -84,6 +84,7 @@ keyword_or_identifier(std::string_view str)
         {"#attribute", TokenType::HASH_ATTRIBUTE},
         {"#auto", TokenType::HASH_AUTO},
         {"#base", TokenType::HASH_BASE},
+        {"#all", TokenType::HASH_ALL},
         {"#array", TokenType::HASH_ARRAY},
         {"#bitset", TokenType::HASH_BITSET},
         {"#body", TokenType::HASH_BODY},
