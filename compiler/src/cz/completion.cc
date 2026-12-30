@@ -35,7 +35,8 @@ constexpr Keyword keywords_in_declarations[] =
 {
     {"func", "func ${1:name}($2)\n{\n    $0\n}"}, {"proc", "proc ${1:name}($2)\n{\n    $0\n}"}, {"struct", "struct ${1:Name}\n{\n    $0\n}"},
     {"enum", "enum ${1:Name} { $0 }"}, {"enum union", "enum union ${1:Name} { $0 }"}, {"trait", "trait ${1:Name}\n{\n    $0\n}"}, {"interface", "interface ${1:Name}\n{\n    $0\n}"}, {"const", ""}, {"type", ""}, {"alias", ""},
-    {"export", ""}, {"from", "from ${1:module} import $0;"}, {"#define", "#define @${1:name}($2): Body\n{\n    #emit { $0 }\n}"}, {"#doc", "#doc { $0 }"}
+    {"export", ""}, {"from", "from ${1:module} import $0;"}, {"#define", "#define @${1:name}($2): Body\n{\n    #emit { $0 }\n}"}, {"#doc", "#doc { $0 }"},
+    {"#test", "#test \"${1:name}\"\n{\n    $0\n}"}
 };
 
 constexpr Keyword keywords_in_structs[] =
@@ -47,15 +48,16 @@ constexpr Keyword keywords_in_statements[] =
 {
     {"let", ""}, {"var", ""}, {"const", ""}, {"if", "if($1)\n{\n    $0\n}"}, {"else", ""}, {"while", "while($1)\n{\n    $0\n}"}, {"for", "for($1)\n{\n    $0\n}"},
     {"switch", "switch($1)\n{\n    case $0\n}"}, {"case", ""}, {"default", "default:"}, {"return", ""}, {"break", "break;"}, {"continue", "continue;"}, {"use", ""},
-    {"struct", ""}, {"enum", ""}, {"#assert", "#assert $0;"}
+    {"struct", ""}, {"enum", ""}, {"#assert", "#assert $0;"}, {"#check", "#check $0;"}, {"#check_false", "#check_false $0;"},
+    {"#section", "#section \"${1:name}\"\n{\n    $0\n}"}
 };
 
-constexpr Keyword keywords_in_values[] = {{"true", ""}, {"false", ""}, {"null", ""}, {"move", ""}, {"mut", ""}, {"switch", "switch { $0 }"}};
+constexpr Keyword keywords_in_values[] = {{"true", ""}, {"false", ""}, {"null", ""}, {"move", ""}, {"mut", ""}, {"switch", "switch { $0 }"}, {"#generate", "#generate($0)"}};
 
 constexpr std::string_view hash_keywords[] =
 {
-    "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#define", "#dictionary", "#doc", "#emit", "#extend",
-    "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#undefined", "#values"
+    "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#emit", "#extend", "#generate",
+    "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#section", "#test", "#undefined", "#values"
 };
 
 constexpr std::string_view documentation_tags[] = {"#param", "#return", "#see", "#example", "#module"};

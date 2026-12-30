@@ -73,7 +73,8 @@ std::size_t
 find_statement_end(const std::vector<Token>& tokens, std::size_t first, StatementType type)
 {
     const auto is_block = type == StatementType::block_statement || type == StatementType::if_statement || type == StatementType::while_statement
-        || type == StatementType::for_statement || type == StatementType::foreach_statement || type == StatementType::switch_statement || type == StatementType::use_statement;
+        || type == StatementType::for_statement || type == StatementType::foreach_statement || type == StatementType::switch_statement || type == StatementType::use_statement
+        || type == StatementType::section_statement;
     std::size_t depth = 0;
     for(auto index = first; index + 1 < tokens.size(); index += 1)
     {
@@ -321,7 +322,11 @@ struct DeclarationFinder
     run()
     {
         add_types(module.structs, module.unions, module.typedefs, module.enums, "");
-        for(const auto& x: module.functions) { add_function(x, NameKind::function, ""); }
+        for(const auto& x: module.functions)
+        {
+            if(x.test_name) { add_types(x.structs, x.unions, x.typedefs, x.enums, ""); }
+            else { add_function(x, NameKind::function, ""); }
+        }
         for(const auto& x: module.traits)
         {
             const auto* declared = add(NameKind::trait, x.name, x.offset, RangeKind::block, "", fmt::format("trait {}{}", x.name, type_parameters_to_source(x.type_parameters)), x.documentation, x.is_exported);

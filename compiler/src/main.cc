@@ -22,6 +22,7 @@
 #include "cz/parser.h"
 #include "cz/printhandler.h"
 #include "cz/scanner.h"
+#include "cz/test_runner.h"
 
 
 namespace
@@ -85,7 +86,7 @@ struct SavedErrors : cz::ErrorHandler
 
 enum class Mode
 {
-    generate, generate_examples, generate_documentation, print_tokens, print_ast
+    generate, generate_examples, generate_tests, generate_documentation, print_tokens, print_ast
 };
 
 struct Arguments
@@ -117,6 +118,7 @@ print_usage(std::ostream& stream)
         << "  -t         only print the tokens in the file\n"
         << "  -a         only print the syntax tree of the file\n"
         << "  --examples generate a program that runs the examples in the documentation of the file\n"
+        << "  --tests    generate a program that runs each #test in the file and in what it imports, except for the standard library\n"
         << "  --doc dir  write a markdown page with the documentation of each file to this folder, any number of files can be used\n"
         << "  -h         print this help\n"
         << "\n"
@@ -224,6 +226,7 @@ parse_arguments(const std::vector<std::string>& args)
         else if(arg == "--suggest-pipeline") { ret.suggestions.narrow_pipelines = true; }
         else if(arg == "--no-suggest-pipeline") { ret.suggestions.narrow_pipelines = false; }
         else if(arg == "--examples") { ret.mode = Mode::generate_examples; }
+        else if(arg == "--tests") { ret.mode = Mode::generate_tests; }
         else if(arg == "-t") { ret.mode = Mode::print_tokens; }
         else if(arg == "-a") { ret.mode = Mode::print_ast; }
         else if(arg.starts_with("-")) { return fail(fmt::format("unknown flag {}", arg)); }
@@ -300,6 +303,7 @@ add_expected_files(const std::vector<std::string>& modules, std::vector<cz::Gene
     std::vector<std::string> missing;
     for(const auto& file: *files)
     {
+        if(file.name == cz::test_runner_name) { continue; } // the build system knows about it from --tests
         const auto name = std::filesystem::path{file.name}.stem().string();
         const auto is_known = std::find(modules.begin(), modules.end(), name) != modules.end() || std::find(missing.begin(), missing.end(), name) != missing.end();
         if(is_known == false) { missing.emplace_back(name); }
@@ -383,7 +387,7 @@ run(const Arguments& arguments)
 
     const auto main_file = std::filesystem::absolute(input);
     const auto std_dir = std::filesystem::absolute(arguments.std_dir);
-    const auto kind = arguments.mode == Mode::generate_examples ? cz::ProgramKind::examples : cz::ProgramKind::main;
+    const auto kind = arguments.mode == Mode::generate_examples ? cz::ProgramKind::examples : arguments.mode == Mode::generate_tests ? cz::ProgramKind::tests : cz::ProgramKind::main;
     SavedErrors load_errors;
     auto loaded = cz::load_program(main_file, std::move(*content), std_dir, cz::read_file, &load_errors, kind);
     const auto can_continue = cz::can_continue(loaded, arguments.allowed_errors);
@@ -400,6 +404,16 @@ run(const Arguments& arguments)
     if(arguments.mode == Mode::generate_examples && loaded.program.modules.back()->name == input.stem().string())
     {
         std::cerr << "ERROR: there are no examples in " << input.string() << "\n";
+        return exit_codes::bad_input;
+    }
+
+    const auto has_tests = std::any_of(loaded.program.modules.begin(), loaded.program.modules.end(), [](const auto& module)
+    {
+        return std::any_of(module->functions.begin(), module->functions.end(), [](const auto& function) { return function.test_name.has_value(); });
+    });
+    if(arguments.mode == Mode::generate_tests && has_tests == false)
+    {
+        std::cerr << "ERROR: there are no tests in " << input.string() << " or in what it imports\n";
         return exit_codes::bad_input;
     }
 

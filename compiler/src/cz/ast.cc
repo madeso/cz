@@ -82,6 +82,14 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
 
         for(const auto& x: module.functions)
         {
+            if(x.test_name)
+            {
+                auto children = print_statements(*x.body);
+                if(x.test_tags.empty() == false) { children.insert(children.begin(), parenthesize("tags", x.test_tags)); }
+                children.insert(children.begin(), quote_string(*x.test_name));
+                ret.emplace_back(parenthesize("test", children));
+                continue;
+            }
             ret.emplace_back(print_function(x));
         }
 
@@ -575,7 +583,19 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     {
         std::vector<std::string> children = {x.condition->accept(this)};
         if(x.message) { children.emplace_back(x.message->accept(this)); }
-        return parenthesize("assert", children);
+        return parenthesize(x.kind == AssertKind::check ? "check" : x.kind == AssertKind::check_false ? "check-false" : "assert", children);
+    }
+
+    std::string
+    on_section_statement(const SectionStatement& x) override
+    {
+        return parenthesize("section", {quote_string(x.name), x.body->accept(this)});
+    }
+
+    std::string
+    on_addgenerated_statement(const AddGeneratedStatement& x) override
+    {
+        return x.value->accept(this);
     }
 
     std::string
@@ -705,6 +725,24 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_generatedindex_expression(const GeneratedIndexExpression&) override
+    {
+        return "generated-index";
+    }
+
+    std::string
+    on_generatedvalues_expression(const GeneratedValuesExpression& x) override
+    {
+        std::vector<std::string> children;
+        for(const auto& statement: x.statements)
+        {
+            const auto is_each = statement->get_type() == StatementType::foreach_statement;
+            children.emplace_back(is_each ? parenthesize("each", {static_cast<const ForEachStatement&>(*statement).container->accept(this)}) : statement->accept(this));
+        }
+        return parenthesize("generate", children);
+    }
+
+    std::string
     on_null_expression(const NullExpression&) override
     {
         return "null";
@@ -732,6 +770,11 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     on_switch_expression(const SwitchExpression& x) override
     {
         std::vector<std::string> children;
+        if(is_generate(x))
+        {
+            for(const auto& c: x.body->cases) { children.emplace_back(static_cast<const CaseValueStatement&>(*c.body[0]).value->accept(this)); }
+            return parenthesize("generate", children);
+        }
         if(x.type) { children.emplace_back(type_to_string(*x.type)); }
         children.emplace_back(x.body->accept(this));
         return parenthesize("value", children);
@@ -1015,10 +1058,17 @@ has_break(const std::vector<std::shared_ptr<Statement>>& statements)
 
 
 bool
+is_generate(const SwitchExpression& x)
+{
+    return x.body->subject->get_type() == ExpressionType::generatedindex_expression;
+}
+
+
+bool
 always_fails(const AssertStatement& statement)
 {
     const auto& condition = skip_grouping(*statement.condition);
-    return condition.get_type() == ExpressionType::literal_expression && static_cast<const LiteralExpression&>(condition).value == Literal{false};
+    return statement.kind == AssertKind::assert && condition.get_type() == ExpressionType::literal_expression && static_cast<const LiteralExpression&>(condition).value == Literal{false};
 }
 
 

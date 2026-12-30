@@ -1,6 +1,6 @@
 ---
-title: 'Documentation and asserts'
-summary: '`#doc`, examples that are tested, and `#assert`'
+title: 'Asserts, tests and documentation'
+summary: '`#assert`, `#test` and `#doc`'
 weight: 75
 ---
 
@@ -37,6 +37,69 @@ func next_value(node: Node): int
 ```
 
 `#assert false;` is for a place that never should be reached, so nothing has to be returned after it.
+
+## Tests
+
+A `#test` can be anywhere in a file. It works like in Catch2:
+
+```c
+func is_even(value: int): bool { return value % 2 == 0; }
+
+#test "is_even"
+{
+    #check is_even(2);
+    #check_false is_even(3);
+
+    // the test runs once for each value
+    let value = #generate(-4, 0, 100);
+    #check is_even(value), "both numbers are even";
+}
+
+func not_a_test()
+{
+    #check is_even(1); // error: it can only be used in a #test
+}
+```
+
+A `#section` is for tests that start in the same way. The test runs once for each of them, always from the start, and they can be in each other. `each` generates the values in anything that `for(values each value)` can use:
+
+```c
+from array import Array;
+from random import random_ints;
+from sequence import range;
+
+#test "adding to a array" [arrays, slow]
+{
+    var values = Array [1, 2];
+    #section "a few" { values.add(3); #check values.size() == 3; }
+    #section "many"
+    {
+        // 2, 5, 8 and then three random ones
+        let count = #generate(each range(2, to: 10, step: 3), each random_ints(3, from: 10, to: 100));
+        for(var index = 0; index < count; index += 1) { values.add(index); }
+        #check values.size() == count + 2;
+    }
+}
+
+#test "wrong"
+{
+    #section { }
+    let a = 1;
+    #section { #check a == 1; } // error: all of them have to be next to each other
+}
+```
+
+A test continues after a `#check` that fails, and stops at a `#assert`. The next test always runs.
+
+The tests are always checked, but they aren't a part of a regular build. This makes a program that runs the tests in the file and in everything it imports, except for the standard library:
+
+```
+cz_compiler --tests -o some/folder main.cz
+```
+
+With cmake it is `cz_add_executable(name main.cz TESTS)`. Give the program a part of a name or a `[tag]` to only run some of them. Tests with the tag `hidden` only run that way, and the ones with `should_fail` pass if they fail.
+
+See {{<link "built in test framework.md">}}.
 
 ## Documentation
 

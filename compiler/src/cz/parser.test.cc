@@ -683,3 +683,21 @@ TEST_CASE("parser tuples", "[parser]")
     CHECK(StringEq(parse_body("let a = (1,); let b: (int) = 1; let c: (int, int) => int = d;"), "main.cz:1:19 A tuple needs at least two values\nmain.cz:1:32 A tuple needs at least two types\nmain.cz:1:50 The parameters need names, a function type is written like (a: int) => int\n"));
     CHECK(StringEq(parse_body("let (a) = b; let (_, _) = b; const (c, d) = b; [unused] let (e, f) = b;"), "main.cz:1:15 A tuple needs at least two names\nmain.cz:1:28 There needs to be at least one name, write _ = value; to ignore all of it\nmain.cz:1:46 A const can only have one name\nmain.cz:1:59 Attributes can't be used when there is more than one variable\n"));
 }
+
+TEST_CASE("parser tests", "[parser]")
+{
+    CHECK(StringEq(parse_all("#test \"a b\" { let a = #generate(1, 2 + 3,); #check a == 1; #check_false (a), \"m\"; } #test { #assert true; } func f() { }"), "(module (test \"a b\" (let a (generate 1 (+ 2 3))) (check (== (get a) 1)) (check-false (group (get a)) \"m\")) (test \"\" (assert true)) (func f (params) ({})))"));
+    CHECK(StringEq(parse_all("export #test { } [unused] #test { } #doc { A. } #test { }"), "main.cz:1:8 A #test can't be exported, nothing can use it\nmain.cz:1:27 A #test can't have attributes, tags are written after the name\nmain.cz:1:37 A #test can't have a #doc, use the name to describe it\n"));
+    CHECK(StringEq(parse_all("#test \"a\" { } #test \"b\" { } #test \"a\" { } #test { } #test { }"), "main.cz:1:35 There is already a test named \"a\"\n"));
+    CHECK(StringEq(parse_all("#test name { } func f() { } #test \"a\" #check true; func g() { }"), "main.cz:1:7 Expected a optional name and then '{' after #test but found 'name'\nmain.cz:1:39 Expected a optional name and then '{' after #test but found '#check'\n"));
+    CHECK(StringEq(parse_all("func f() { #test { } } #test { #check a"), "main.cz:1:12 Expected '}' after block but found '#test'\nmain.cz:1:22 Expected a declaration but found '}'\nmain.cz:1:40 Missing ';' after #check\nmain.cz:1:40 Expected '}' after block but found end of file\n"));
+    CHECK(StringEq(parse_all("#test { let a = #generate(); let b = #generate 1; let c = #generate(1 2); #check; #check a #check_false b; }"), "main.cz:1:27 #generate needs at least one value\nmain.cz:1:48 Expected '(' after #generate but found '1'\nmain.cz:1:71 Expected ',' or ')' after the value but found '2'\nmain.cz:1:81 Expected expression but found ';'\nmain.cz:1:91 Missing ';' after #check\n"));
+}
+
+TEST_CASE("parser sections, tags and each", "[parser]")
+{
+    CHECK(StringEq(parse_all("#test \"a\" [slow, math] { #section \"b\" { #check true; } #section { } } #test [slow] { }"), "(module (test \"a\" (tags slow math) (section \"b\" ({} (check true))) (section \"\" ({}))) (test \"\" (tags slow)))"));
+    CHECK(StringEq(parse_all("#test { let a = #generate(1, each b |> first(2), each c,); let each = 1; let d = #generate(each, each); }"), "(module (test \"\" (let a (generate 1 (each (|> (get b) (call (get first) $ 2))) (each (get c)))) (let each 1) (let d (generate (get each) (get each)))))"));
+    CHECK(StringEq(parse_all("#test \"a\" [slow, slow] { } #test [] { } #test [a { } #test [\"a\"] { } func f() { }"), "main.cz:1:18 The test already has the tag slow\nmain.cz:1:35 Expected the name of a tag but found ']'\nmain.cz:1:50 Expected ',' or ']' after the tag but found '{'\nmain.cz:1:61 Expected the name of a tag but found string\n"));
+    CHECK(StringEq(parse_all("#test { #section a { } } #test { #section \"a\"; #section \"b\" { #check } #check true; } #test { let a = #generate(each); let b = #generate(each , 1); let c = #generate(each a b); }"), "main.cz:1:18 Expected a optional name and then '{' after #section but found 'a'\nmain.cz:1:24 Expected a declaration but found '}'\nmain.cz:1:46 Expected a optional name and then '{' after #section but found ';'\nmain.cz:1:70 Expected expression but found '}'\nmain.cz:1:174 Expected ',' or ')' after the value but found 'b'\n"));
+}

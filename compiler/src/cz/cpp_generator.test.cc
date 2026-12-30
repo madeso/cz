@@ -1084,3 +1084,63 @@ TEST_CASE("generate tuples", "[generator]")
     CHECK(code.find("return std::get<1>(a);") != std::string::npos);
     CHECK(code.find("const std::string c = std::get<1>(") != std::string::npos);
 }
+
+TEST_CASE("generate tests", "[generator]")
+{
+    // there is no main, and the tests in the standard library aren't included
+    const Files source =
+    {
+        {"main.cz", "from other import f; from lib import g; #test \"a \\\"b\\\"\" { let x = #generate(1, f()); #check x == g(); #check_false x == 3, \"no\"; #assert x > 0; }"},
+        {"other.cz", "export func f(): int { return 2; } #test { #check f() == 2; }"},
+        {"std/lib.cz", "export func g(): int { return 2; } #test \"in the library\" { #check g() == 2; }"}
+    };
+    const auto result = check_files(source, {}, cz::AllowedErrors::none, cz::ProgramKind::tests);
+    REQUIRE(StringEq(result.errors, std::vector<std::string>{}));
+    const auto files = cz::generate_cpp(result.checked);
+    CHECK(find_file(files, "cz_test.hpp").find("inline int run(") != std::string::npos);
+    const auto code = find_file(files, "main.cpp");
+    CAPTURE(code);
+    CHECK(code.find("switch(cz_test::generate({\"1 from #generate at main.cz:1:77\", \"f() from #generate at main.cz:1:80\"}))") != std::string::npos);
+    CHECK(code.find("cz_test::fail(\"main.cz:1:") != std::string::npos);
+    CHECK(code.find("if((cz_left == cz_right) == true)") != std::string::npos);
+    CHECK(code.find("cz_assert_failed(\"main.cz:1:138: 'x > 0' is false\"") != std::string::npos);
+    CHECK(code.find("std::exit") == std::string::npos);
+    CHECK(code.find("{\"test without a name\", \"\", \"other.cz:1:36\", &cz_other::cz_user_cz_test_1},\n") != std::string::npos);
+    CHECK(code.find("{\"a \\\"b\\\"\", \"\", \"main.cz:1:41\", &cz_main::cz_user_cz_test_1},\n") != std::string::npos);
+    CHECK(code.find("in the library") == std::string::npos);
+
+    // and nothing of it is in a regular program
+    auto regular = source;
+    regular["main.cz"] += " func main() { }";
+    for(const auto& file: generate(regular))
+    {
+        CAPTURE(file.name);
+        CHECK(file.content.find("test") == std::string::npos);
+    }
+}
+
+TEST_CASE("generate sections and tags", "[generator]")
+{
+    const auto generate_test = [](const std::string& code)
+    {
+        const auto result = check_files
+        (
+            {{"main.cz", code}, {"std/random.cz", "export proc set_seed(seed: int) { _ = seed; } export func one(): int { return 1; }"}, {"std/values.cz", "export struct #array Values<T> { func get(index: int): T; }"}},
+            {}, cz::AllowedErrors::none, cz::ProgramKind::tests
+        );
+        CHECK(StringEq(result.errors, std::vector<std::string>{}));
+        return find_file(cz::generate_cpp(result.checked), "main.cpp");
+    };
+
+    const auto sections = generate_test("#test \"a\" [slow, math] { #section \"b\" { #check true; } #section { #section \"c\" { } } #check true; }");
+    CAPTURE(sections);
+    CHECK(sections.find("const auto cz_section_0 = cz_test::section({\"b (main.cz:1:26)\", \"a section without a name (main.cz:1:56)\"});") != std::string::npos);
+    CHECK(sections.find("if(cz_section_0 == 0)") != std::string::npos);
+    CHECK(sections.find(" cz_test::section({\"c (main.cz:1:67)\"});") != std::string::npos);
+    CHECK(sections.find("{\"a\", \"[slow][math]\", \"main.cz:1:1\", &cz_main::cz_user_cz_test_1},\n") != std::string::npos);
+    CHECK(sections.find("}, nullptr, argc, argv);") != std::string::npos);
+
+    const auto random = generate_test("from random import one; #test { #check one() == 1; }");
+    CAPTURE(random);
+    CHECK(random.find("}, &cz_random::set_seed, argc, argv);") != std::string::npos);
+}

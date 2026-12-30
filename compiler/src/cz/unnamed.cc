@@ -301,7 +301,7 @@ find_suggestions
             const auto can_import = is_exported(*module->module, *function) && creates_cycle == false && options.not_imported;
             const auto is_main = function->structure == nullptr && function->declaration->name == "main";
             const auto is_made = function->type_arguments.empty() == false; // from a generic function
-            if(is_main || is_made || (needs_import && can_import == false))
+            if(is_main || is_made || function->declaration->test_name || (needs_import && can_import == false))
             {
                 continue;
             }

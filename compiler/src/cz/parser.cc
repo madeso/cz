@@ -4,6 +4,7 @@
 #include <cassert>
 #include <initializer_list>
 
+#include <set>
 #include <utility>
 
 #include <fmt/format.h>
@@ -218,6 +219,14 @@ struct Parser
             auto function = parse_function(std::move(attributes), is_exported);
             parse_attributes_after(&function.attributes, &function.syntax_error);
             module->functions.emplace_back(std::move(function));
+        }
+        else if(match({TokenType::HASH_TEST}))
+        {
+            const auto start = previous_offset();
+            if(is_exported) { error(start, "A #test can't be exported, nothing can use it"); }
+            if(attributes.empty() == false) { error(start, "A #test can't have attributes, tags are written after the name"); }
+            if(const auto documentation = take_documentation()) { error(documentation->offset, "A #test can't have a #doc, use the name to describe it"); }
+            module->functions.emplace_back(parse_test());
         }
         else if(check(TokenType::LET) || check(TokenType::VAR))
         {
@@ -1645,45 +1654,7 @@ struct Parser
         ret.syntax_error = take_scan_error();
         if(match({TokenType::SEMICOLON}) == false)
         {
-            // the function could be in a struct that is in another function
-            const auto body_start = current;
-            auto old_structs = std::exchange(local_structs, {});
-            auto old_unions = std::exchange(local_unions, {});
-            auto old_typedefs = std::exchange(local_typedefs, {});
-            auto old_enums = std::exchange(local_enums, {});
-            const auto old_macro_calls = macro_calls;
-            try
-            {
-                consume(TokenType::LEFT_BRACE, fmt::format("Expected '{{' before {} body", kind_name));
-                ret.body = parse_block_to_statements();
-            }
-            catch(const ParseError&)
-            {
-                // the head is ok, so the function can still be called
-                ret.body.emplace();
-                ret.syntax_error = last_error;
-                if(is_in_struct == false)
-                {
-                    synchronize_to_declaration();
-                }
-                else if(const auto end = find_function_end(body_start))
-                {
-                    current = *end;
-                }
-                else
-                {
-                    local_structs = std::move(old_structs);
-                    local_unions = std::move(old_unions);
-                    local_typedefs = std::move(old_typedefs);
-                    local_enums = std::move(old_enums);
-                    throw;
-                }
-            }
-            ret.has_macro_calls = macro_calls != old_macro_calls;
-            ret.structs = std::exchange(local_structs, std::move(old_structs));
-            ret.unions = std::exchange(local_unions, std::move(old_unions));
-            ret.typedefs = std::exchange(local_typedefs, std::move(old_typedefs));
-            ret.enums = std::exchange(local_enums, std::move(old_enums));
+            parse_function_body(&ret, fmt::format("Expected '{{' before {} body", kind_name), is_in_struct);
         }
 
         // errors that aren't in a statement
@@ -1693,6 +1664,104 @@ struct Parser
         }
 
         return ret;
+    }
+
+    /// `slow, math]` after the [
+    std::vector<std::string>
+    parse_test_tags()
+    {
+        std::vector<std::string> ret;
+        do
+        {
+            const auto tag = consume_name("Expected the name of a tag");
+            if(std::find(ret.begin(), ret.end(), tag.name) != ret.end()) { error(tag.offset, fmt::format("The test already has the tag {}", tag.name)); }
+            else { ret.emplace_back(tag.name); }
+        } while(match({TokenType::COMMA}));
+        consume(TokenType::RIGHT_BRACKET, "Expected ',' or ']' after the tag");
+        return ret;
+    }
+
+    /// `"name" [tag, tag] { code }` after #test, the name and tags are optional
+    FunctionDeclaration
+    parse_test()
+    {
+        const auto start = previous_offset();
+        test_count += 1;
+        auto ret = FunctionDeclaration
+        {
+            {}, false, FunctionKind::proc, fmt::format("cz_test_{}", test_count), start, {}, std::nullopt, std::nullopt, {}, {}, {}, {}, false, std::nullopt
+        };
+        ret.test_name = "";
+        if(match({TokenType::STRING}))
+        {
+            ret.test_name = std::get<std::string>(previous().literal);
+            const auto is_new = test_names.insert(*ret.test_name).second;
+            if(is_new == false && ret.test_name->empty() == false)
+            {
+                error(previous_offset(), fmt::format("There is already a test named {}", previous().lexeme));
+            }
+        }
+        if(match({TokenType::LEFT_BRACKET}))
+        {
+            try { ret.test_tags = parse_test_tags(); }
+            catch(const ParseError&)
+            {
+                // the code can still be parsed
+                while(check(TokenType::LEFT_BRACE) == false && is_at_declaration_or_end() == false) { advance(); }
+            }
+        }
+        ret.syntax_error = take_scan_error();
+        parse_function_body(&ret, "Expected a optional name and then '{' after #test", false);
+        if(auto scan_error = take_scan_error(); scan_error && ret.syntax_error.has_value() == false)
+        {
+            ret.syntax_error = std::move(scan_error);
+        }
+        return ret;
+    }
+
+    void
+    parse_function_body(FunctionDeclaration* function, const std::string& expected_start, bool is_in_struct)
+    {
+        auto& ret = *function;
+        // the function could be in a struct that is in another function
+        const auto body_start = current;
+        auto old_structs = std::exchange(local_structs, {});
+        auto old_unions = std::exchange(local_unions, {});
+        auto old_typedefs = std::exchange(local_typedefs, {});
+        auto old_enums = std::exchange(local_enums, {});
+        const auto old_macro_calls = macro_calls;
+        try
+        {
+            consume(TokenType::LEFT_BRACE, expected_start);
+            ret.body = parse_block_to_statements();
+        }
+        catch(const ParseError&)
+        {
+            // the head is ok, so the function can still be called
+            ret.body.emplace();
+            ret.syntax_error = last_error;
+            if(is_in_struct == false)
+            {
+                synchronize_to_declaration();
+            }
+            else if(const auto end = find_function_end(body_start))
+            {
+                current = *end;
+            }
+            else
+            {
+                local_structs = std::move(old_structs);
+                local_unions = std::move(old_unions);
+                local_typedefs = std::move(old_typedefs);
+                local_enums = std::move(old_enums);
+                throw;
+            }
+        }
+        ret.has_macro_calls = macro_calls != old_macro_calls;
+        ret.structs = std::exchange(local_structs, std::move(old_structs));
+        ret.unions = std::exchange(local_unions, std::move(old_unions));
+        ret.typedefs = std::exchange(local_typedefs, std::move(old_typedefs));
+        ret.enums = std::exchange(local_enums, std::move(old_enums));
     }
 
 
@@ -2251,7 +2320,8 @@ struct Parser
         if(match({TokenType::SWITCH})) { return parse_switch_statement(); }
         if(match({TokenType::LEFT_BRACE})) { return parse_block_statement(); }
         if(match({TokenType::MACRO})) { return parse_macro_call(); }
-        if(match({TokenType::HASH_ASSERT})) { return parse_assert_statement(); }
+        if(match({TokenType::HASH_ASSERT, TokenType::HASH_CHECK, TokenType::HASH_CHECK_FALSE})) { return parse_assert_statement(); }
+        if(match({TokenType::HASH_SECTION})) { return parse_section_statement(); }
         if(match({TokenType::HASH_EMIT})) { return parse_emit_statement(); }
         if(check(TokenType::HASH_PAREN) && macro_level == MacroLevel::emit)
         {
@@ -2285,10 +2355,22 @@ struct Parser
     parse_assert_statement()
     {
         const auto start = previous_offset();
+        const auto type = previous().type;
+        const auto kind = type == TokenType::HASH_CHECK ? AssertKind::check : type == TokenType::HASH_CHECK_FALSE ? AssertKind::check_false : AssertKind::assert;
         auto condition = parse_expression();
         auto message = match({TokenType::COMMA}) ? parse_expression() : nullptr;
-        consume_semicolon("#assert");
-        return std::make_shared<AssertStatement>(offset_start_end(start, previous_offset()), new_stmt(), std::move(condition), std::move(message));
+        consume_semicolon(std::string{tokentype_to_string(type)});
+        return std::make_shared<AssertStatement>(offset_start_end(start, previous_offset()), new_stmt(), kind, std::move(condition), std::move(message));
+    }
+
+    std::shared_ptr<Statement>
+    parse_section_statement()
+    {
+        const auto start = previous_offset();
+        const auto name = match({TokenType::STRING}) ? std::get<std::string>(previous().literal) : std::string{};
+        consume(TokenType::LEFT_BRACE, "Expected a optional name and then '{' after #section");
+        auto body = parse_block_statement();
+        return std::make_shared<SectionStatement>(offset_start_end(start, previous_offset()), new_stmt(), name, std::move(body));
     }
 
     std::shared_ptr<Statement>
@@ -2628,6 +2710,62 @@ struct Parser
             if(type == TokenType::SEMICOLON || type == TokenType::RIGHT_BRACE || is_declaration_or_end(type)) { break; }
         }
         return std::nullopt;
+    }
+
+    /// `#generate(a, b)` is the same as `index switch { case 0 => a, default => b }`, so only the value that is used is evaluated.
+    /// If there is a `each` then nothing is known about how many there are, so all values are stored instead.
+    std::shared_ptr<Expression>
+    parse_generate()
+    {
+        const auto start = previous_offset();
+        consume(TokenType::LEFT_PAREN, "Expected '(' after #generate");
+        if(check(TokenType::RIGHT_PAREN)) { throw error(peek().offset, "#generate needs at least one value"); }
+        struct Value { std::shared_ptr<Expression> value; bool is_each; };
+        std::vector<Value> all;
+        do
+        {
+            if(all.empty() == false && check(TokenType::RIGHT_PAREN)) { break; }
+            // each is only a keyword here and in a for
+            const auto is_each = check(TokenType::IDENTIFIER) && peek().lexeme == "each" && is_type(1, TokenType::COMMA) == false && is_type(1, TokenType::RIGHT_PAREN) == false;
+            if(is_each) { advance(); }
+            all.emplace_back(Value{parse_expression(), is_each});
+        } while(match({TokenType::COMMA}));
+        consume(TokenType::RIGHT_PAREN, "Expected ',' or ')' after the value");
+        const auto offset = offset_start_end(start, previous_offset());
+
+        if(std::any_of(all.begin(), all.end(), [](const Value& x) { return x.is_each; }))
+        {
+            std::vector<std::shared_ptr<Statement>> statements;
+            for(auto& [value, is_each]: all)
+            {
+                const auto at = value->offset;
+                if(is_each == false)
+                {
+                    statements.emplace_back(std::make_shared<AddGeneratedStatement>(at, new_stmt(), std::move(value)));
+                    continue;
+                }
+                // what is after the separator is never shown
+                const auto name = fmt::format("(each){}{}", macro_name_separator, at.start);
+                auto body = std::make_shared<AddGeneratedStatement>(at, new_stmt(), std::make_shared<VariableExpression>(at, new_expr(), name));
+                statements.emplace_back(std::make_shared<ForEachStatement>(at, new_stmt(), std::move(value), std::vector<LoopVariable>{{name, at}}, std::move(body)));
+            }
+            return std::make_shared<GeneratedValuesExpression>(offset, new_expr(), std::move(statements));
+        }
+
+        std::vector<Offset> values;
+        std::vector<SwitchCase> cases;
+        for(auto& [value, is_each]: all)
+        {
+            const auto at = value->offset;
+            auto label = SwitchLabel{SwitchLabelKind::value, at, std::make_shared<LiteralExpression>(at, new_expr(), Literal{u64{cases.size()}}), std::nullopt};
+            values.emplace_back(at);
+            cases.emplace_back(SwitchCase{{std::move(label)}, {std::make_shared<CaseValueStatement>(at, new_stmt(), std::move(value))}});
+        }
+        cases.back().labels = {SwitchLabel{SwitchLabelKind::fallback, values.back(), nullptr, std::nullopt}};
+
+        auto index = std::make_shared<GeneratedIndexExpression>(offset, new_expr(), std::move(values));
+        auto body = std::make_shared<SwitchStatement>(offset, new_stmt(), std::move(index), std::move(cases));
+        return std::make_shared<SwitchExpression>(offset, new_expr(), std::nullopt, std::move(body));
     }
 
     SwitchCase
@@ -3281,6 +3419,8 @@ struct Parser
             return std::make_shared<LiteralExpression>(previous_offset(), new_expr(), std::move(literal));
         }
 
+        if(match({TokenType::HASH_GENERATE})) { return parse_generate(); }
+
         if(match({TokenType::FORMAT_START}))
         {
             return parse_format_string();
@@ -3870,6 +4010,7 @@ struct Parser
         case TokenType::FUNC:
         case TokenType::PROC:
         case TokenType::HASH_DEFINE:
+        case TokenType::HASH_TEST:
         case TokenType::EXPORT:
         case TokenType::EOF:
             return true;
@@ -3916,6 +4057,9 @@ struct Parser
             case TokenType::CONST:
             case TokenType::CONTINUE:
             case TokenType::HASH_ASSERT:
+            case TokenType::HASH_CHECK:
+            case TokenType::HASH_CHECK_FALSE:
+            case TokenType::HASH_SECTION:
             case TokenType::FOR:
             case TokenType::IF:
             case TokenType::LET:
@@ -3950,6 +4094,8 @@ struct Parser
     bool has_unnamed_calls = false;
     std::optional<Offset> template_offset; // the first t-string
     std::size_t macro_calls = 0;
+    std::size_t test_count = 0;
+    std::set<std::string> test_names;
     MacroLevel macro_level = MacroLevel::none;
 
     // in the current function

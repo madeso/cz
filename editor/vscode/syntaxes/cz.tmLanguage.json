@@ -698,7 +698,7 @@
                     "name": "keyword.control.cz"
                 },
                 {
-                    "match": "#(assert|body|case|emit|values)\\b",
+                    "match": "#(assert|body|case|check|check_false|emit|generate|section|test|values)\\b",
                     "name": "keyword.control.cz"
                 },
                 {

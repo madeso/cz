@@ -27,7 +27,7 @@ enum class AllowedErrors
 
 enum class ProgramKind
 {
-    main, examples
+    main, examples, tests
 };
 
 struct LoadResult
@@ -42,6 +42,7 @@ struct LoadResult
 /// `main_source` is the content of main_path.
 /// With `ProgramKind::examples` the last module is instead one that runs the examples in the documentation of the main file. If there
 /// are no examples then the program is the same as for `main`.
+/// With `ProgramKind::tests` it is a program that runs all tests. The ones in the standard library are never included, unless it is the main file.
 LoadResult
 load_program
 (

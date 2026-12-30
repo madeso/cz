@@ -571,3 +571,13 @@ TEST_CASE("language server interfaces and tuples", "[language_server]")
     CHECK(StringEq(rename(files, "size"), {"interface Shape { func size(): int; } struct Dot { x: int; func size(): int { return this.x; } }\nproc g(move a: Dot&) { let s: Shape* = a; let b = s.size(); } struct Other { func area(): int { return 1; } }"}));
     CHECK(StringEq(rename({{"main.cz", "func main() { let (a|, b) = (1, 2); let c = a + b; let (d, e) = (a, c); }"}}, "x"), {"func main() { let (x, b) = (1, 2); let c = x + b; let (d, e) = (x, c); }"}));
 }
+
+TEST_CASE("language server tests", "[language_server]")
+{
+    CHECK(has_completion("|", "#test"));
+    CHECK(has_completion("#test { | }", "#check_false"));
+    CHECK(has_completion("#test { | }", "#section"));
+    CHECK(StringEq(rename({{"main.cz", "#test { let a| = 1; #section \"b\" { let c = #generate(a, 2); #check a == c; } }"}}, "b"), {"#test { let b = 1; #section \"b\" { let c = #generate(b, 2); #check b == c; } }"}));
+    CHECK(StringEq(rename({{"main.cz", "func f(): int { return 1; } #test { let a| = #generate(1, f()); #check a == f(); }"}}, "b"), {"func f(): int { return 1; } #test { let b = #generate(1, f()); #check b == f(); }"}));
+    CHECK(StringEq(rename({{"main.cz", "func f(): int { return 1; } #test { let a = #generate(1, f|()); #check a == f(); }"}}, "g"), {"func g(): int { return 1; } #test { let a = #generate(1, g()); #check a == g(); }"}));
+}

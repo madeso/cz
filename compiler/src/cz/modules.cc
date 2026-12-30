@@ -183,6 +183,13 @@ load_program
 {
     auto loader = Loader{std_dir, read_file, error_handler, {}, {}, {}};
     loader.load(main_path.lexically_normal(), std::move(main_source));
+    auto& program = loader.result.program;
+    program.is_tests = kind == ProgramKind::tests;
+    for(const auto& module: program.modules)
+    {
+        const auto is_std = module != program.modules.back() && std::filesystem::path{module->source->filename}.parent_path() == std_dir.lexically_normal();
+        if(is_std) { std::erase_if(module->functions, [](const FunctionDeclaration& x) { return x.test_name.has_value(); }); }
+    }
     if(kind == ProgramKind::examples)
     {
         if(auto module = make_example_module(*loader.result.program.modules.back()))

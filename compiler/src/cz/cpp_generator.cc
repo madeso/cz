@@ -13,6 +13,7 @@
 #include "cz/cpp_names.h"
 #include "cz/format.h"
 #include "cz/printhandler.h"
+#include "cz/test_runner.h"
 
 
 namespace cz { namespace {
@@ -362,20 +363,44 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     };
     std::vector<Loop> loops;
     std::unordered_map<u64, std::string> evaluated; // from expressions that already have a value, to the name of it
+    std::vector<std::string> generated_targets; // for each `#generate(each a)`, the variable with the values
     std::vector<std::optional<std::string>> case_targets; // for each switch expression, the variable to store the value in or nullopt to return it
     std::unordered_map<u64, std::string> stored_switches; // from the switch expressions that already are evaluated, to the value
     bool has_errors = false; // is there something that fails in the source?
     DanglingPointers dangling;
+    bool is_tests;
     std::map<std::pair<const StructInfo*, const StructInfo*>, std::string> tables; // for each struct that is used as a interface
     Output table_functions;
     std::set<std::string> pointer_functions; // the ones that already are generated
 
-    ModuleGenerator(const CheckedModule& m, DanglingPointers d)
+    ModuleGenerator(const CheckedModule& m, DanglingPointers d, bool t)
         : module(m)
         , code(&m.consts_code)
         , name(m.module->name)
         , dangling(d)
+        , is_tests(t)
     {
+    }
+
+    /// The tests are checked in all programs, but only generated if they are used
+    bool
+    is_skipped(const FunctionInfo& x) const
+    {
+        return x.is_duplicate || (x.declaration->test_name && is_tests == false);
+    }
+
+    /// Stop the program, or only the current test. The description is C++ code.
+    void
+    generate_stop(Output* to, const std::string& reason, const std::string& description) const
+    {
+        if(is_tests)
+        {
+            to->line(fmt::format("cz_test::stop(std::string{{\"{}:\\n\"}} + {});", reason, description));
+            return;
+        }
+        to->line("std::fflush(stdout);");
+        to->line(fmt::format("std::fprintf(stderr, \"{}:\\n%s\\n\", {});", reason, description));
+        to->line("std::exit(EXIT_FAILURE);");
     }
 
     std::string
@@ -399,6 +424,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         const auto after_first_include = out.text.size();
         out.line("#include <string>");
         out.line("#include <variant>");
+        if(is_tests) { out.line(fmt::format("#include \"{}\"", test_runner_name)); }
         out.line();
 
         if(module.module->imports.empty() == false || module.generic_modules.empty() == false)
@@ -485,7 +511,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
 
         for(const auto& x: module.functions)
         {
-            if(x->is_duplicate == false)
+            if(is_skipped(*x) == false)
             {
                 out.line(generate_function_head(*x, false) + ";");
             }
@@ -893,7 +919,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         auto is_first = true;
         for(const auto& x: module.functions)
         {
-            if(x->is_duplicate)
+            if(is_skipped(*x))
             {
                 continue;
             }
@@ -954,7 +980,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         out.end();
 
-        if(program != nullptr)
+        if(program != nullptr && is_tests)
+        {
+            generate_test_main(*program);
+        }
+        else if(program != nullptr)
         {
             const auto* main = program->main;
             const auto call = main != nullptr ? fmt::format("{}::{}()", namespace_name(name), function_name(*main)) : "";
@@ -1002,6 +1032,51 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
         add_includes(&out.text, after_includes);
         return std::move(out.text);
+    }
+
+    /// The tests in the imported modules are first
+    void
+    generate_test_main(const CheckedProgram& program)
+    {
+        out.line();
+        out.line("int main(int argc, char** argv)");
+        out.begin();
+        out.line("return cz_test::run");
+        out.line("({");
+        for(const auto& checked: program.modules)
+        {
+            for(const auto& function: checked->functions)
+            {
+                const auto& test = function->declaration->test_name;
+                if(test.has_value() == false) { continue; }
+                std::string tags;
+                for(const auto& tag: function->declaration->test_tags) { tags += fmt::format("[{}]", tag); }
+                out.line(fmt::format
+                (
+                    "    {{{}, {}, {}, &{}::{}}},", c_string_literal(test->empty() ? "test without a name" : *test), c_string_literal(tags),
+                    c_string_literal(location_to_string(function->declaration->offset)), namespace_name(checked->module->name), function_name(*function)
+                ));
+            }
+        }
+        out.line(fmt::format("}}, {}, argc, argv);", find_set_seed(program)));
+        out.end();
+    }
+
+    /// The function in the random module, if it is used
+    static std::string
+    find_set_seed(const CheckedProgram& program)
+    {
+        for(const auto& checked: program.modules)
+        {
+            if(checked->module->name != random_module_name) { continue; }
+            for(const auto& function: checked->functions)
+            {
+                const auto is_ok = function->declaration->name == set_seed_name && function->structure == nullptr && function->return_type.kind == TypeKind::nothing
+                    && function->parameters.size() == 1 && function->parameters[0].type.kind == TypeKind::i64 && function->parameters[0].is_mutable == false;
+                if(is_ok) { return fmt::format("&{}::{}", namespace_name(checked->module->name), function_name(*function)); }
+            }
+        }
+        return "nullptr";
     }
 
     /// Stop the program, since the code has a error.
@@ -1055,18 +1130,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
             ret.line(fmt::format("[[noreturn]] {} void cz_missing_index(const char* message)", linkage));
             ret.begin();
-            ret.line("std::fflush(stdout);");
-            ret.line("std::fprintf(stderr, \"Stopped at a index or key that doesn't exist:\\n%s\\n\", message);");
-            ret.line("std::exit(EXIT_FAILURE);");
+            generate_stop(&ret, "Stopped at a index or key that doesn't exist", "message");
             ret.end();
         }
         if(is_needed("cz_assert_failed"))
         {
             ret.line(fmt::format("[[noreturn]] {} void cz_assert_failed(const std::string& message)", linkage));
             ret.begin();
-            ret.line("std::fflush(stdout);");
-            ret.line("std::fprintf(stderr, \"Stopped at a assert that isn't true:\\n%s\\n\", message.c_str());");
-            ret.line("std::exit(EXIT_FAILURE);");
+            generate_stop(&ret, "Stopped at a assert that isn't true", is_tests ? "message" : "message.c_str()");
             ret.end();
         }
         if(is_needed("cz_assert_value"))
@@ -1087,9 +1158,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line(fmt::format("{} int cz_format_size(std::int64_t size, const char* message)", linkage));
             ret.begin();
             ret.line("if(size >= 0 && size <= std::numeric_limits<std::int32_t>::max()) { return static_cast<int>(size); }");
-            ret.line("std::fflush(stdout);");
-            ret.line("std::fprintf(stderr, \"Stopped at a width or precision that can't be used:\\n%s\\n\", message);");
-            ret.line("std::exit(EXIT_FAILURE);");
+            generate_stop(&ret, "Stopped at a width or precision that can't be used", "message");
             ret.end();
         }
         const auto needs_interface = is_needed("cz_use_interface");
@@ -1098,9 +1167,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
             ret.line(fmt::format("[[noreturn]] {} void cz_dangling_pointer(const char* message)", linkage));
             ret.begin();
-            ret.line("std::fflush(stdout);");
-            ret.line("std::fprintf(stderr, \"Stopped at a pointer to something that is freed or moved:\\n%s\\n\", message);");
-            ret.line("std::exit(EXIT_FAILURE);");
+            generate_stop(&ret, "Stopped at a pointer to something that is freed or moved", "message");
             ret.end();
             ret.line(fmt::format("template<typename T> {} T& cz_use(const std::shared_ptr<T>& pointer, const char* message)", linkage));
             ret.begin();
@@ -1125,16 +1192,14 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         return std::move(ret.text);
     }
 
-    static std::string
-    generate_error_function()
+    std::string
+    generate_error_function() const
     {
         Output ret;
         ret.indent = 1;
         ret.line("[[noreturn]] static void cz_compile_error(const char* message)");
         ret.begin();
-        ret.line("std::fflush(stdout);");
-        ret.line("std::fprintf(stderr, \"Stopped at code with a compile error:\\n%s\\n\", message);");
-        ret.line("std::exit(EXIT_FAILURE);");
+        generate_stop(&ret, "Stopped at code with a compile error", "message");
         ret.end();
         return std::move(ret.text);
     }
@@ -1146,15 +1211,58 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     bool
     generate_statements(const std::vector<std::shared_ptr<Statement>>& statements)
     {
-        for(const auto& statement: statements)
+        for(std::size_t index = 0; index < statements.size(); index += 1)
         {
-            if(generate_statement(*statement) == false)
+            const auto& statement = *statements[index];
+            if(statement.get_type() == StatementType::section_statement && code->failed_statements.contains(statement.uid.value) == false)
+            {
+                index = generate_sections(statements, index) - 1;
+                continue;
+            }
+            if(generate_statement(statement) == false)
             {
                 // The rest can't be reached, and could use a variable that doesn't exist.
                 return false;
             }
         }
         return true;
+    }
+
+    /// The test runs once for each section that is next to each other. Returns the index after the last one
+    std::size_t
+    generate_sections(const std::vector<std::shared_ptr<Statement>>& statements, std::size_t first)
+    {
+        std::vector<const SectionStatement*> sections;
+        std::vector<std::string> names;
+        for(auto index = first; index < statements.size() && statements[index]->get_type() == StatementType::section_statement; index += 1)
+        {
+            const auto& section = static_cast<const SectionStatement&>(*statements[index]);
+            sections.emplace_back(&section);
+            names.emplace_back(c_string_literal(fmt::format("{} ({})", section.name.empty() ? "a section without a name" : section.name, location_to_string(section.offset))));
+        }
+        const auto call = fmt::format("cz_test::section({{{}}});", fmt::join(names, ", "));
+        if(sections.size() == 1)
+        {
+            out.line(call);
+            generate_body(*sections[0]->body);
+            return first + 1;
+        }
+        const auto variable = fmt::format("cz_section_{}", next_value_id++);
+        out.line(fmt::format("const auto {} = {}", variable, call));
+        for(std::size_t index = 0; index < sections.size(); index += 1)
+        {
+            // the last one is a else, so C++ also knows that one of them runs
+            const auto is_last = index + 1 == sections.size();
+            out.line(is_last ? "else" : fmt::format("{}if({} == {})", index == 0 ? "" : "else ", variable, index));
+            generate_body(*sections[index]->body);
+        }
+        return first + sections.size();
+    }
+
+    void
+    on_section_statement(const SectionStatement&) override
+    {
+        assert(false && "should be in generate_sections");
     }
 
     /// returns false if the statement has a error
@@ -1268,13 +1376,16 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     {
         const auto& condition = skip_grouping(*x.condition);
         const auto source = x.condition->offset.source->source.substr(x.condition->offset.start, x.condition->offset.end - x.condition->offset.start);
-        const auto description = describe_error(x.condition->offset, always_fails(x) ? "This should never be reached" : fmt::format("'{}' is false", source));
+        const auto is_check = x.kind != AssertKind::assert;
+        const auto expected = x.kind != AssertKind::check_false;
+        const auto description = describe_error(x.condition->offset, always_fails(x) ? "This should never be reached" : fmt::format("'{}' is {}", source, expected == false));
+        if(is_check) { out.line("cz_test::get_state().checks += 1;"); }
         const auto fail = [&](const std::string& values)
         {
             // the message is only evaluated if it is needed
             out.line(fmt::format
             (
-                "{}::cz_assert_failed({}{}{});", namespace_name(name), c_string_literal(description), values,
+                "{}({}{}{});", is_check ? "cz_test::fail" : fmt::format("{}::cz_assert_failed", namespace_name(name)), c_string_literal(description), values,
                 x.message ? fmt::format(" + std::string{{\"\\n\"}} + {}", generate(*x.message)) : ""
             ));
         };
@@ -1287,7 +1398,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         const auto* comparison = find_shown_comparison(condition);
         if(comparison == nullptr)
         {
-            out.line(fmt::format("if({} == false)", generate(condition)));
+            out.line(fmt::format("if({} == {})", generate(condition), expected == false));
             out.begin();
             fail("");
             out.end();
@@ -1302,7 +1413,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto op = tokentype_to_string(comparison->op);
             add_value("cz_left", *comparison->left);
             add_value("cz_right", *comparison->right);
-            out.line(fmt::format("if((cz_left {} cz_right) == false)", op));
+            out.line(fmt::format("if((cz_left {} cz_right) == {})", op, expected == false));
             out.begin();
             const auto function = fmt::format("{}::cz_assert_value", namespace_name(name));
             fail(fmt::format(" + (\", \" + {}(cz_left) + \" {} \" + {}(cz_right))", function, op, function));
@@ -1826,6 +1937,9 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case ExpressionType::type_expression:
         case ExpressionType::values_expression:
             return false;
+        case ExpressionType::generatedindex_expression:
+        case ExpressionType::generatedvalues_expression:
+            return true;
         case ExpressionType::lambda_expression:
             {
                 const auto& captures = code->lambdas.at(expression.uid.value).captures;
@@ -2144,6 +2258,41 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_undefined_expression(const UndefinedExpression& x) override
     {
         return fmt::format("{}::cz_undefined<{}>()", namespace_name(name), type_name(code->expression_types.at(x.uid.value)));
+    }
+
+    std::string
+    on_generatedindex_expression(const GeneratedIndexExpression& x) override
+    {
+        std::vector<std::string> values;
+        for(const auto& value: x.values)
+        {
+            const auto source = value.source->source.substr(value.start, value.end - value.start);
+            values.emplace_back(c_string_literal(fmt::format("{} from #generate at {}", source, location_to_string(value))));
+        }
+        return fmt::format("cz_test::generate({{{}}})", fmt::join(values, ", "));
+    }
+
+    std::string
+    on_generatedvalues_expression(const GeneratedValuesExpression& x) override
+    {
+        const auto target = fmt::format("cz_values_{}", next_value_id++);
+        const auto type = fmt::format("std::vector<{}>", type_name(code->expression_types.at(x.uid.value)));
+        auto old_out = std::exchange(out, Output{{}, out.indent});
+        generated_targets.emplace_back(target);
+        out.begin();
+        out.line(fmt::format("{} {};", type, target));
+        if(generate_statements(x.statements)) { out.line(fmt::format("return {};", target)); }
+        out.end(fmt::format("(), {})", c_string_literal(location_to_string(x.offset))));
+        generated_targets.pop_back();
+        auto body = std::exchange(out, std::move(old_out)).text;
+        body.pop_back(); // the last line continues after this
+        return fmt::format("cz_test::generate_values([&]() -> {}\n{}", type, body);
+    }
+
+    void
+    on_addgenerated_statement(const AddGeneratedStatement& x) override
+    {
+        out.line(fmt::format("{}.push_back({});", generated_targets.back(), generate(*x.value)));
     }
 
     std::string
@@ -2910,10 +3059,11 @@ std::vector<GeneratedFile>
 generate_cpp(const CheckedProgram& program, DanglingPointers dangling)
 {
     std::vector<GeneratedFile> ret;
+    if(program.is_tests) { ret.emplace_back(GeneratedFile{std::string{test_runner_name}, std::string{get_test_runner()}}); }
     for(const auto& module: program.modules)
     {
         const auto is_main = module == program.modules.back();
-        auto generator = ModuleGenerator{*module, dangling};
+        auto generator = ModuleGenerator{*module, dangling, program.is_tests};
         ret.emplace_back(GeneratedFile{module->module->name + ".hpp", generator.generate_header()});
         ret.emplace_back(GeneratedFile{module->module->name + ".cpp", generator.generate_source(is_main ? &program : nullptr)});
     }

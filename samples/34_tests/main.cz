@@ -1,0 +1,91 @@
+from io import print;
+from memory import new, free;
+from numbers import clamp, count_even;
+from random import random_ints;
+from sequence import range, filter;
+
+#test "clamp"
+{
+    #check clamp(5, between: 1, and: 10) == 5;
+    #check clamp(0, between: 1, and: 10) == 1;
+    #check clamp(11, between: 1, and: 10) == 10, "the end is included";
+}
+
+// runs 3 * 2 times, once for each combination
+#test "clamp is always in the range"
+{
+    let value = #generate(-100, 3, 100);
+    let low = #generate(0, 2);
+    let result = clamp(value, between: low, and: 5);
+    #check result >= low;
+    #check result <= 5;
+}
+
+struct Counter
+{
+    value: int;
+    proc mut add(amount: int) { this.value += amount; }
+}
+
+#test "things that are freed"
+{
+    // only the value that is used is evaluated
+    var counter = #generate(new(Counter{value: 1}), new(Counter{value: 10}));
+    let start = counter.value;
+    counter.add(2);
+    #check counter.value == start + 2;
+    free(move counter);
+}
+
+// runs once for each section, and always from the start of the test
+#test "changing a counter" [structs]
+{
+    var counter = Counter{value: 1};
+    #section "once"
+    {
+        counter.add(2);
+        #check counter.value == 3;
+    }
+    #section "twice"
+    {
+        counter.add(1);
+        #section "the same way" { counter.add(1); #check counter.value == 3; }
+        #section "back again" { counter.add(-1); #check counter.value == 1; }
+    }
+}
+
+// each is for something with several values, the random ones are different each time
+#test "clamp does nothing if it already is in the range" [math]
+{
+    let value = #generate(0, each range(10, to: 100, step: 30), each random_ints(5, from: 0, to: 100), 100);
+    #check clamp(value, between: 0, and: 100) == value;
+}
+
+#test "the sequences work too" [math]
+{
+    let even = #generate(each range(-5, to: 5) |> filter([](x) => x % 2 == 0));
+    #check count_even(even, to: even) == 1;
+}
+
+// this passes since the #assert in clamp fails
+#test "nothing is between them" [math, should_fail]
+{
+    _ = clamp(1, between: 3, and: 2);
+}
+
+// only runs if something asks for it
+#test "a lot of numbers" [hidden]
+{
+    #check count_even(1, to: 1000000) == 500000;
+}
+
+// the name is optional
+#test
+{
+    #check count_even(1, to: 10) == 5;
+}
+
+proc main()
+{
+    print(f"{count_even(1, to: clamp(20, between: 0, and: 10))}\n");
+}

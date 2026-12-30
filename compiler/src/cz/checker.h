@@ -286,6 +286,7 @@ struct CheckedProgram
     std::unique_ptr<CheckedModule> placeholders; // generic code that is checked without knowing the types, there is nothing to generate for it
     const FunctionInfo* main = nullptr;
     std::string main_error; // if main is null
+    bool is_tests = false; // it runs the tests instead of main
 };
 
 /// How to find functions for unnamed calls

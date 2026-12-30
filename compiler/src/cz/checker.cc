@@ -980,6 +980,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         std::optional<Type> suggested;
         Type type = {}; // a error if it isn't known yet
         std::optional<Offset> decided_by = std::nullopt; // the value that decided the type
+        bool is_generate = false; // is it for a `#generate(a, b)`?
         bool has_error = false;
     };
     std::vector<CaseValues> case_values; // the innermost is last
@@ -996,6 +997,15 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     bool is_checking_consts = false; // a const can only use the ones before it
     bool is_checking_default = false; // is it the default value of a field, or a regular const?
     bool is_only_for_suggestions = false;
+
+    // for #section
+    const std::vector<std::shared_ptr<Statement>>* section_block = nullptr; // the code in a #test or #section, until it is checked
+    struct SectionPlace
+    {
+        bool is_allowed = false;
+        std::optional<Offset> previous = std::nullopt; // a section that isn't next to it
+    };
+    SectionPlace section_place; // only set for the next statement
 
     struct LocalType
     {
@@ -4231,6 +4241,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             check_constant(*static_cast<const PipelineExpression&>(expression).left);
             check_constant(*static_cast<const PipelineExpression&>(expression).right);
             break;
+        case ExpressionType::generatedindex_expression: // reported when it is checked
+        case ExpressionType::generatedvalues_expression:
         case ExpressionType::variantname_expression:
         case ExpressionType::type_expression:
         case ExpressionType::values_expression:
@@ -4303,7 +4315,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             report_not_constant(expression.offset, "Formatted strings can't be used in a const");
             break;
         case ExpressionType::switch_expression:
-            report_not_constant(expression.offset, "A switch can't be used in a const");
+            // the other one is reported when it is checked
+            if(is_generate(static_cast<const SwitchExpression&>(expression)) == false) { report_not_constant(expression.offset, "A switch can't be used in a const"); }
             break;
         }
     }
@@ -4332,6 +4345,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 continue;
             }
             auto* info = add_function(x, nullptr);
+            if(x.test_name) { continue; } // it has no name that can be used
             auto* const old_failure = std::exchange(reporter->failure, &info->error);
             const auto is_unused = check_attributes(x.attributes, true);
             info->is_duplicate = declare_symbol
@@ -5624,6 +5638,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 if(x.message) { forget_changes(*x.message); }
             }
             break;
+        case StatementType::addgenerated_statement:
+            forget_changes(*static_cast<const AddGeneratedStatement&>(statement).value);
+            break;
+        case StatementType::section_statement:
+            forget_changes(*static_cast<const SectionStatement&>(statement).body);
+            break;
         case StatementType::casevalue_statement:
             forget_changes(*static_cast<const CaseValueStatement&>(statement).value);
             break;
@@ -5700,6 +5720,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
         case ExpressionType::undefined_expression:
+        case ExpressionType::generatedindex_expression:
         case ExpressionType::variable_expression:
         case ExpressionType::type_expression:
         case ExpressionType::variantname_expression:
@@ -5720,6 +5741,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             break;
         case ExpressionType::switch_expression:
             forget_changes(*static_cast<const SwitchExpression&>(expression).body);
+            break;
+        case ExpressionType::generatedvalues_expression:
+            forget_changes_in(static_cast<const GeneratedValuesExpression&>(expression).statements);
             break;
         case ExpressionType::lambda_expression:
             // it can only be called by what it is a argument for
@@ -6277,6 +6301,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(check_instead) { check_instead(); }
         if(x.body)
         {
+            if(x.test_name) { section_block = &*x.body; }
             check_statements(*x.body);
             check_nothing_is_lost(0, nullptr);
 
@@ -7828,6 +7853,54 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
         return *expected_type;
+    }
+
+    /// Can the current code use #check and #generate?
+    bool
+    is_in_test() const
+    {
+        return root_function != nullptr && root_function->declaration->test_name.has_value();
+    }
+
+    Type
+    on_generatedindex_expression(const GeneratedIndexExpression& x) override
+    {
+        if(is_in_test() == false) { reporter->error(x.offset, "#generate can only be used in a #test"); }
+        return type_from_kind(TypeKind::i64);
+    }
+
+    Type
+    on_generatedvalues_expression(const GeneratedValuesExpression& x) override
+    {
+        if(is_in_test() == false) { reporter->error(x.offset, "#generate can only be used in a #test"); }
+        auto values = CaseValues{std::nullopt, expected_type};
+        if(cast_value != &x) { values.expected = expected_type; }
+        values.is_generate = true;
+
+        const auto errors = reporter->errors;
+        case_values.emplace_back(std::move(values));
+        for(const auto& statement: x.statements) { check_statement(*statement); }
+        const auto found = std::move(case_values.back());
+        case_values.pop_back();
+
+        const auto type = found.expected.value_or(found.type);
+        if(reporter->errors == errors) { report_not_stored(x.offset, type); }
+        return type;
+    }
+
+    /// What a value points to only exists for as long as the test runs, and then it runs again
+    bool
+    report_not_stored(const Offset& offset, const Type& type)
+    {
+        if(type.can_be_undefined()) { return false; }
+        reporter->error(offset, fmt::format("#generate with each stores the values, but {} could have a pointer or a function in it", type.to_string()));
+        return true;
+    }
+
+    void
+    on_addgenerated_statement(const AddGeneratedStatement& x) override
+    {
+        check_case_value(*x.value);
     }
 
     Type
@@ -10837,10 +10910,48 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     check_statements(const std::vector<std::shared_ptr<Statement>>& statements)
     {
         if(auto* listener = find_listener()) { listener->on_statements(statements); }
-        for(const auto& statement: statements)
+        const auto can_have_sections = std::exchange(section_block, nullptr) == &statements;
+        std::optional<Offset> previous_section;
+        for(std::size_t index = 0; index < statements.size(); index += 1)
         {
-            check_statement(*statement);
+            if(statements[index]->get_type() != StatementType::section_statement)
+            {
+                check_statement(*statements[index]);
+                continue;
+            }
+
+            // one of them always runs
+            const auto before = state;
+            auto after = std::optional<State>{};
+            const auto first = index;
+            for(; index < statements.size() && statements[index]->get_type() == StatementType::section_statement; index += 1)
+            {
+                state = before;
+                section_place = SectionPlace{can_have_sections, index == first ? previous_section : std::nullopt};
+                check_statement(*statements[index]);
+                after = after ? join_states(*after, state) : state;
+            }
+            state = std::move(*after);
+            previous_section = statements[first]->offset;
+            index -= 1;
         }
+    }
+
+    void
+    on_section_statement(const SectionStatement& x) override
+    {
+        const auto place = std::exchange(section_place, {});
+        if(place.is_allowed == false)
+        {
+            reporter->error(x.offset, "A #section can only be directly in a #test or in another #section");
+        }
+        else if(place.previous)
+        {
+            reporter->error(x.offset, "All #section in the same block have to be next to each other, since only one of them runs at a time");
+            reporter->note(*place.previous, "move it to after this, or into it");
+        }
+        section_block = &static_cast<const BlockStatement&>(*x.body).statements;
+        x.body->accept(this);
     }
 
     void
@@ -11027,15 +11138,22 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_assert_statement(const AssertStatement& x) override
     {
+        const auto is_check = x.kind != AssertKind::assert;
+        if(is_check && is_in_test() == false)
+        {
+            reporter->error(x.offset, fmt::format("{} can only be used in a #test, use #assert in other code", x.kind == AssertKind::check ? "#check" : "#check_false"));
+        }
         check_convertible(*x.condition, type_from_kind(TypeKind::boolean));
         const auto outcome = find_outcome(*x.condition);
         if(x.message)
         {
-            // only evaluated right before the program stops
-            state = outcome.when_false;
+            // only evaluated if it is wrong, for a #assert that is right before the program stops
+            state = x.kind == AssertKind::check_false ? outcome.when_true : outcome.when_false;
             check_convertible(*x.message, type_from_kind(TypeKind::string));
         }
-        state = outcome.when_true;
+        // a test continues after a #check, so then nothing is known
+        if(is_check) { state = x.message ? join_states(state, x.kind == AssertKind::check_false ? outcome.when_false : outcome.when_true) : join_states(outcome.when_true, outcome.when_false); }
+        else { state = outcome.when_true; }
     }
 
     void
@@ -11146,10 +11264,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error
             (
                 x.variables[0].offset,
+                x.variables[0].name.starts_with('(') ? fmt::format("#generate needs a single value, but {} has both keys and values", type.to_string()) :
                 structure->kind == StructKind::dictionary
                     ? fmt::format("Expected a key and a value after each but got {} name(s), use _ for the ones that aren't needed", x.variables.size())
                     : fmt::format("{} only has values, but got {} names after each", is_collection ? "A #array" : type.to_string(), x.variables.size())
             );
+        }
+
+        const auto is_generate = x.variables[0].name.starts_with('(');
+        if(is_generate && types.size() == 1 && report_not_stored(x.container->offset, types[0]))
+        {
+            code->loops.insert({x.uid.value, info});
+            return;
         }
 
         forget_changes(*x.body);
@@ -11365,6 +11491,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         auto values = CaseValues{std::nullopt, expected_type};
         if(cast_value != &x) { values.expected = expected_type; }
         if(x.type) { values.expected = resolve_type(*x.type); }
+        values.is_generate = is_generate(x);
         if(find_switch_with_return(x) != nullptr && return_allowed != &x)
         {
             reporter->error(x.offset, "A switch with a return can only be all of the value for a variable, assignment or return, store it in a variable first");
@@ -11387,8 +11514,20 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     void
     on_casevalue_statement(const CaseValueStatement& x) override
     {
-        const auto& value = *x.value;
-        allow_return(value);
+        allow_return(*x.value);
+        check_case_value(*x.value);
+
+        // the rest is the same as for a break
+        auto& loop = loops.back();
+        check_nothing_is_lost(loop.first_scope, &x);
+        loop.after_break = join_states(loop.after_break, state);
+        state.is_unreachable = true;
+    }
+
+    /// All values need the same type
+    void
+    check_case_value(const Expression& value)
+    {
         const auto expected = case_values.back().expected;
         const auto known = case_values.back().type;
         if(expected)
@@ -11420,15 +11559,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             const auto type = code->expression_types.at(value.uid.value);
             if(reporter->errors > errors && type.is_error() == false && type != known)
             {
-                reporter->note(*case_values.back().decided_by, "the type is from this value, write another one after the switch if it is wrong: switch : Type {");
+                reporter->note(*case_values.back().decided_by, case_values.back().is_generate
+                    ? "the type is from this value, specify the type of the variable if it is wrong"
+                    : "the type is from this value, write another one after the switch if it is wrong: switch : Type {");
             }
         }
-
-        // the rest is the same as for a break
-        auto& loop = loops.back();
-        check_nothing_is_lost(loop.first_scope, &x);
-        loop.after_break = join_states(loop.after_break, state);
-        state.is_unreachable = true;
     }
 
     void
@@ -11542,7 +11677,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         else if(expected.kind == TypeKind::nothing)
         {
             check(*x.value, std::nullopt);
-            reporter->error(x.value->offset, fmt::format("'{}' has no return type, so it can't return a value", name));
+            reporter->error(x.value->offset, current_function->declaration->test_name
+                ? "A #test can't return a value"
+                : fmt::format("'{}' has no return type, so it can't return a value", name));
         }
         else
         {
@@ -12539,7 +12676,8 @@ check_program(const Program& program, ErrorHandler* program_errors, const Sugges
         reporter.errors += check_unnamed_calls(program, checkers, exports_from_module, std::move(modules), options, &generic_state, error_handler);
     }
 
-    if(result.modules.empty() == false && listener == nullptr)
+    result.is_tests = program.is_tests;
+    if(result.modules.empty() == false && listener == nullptr && program.is_tests == false)
     {
         std::optional<std::string> error;
         reporter.failure = &error;

@@ -1,0 +1,27 @@
+export func clamp(value: int, between low: int, and high: int): int
+{
+    #assert low <= high, "nothing is between them";
+    if(value < low) return low;
+    if(value > high) return high;
+    return value;
+}
+
+// only used here, and the tests in the same file can use it
+func is_even(value: int): bool { return value % 2 == 0; }
+
+export func count_even(low: int, to high: int): int
+{
+    var count = 0;
+    for(var value = low; value <= high; value += 1)
+    {
+        if(is_even(value)) { count += 1; }
+    }
+    return count;
+}
+
+#test "is_even"
+{
+    #check is_even(0);
+    #check is_even(-2);
+    #check_false is_even(3);
+}

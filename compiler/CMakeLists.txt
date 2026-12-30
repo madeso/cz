@@ -50,6 +50,7 @@ set(cz_src
     src/cz/syntax.h
     src/cz/token.cc src/cz/token.h
     src/cz/tokentype.h
+    src/cz/test_runner.cc src/cz/test_runner.h
     src/cz/type.cc src/cz/type.h
     src/cz/unnamed.cc src/cz/unnamed.h
     src/cz/workspace.cc src/cz/workspace.h
@@ -141,6 +142,7 @@ add_std_examples(convert)
 add_std_examples(dictionary MODULES array)
 add_std_examples(memory)
 add_std_examples(optional MODULES nullish)
+add_std_examples(random MODULES array convert)
 add_std_examples(sequence MODULES array dictionary memory nullish optional)
 add_std_examples(template MODULES array)
 

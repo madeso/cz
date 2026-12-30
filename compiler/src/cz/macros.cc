@@ -169,6 +169,9 @@ for_each_child(const Expression& expression, const std::function<void(const std:
         for(const auto& argument: static_cast<const UnnamedCallExpression&>(expression).arguments) { add(argument.value); }
         break;
     case ExpressionType::as_expression: add(static_cast<const AsExpression&>(expression).value); break;
+    case ExpressionType::generatedvalues_expression:
+        for(const auto& statement: static_cast<const GeneratedValuesExpression&>(expression).statements) { for_each_child(*statement, on_child); }
+        break;
     case ExpressionType::switch_expression: for_each_child(*static_cast<const SwitchExpression&>(expression).body, on_child); break;
     case ExpressionType::lambda_expression:
         for(const auto& capture: static_cast<const LambdaExpression&>(expression).captures) { add(capture.value); }
@@ -181,6 +184,7 @@ for_each_child(const Expression& expression, const std::function<void(const std:
     case ExpressionType::literal_expression:
     case ExpressionType::null_expression:
     case ExpressionType::undefined_expression:
+    case ExpressionType::generatedindex_expression:
     case ExpressionType::placeholder_expression:
     case ExpressionType::variantname_expression:
     case ExpressionType::variable_expression:
@@ -222,6 +226,8 @@ find_children(const Statement& statement)
         }
     case StatementType::return_statement: add_expression(static_cast<const ReturnStatement&>(statement).value); break;
     case StatementType::casevalue_statement: add_expression(static_cast<const CaseValueStatement&>(statement).value); break;
+    case StatementType::addgenerated_statement: add_expression(static_cast<const AddGeneratedStatement&>(statement).value); break;
+    case StatementType::section_statement: add(static_cast<const SectionStatement&>(statement).body); break;
     case StatementType::assert_statement:
         add_expression(static_cast<const AssertStatement&>(statement).condition);
         add_expression(static_cast<const AssertStatement&>(statement).message);
@@ -370,6 +376,11 @@ struct DeclaredNames
         if(expression.get_type() == ExpressionType::switch_expression)
         {
             find(*static_cast<const SwitchExpression&>(expression).body, is_generated);
+            return;
+        }
+        if(expression.get_type() == ExpressionType::generatedvalues_expression)
+        {
+            for(const auto& statement: static_cast<const GeneratedValuesExpression&>(expression).statements) { find(*statement, is_generated); }
             return;
         }
         if(expression.get_type() == ExpressionType::lambda_expression)
@@ -919,6 +930,9 @@ struct MacroChecker
                 check_generated(*x.body);
                 return;
             }
+        case ExpressionType::generatedvalues_expression:
+            for(const auto& statement: static_cast<const GeneratedValuesExpression&>(expression).statements) { check_generated(*statement); }
+            return;
         case ExpressionType::lambda_expression:
             {
                 const auto& x = static_cast<const LambdaExpression&>(expression);
@@ -1367,6 +1381,7 @@ struct Expander
         case ExpressionType::literal_expression: return new_expression<LiteralExpression>(offset, static_cast<const LiteralExpression&>(*expression).value);
         case ExpressionType::null_expression: return new_expression<NullExpression>(offset);
         case ExpressionType::undefined_expression: return new_expression<UndefinedExpression>(offset);
+        case ExpressionType::generatedindex_expression: return new_expression<GeneratedIndexExpression>(offset, static_cast<const GeneratedIndexExpression&>(*expression).values);
         case ExpressionType::placeholder_expression: return new_expression<PlaceholderExpression>(offset);
         case ExpressionType::variantname_expression: return new_expression<VariantNameExpression>(offset, static_cast<const VariantNameExpression&>(*expression).name);
         case ExpressionType::move_expression: return new_expression<MoveExpression>(offset, copy_child(static_cast<const MoveExpression&>(*expression).value));
@@ -1468,6 +1483,8 @@ struct Expander
                 const auto& x = static_cast<const AsExpression&>(*expression);
                 return new_expression<AsExpression>(offset, copy_child(x.value), copy_type(x.type, environment), find_offset(x.type_offset, environment));
             }
+        case ExpressionType::generatedvalues_expression:
+            return new_expression<GeneratedValuesExpression>(offset, expand_statements(static_cast<const GeneratedValuesExpression&>(*expression).statements, environment));
         case ExpressionType::switch_expression:
             {
                 const auto& x = static_cast<const SwitchExpression&>(*expression);
@@ -1882,11 +1899,20 @@ struct Expander
         case StatementType::casevalue_statement:
             add(new_statement<CaseValueStatement>(offset, copy_expression(static_cast<const CaseValueStatement&>(statement).value)));
             break;
+        case StatementType::addgenerated_statement:
+            add(new_statement<AddGeneratedStatement>(offset, copy_expression(static_cast<const AddGeneratedStatement&>(statement).value)));
+            break;
+        case StatementType::section_statement:
+            {
+                const auto& x = static_cast<const SectionStatement&>(statement);
+                add(new_statement<SectionStatement>(offset, x.name, expand_branch(x.body, environment)));
+                break;
+            }
         case StatementType::assert_statement:
             {
                 const auto& x = static_cast<const AssertStatement&>(statement);
                 auto condition = copy_expression(x.condition);
-                add(new_statement<AssertStatement>(offset, std::move(condition), copy_expression(x.message)));
+                add(new_statement<AssertStatement>(offset, x.kind, std::move(condition), copy_expression(x.message)));
                 break;
             }
         case StatementType::var_statement: add(copy_variable(static_cast<const VarStatement&>(statement), environment)); break;
@@ -2688,6 +2714,14 @@ struct Expander
                 if(auto after = add_statement(*static_cast<const SwitchExpression&>(*expression).body, *counts)) { *counts = std::move(*after); }
                 return;
             }
+            if(expression->get_type() == ExpressionType::generatedvalues_expression)
+            {
+                for(const auto& x: static_cast<const GeneratedValuesExpression&>(*expression).statements)
+                {
+                    if(auto after = add_statement(*x, *counts)) { *counts = std::move(*after); }
+                }
+                return;
+            }
             if(expression->get_type() == ExpressionType::lambda_expression)
             {
                 // the function could be called any number of times
@@ -2754,6 +2788,12 @@ struct Expander
                     add_expression(x.condition, &counts);
                     auto ret = add_statement(*x.then_branch, counts);
                     join(&ret, x.else_branch ? add_statement(*x.else_branch, counts) : std::optional{counts});
+                    return ret;
+                }
+            case StatementType::section_statement:
+                {
+                    auto ret = add_statement(*static_cast<const SectionStatement&>(statement).body, counts);
+                    join(&ret, std::optional{counts});
                     return ret;
                 }
             case StatementType::switch_statement:

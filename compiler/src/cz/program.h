@@ -18,6 +18,9 @@ namespace cz
 
 /// Has the types for t-strings
 constexpr std::string_view template_module_name = "template";
+// The test runner calls this before a test, so the same seed always gives the same values
+constexpr std::string_view random_module_name = "random";
+constexpr std::string_view set_seed_name = "set_seed";
 
 /// What has to be implemented to use `??` and `?.`
 constexpr std::string_view nullish_module_name = "nullish";
@@ -165,6 +168,8 @@ struct FunctionDeclaration
     bool is_lambda = false; // it is a value and has no name, the name is only used in messages
     bool is_single_value = false; // only for a lambda, `=> value` where the value can also be a call that returns nothing
     std::shared_ptr<const Documentation> documentation = nullptr;
+    std::optional<std::string> test_name = {}; // set for a `#test "name" {}`, empty if there is none. It is a proc that nothing can call
+    std::vector<std::string> test_tags = {}; // `#test "name" [slow, math] {}`
 };
 
 /// `trait Name<T> { func size(): int; }`, all structs with the functions have the trait
@@ -288,6 +293,9 @@ struct Program
 
     /// Modules that could be imported but aren't, only used for suggestions. Sorted in the same way.
     std::vector<std::shared_ptr<Module>> not_imported;
+
+    /// Is it a program that runs the tests? Otherwise they are only checked.
+    bool is_tests = false;
 };
 
 }

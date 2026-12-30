@@ -67,6 +67,41 @@ export func range(start: int, to end: int): Range
     return Range{at: start, end: end};
 }
 
+#doc { What `range` with a step returns. }
+export struct RangeWithStep
+{
+    at: int;
+    end: int;
+    step: int;
+
+    proc mut next(): Optional<int>
+    {
+        if((this.step > 0 && this.at >= this.end) || (this.step < 0 && this.at <= this.end)) { return Optional<int>.none(); }
+        this.at += this.step;
+        return Optional.of(this.at - this.step);
+    }
+}
+
+#doc
+{
+    Whole numbers with the same distance between them.
+
+    #param start  the first value
+    #param end    the value to stop before, it isn't included
+    #param step   what to add each time, less than 0 to count down
+    #return       a sequence that is empty if the end is in the other direction
+    #example
+    {
+        #assert (range(0, to: 10, step: 4) |> to_array |> $[2]) == 8;
+        #assert (range(3, to: 0, step: -1) |> count) == 3;
+    }
+}
+export func range(start: int, to end: int, step: int): RangeWithStep
+{
+    #assert step != 0;
+    return RangeWithStep{at: start, end: end, step: step};
+}
+
 #doc { What `count_from` returns. }
 export struct Counter
 {

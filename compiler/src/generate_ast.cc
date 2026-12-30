@@ -35,6 +35,7 @@ is_value_type(const std::string& type)
         || type == "TypeName"
         || type == "Literal"
         || type == "VariableKind"
+        || type == "AssertKind"
         || type == "std::string"
         || starts_with(type, "std::optional<")
         || starts_with(type, "std::vector<")
@@ -302,6 +303,20 @@ write_code
                 // `#undefined`, only where a value is stored
                 "Undefined",
                 {
+                }
+            },
+            {
+                // The index of the value to use, `#generate(a, b)` is a switch expression with this as the subject
+                "GeneratedIndex",
+                {
+                    {"std::vector<Offset>", "values"}
+                }
+            },
+            {
+                // `#generate(a, each b)`, where the statements add the values: a AddGenerated for a, and a loop with one in it for b
+                "GeneratedValues",
+                {
+                    {"std::vector<std::shared_ptr<Statement>>", "statements"}
                 }
             },
             {
@@ -616,9 +631,10 @@ write_code
                 }
             },
             {
-                // `#assert condition;` or `#assert condition, message;`
+                // `#assert condition;` or `#assert condition, message;`, and the same for #check and #check_false
                 "Assert",
                 {
+                    {"AssertKind", "kind"},
                     {"Expression", "condition"},
                     {"Expression", "message"} // could be null
                 }
@@ -628,6 +644,21 @@ write_code
                 "CaseValue",
                 {
                     {"Expression", "value"}
+                }
+            },
+            {
+                // adds a value to the GeneratedValues expression that it is in
+                "AddGenerated",
+                {
+                    {"Expression", "value"}
+                }
+            },
+            {
+                // `#section "name" {}`, the test runs once for each of them. The body is always a block
+                "Section",
+                {
+                    {"std::string", "name"}, // empty if there is none
+                    {"Statement", "body"}
                 }
             },
             {

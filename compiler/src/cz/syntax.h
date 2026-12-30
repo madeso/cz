@@ -282,6 +282,13 @@ struct SwitchBinding
     Offset offset;
 };
 
+enum class AssertKind
+{
+    assert, // stops the program, or the test
+    check, // only in tests, that fails but continues
+    check_false // the same, but for something that should be false
+};
+
 enum class SwitchLabelKind
 {
     value, // `case value:` (or `case value =>` in a expression), the value could also be the name of a variant or enum value

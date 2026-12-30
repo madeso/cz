@@ -3125,6 +3125,8 @@ check_with_modules(const std::string& code)
     ({
         {"memory.cz", "[cpp(code: \"\")] export func new<T>(move value: T): T&; [cpp(code: \"\")] export func free<T>([owns_nothing] move pointer: T&?);"},
         {"io.cz", "[cpp(code: \"\")] export proc print(text: string);"},
+        {"array.cz", "[cpp(type: \"std::vector<T>\")] export struct #array Array<T> { [cpp(code: \"\")] func get(i: int): T; }"},
+        {"dictionary.cz", "[cpp(type: \"std::map<K, V>\")] export struct #dictionary Dictionary<K, V> { [cpp(code: \"\")] func get(key: K): V; }"},
         {"main.cz", code}
     });
 }
@@ -3227,6 +3229,91 @@ TEST_CASE("checker tuples", "[checker]")
         {"from memory import new; func main() { let (a, _) = (1, new(2)); _ = a; }", {"main.cz:1:43 '(a, _).1' could still own something at the end of its scope, move or free it first"}},
         {"struct A { b: (A, int); } struct B #extend (int, int) {} func main() { }", {"main.cz:1:44 Only structs can be extended, but (i64, i64) isn't a struct", "main.cz:1:8 'A' contains itself"}},
         {"struct A<T> { v: T; } func main() { let a = A<(int, string)>{v: (1, 2)}; _ = a; }", {"main.cz:1:69 Expected string but found i64"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_with_modules(code).errors, errors));
+    }
+}
+
+TEST_CASE("checker tests", "[checker]")
+{
+    const std::string ok[] =
+    {
+        "#test { #check 1 == 1; #check_false 1 == 2, \"a\" + \"b\"; } func main() { }",
+        "#test { let f = [](a: int) { #check a == #generate(1, 2); }; f(1); } func main() { }",
+        "from io import print; #test { print(\"\"); let a: i8 = #generate(1, 2); #check a > 0; return; } func main() { }",
+        "#define @both(a: Expression<int>): Body { #emit { #check #(a) == #generate(1, 2); } } #test { @both(1); } func main() { }",
+        "from memory import new, free; #test { let a = #generate(new(1), new(2)); #check *a > 0; free(move a); } func main() { }",
+        "struct A { x: int; } #test { let a: A = #generate({x: 1}, A{x: 2}); #check a.x > 0; let b: A*? = null; #check b == null; } func main() { }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        const auto result = check_with_modules(code);
+        CHECK(StringEq(result.errors, std::vector<std::string>{}));
+        CHECK(StringEq(result.warnings, std::vector<std::string>{}));
+    }
+    // what a test uses is used, but the variables in it also have to be
+    CHECK(StringEq(check_files({{"main.cz", "func a() { } func b() { } #test { a(); let c = 1; } func main() { }"}}).warnings, {"main.cz:1:19 The func 'b' is never used", "main.cz:1:44 error: The variable 'c' is never used"}));
+
+    const Wrong wrong =
+    {
+        {"func f() { #check true; #check_false false; let a = #generate(1, 2); _ = a; } func main() { f(); }", {"main.cz:1:12 #check can only be used in a #test, use #assert in other code", "main.cz:1:25 #check_false can only be used in a #test, use #assert in other code", "main.cz:1:53 #generate can only be used in a #test"}},
+        {"#define @a(): Body { #emit { #check true; } } func main() { @a(); }", {"main.cz:1:30 #check can only be used in a #test, use #assert in other code", "main.cz:1:61 note: in '@a' that is used here"}},
+        {"const a = #generate(1, 2); struct B { c: int = #generate(1, 2); } func main() { }", {"main.cz:1:11 #generate can only be used in a #test", "main.cz:1:48 #generate can only be used in a #test"}},
+        // a function in a struct could be called by something else
+        {"#test { struct A { func f() { #check true; } } A{}.f(); } func main() { }", {"main.cz:1:31 #check can only be used in a #test, use #assert in other code"}},
+        {"#test { #check 1; #check_false \"\"; #check true, 1; let a = #generate(1, \"\"); let b = #generate(null, null); } func main() { }", {"main.cz:1:16 Expected bool but found i64", "main.cz:1:32 Expected bool but found string", "main.cz:1:49 Expected string but found i64", "main.cz:1:73 Expected i64 but found string", "main.cz:1:70 note: the type is from this value, specify the type of the variable if it is wrong", "main.cz:1:96 It isn't known what type this null has", "main.cz:1:102 It isn't known what type this null has"}},
+        {"#test { return 1; } func main() { }", {"main.cz:1:16 A #test can't return a value"}},
+        // the test continues, so nothing is known after it
+        {"struct A { x: int; } proc f(a: A*?) { #assert a != null; _ = a.x; } #test { let a: A*? = null; #check a != null; _ = a.x; #check_false a == null, f\"{a.x}\"; } func main() { }", {"main.cz:1:118 'a' could be null, check that a != null first", "main.cz:1:150 'a' could be null, check that a != null first"}},
+        {"from memory import new, free; #test { let a = new(1); let b = #generate(move a, new(2)); free(move b); } func main() { }", {"main.cz:1:43 'a' isn't always moved, so it could still own something at the end of its scope", "main.cz:1:73 note: moved here"}},
+        {"#test { cz_test_1(); .(); } func main() { }", {"main.cz:1:9 There is no function named 'cz_test_1'", "main.cz:1:22 The function to call isn't decided", "io.cz:1:29 note: could be print(<text: string>) if it is imported from 'io', declared as: proc print(text: string)"}}
+    };
+    for(const auto& [code, errors]: wrong)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check_with_modules(code).errors, errors));
+    }
+}
+
+TEST_CASE("checker sections and generated values", "[checker]")
+{
+    const std::string ok[] =
+    {
+        // exactly one of them runs, so each of them can move it
+        "from memory import new, free; #test { let a = new(1); #section \"a\" { free(move a); } #section \"b\" { #section { let b = move a; free(move b); } #section { free(move a); } } } func main() { }",
+        "struct A { x: int; } #test { let a: A*? = null; #section { #assert a != null; _ = a.x; } #section { return; } _ = a.x; } func main() { }",
+        "from array import Array; #define @s(value: Expression<int>): Body { #emit { #section \"a\" { #check true; } #section \"b\" { let a = #generate(each Array<int> [1]); #check a == #(value); } } } #test { @s(1); } func main() { }",
+        "from array import Array; #test { let a: i8 = #generate(1, each Array<i8> [2]); #check a > 0; let b = [](x: int) => x + #generate(each Array<int> [3]); #check b(1) == 4; } func main() { }",
+        "from array import Array; struct A { x: int; } #test [should_fail] { let a = #generate(A{x: 1}, each Array<A> [{x: 2}]); #check a.x == 0; } func main() { }"
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        const auto result = check_with_modules(code);
+        CHECK(StringEq(result.errors, std::vector<std::string>{}));
+        CHECK(StringEq(result.warnings, std::vector<std::string>{}));
+    }
+
+    const Wrong wrong =
+    {
+        {"func f() { #section { } } func main() { f(); }", {"main.cz:1:12 A #section can only be directly in a #test or in another #section"}},
+        {"#test { if(true) { #section { } } let f = []() { #section \"a\" { } }; f(); { #section { } } } func main() { }", {"main.cz:1:20 A #section can only be directly in a #test or in another #section", "main.cz:1:50 A #section can only be directly in a #test or in another #section", "main.cz:1:77 A #section can only be directly in a #test or in another #section"}},
+        {"#test { #section { } let a = 1; #section { _ = a; } #section { } #section { #section { } #check true; #section { } } } func main() { }", {"main.cz:1:33 All #section in the same block have to be next to each other, since only one of them runs at a time", "main.cz:1:9 note: move it to after this, or into it", "main.cz:1:103 All #section in the same block have to be next to each other, since only one of them runs at a time", "main.cz:1:77 note: move it to after this, or into it"}},
+        {"from memory import new, free; #test { let a = new(1); #section { free(move a); } #section { } } func main() { }", {"main.cz:1:43 'a' isn't always moved, so it could still own something at the end of its scope", "main.cz:1:71 note: moved here"}},
+        {"from memory import new, free; #test { let a = new(1); #section { free(move a); } #section { free(move a); } free(move a); } func main() { }", {"main.cz:1:119 'a' is moved, so it can't be used until it gets a new value", "main.cz:1:71 note: moved here"}},
+        {"#test { #section { let a = 1; } #section { break; } } func main() { }", {"main.cz:1:44 There is no loop or switch to break out of"}},
+        {"from array import Array; func f() { let a = #generate(each Array<int> [1]); _ = a; } func main() { f(); }", {"main.cz:1:45 #generate can only be used in a #test"}},
+        {"from array import Array; const a = #generate(each Array<int> [1]); func main() { }", {"main.cz:1:36 #generate can only be used in a #test"}},
+        {"from array import Array; #test { let a = #generate(1, each Array<string> [\"\"]); let b: i8 = #generate(each Array<int> [1]); let c = #generate(each 3); _ = a; _ = b; _ = c; } func main() { }", {"main.cz:1:60 Expected i64 but found string", "main.cz:1:52 note: the type is from this value, specify the type of the variable if it is wrong", "main.cz:1:108 Expected i8 but found i64", "main.cz:1:148 Expected a #array, #dictionary or struct with next, or with size and get but found i64"}},
+        {"from array import Array; #test { let x = 1; let a = #generate(each Array<int*> [x]); _ = a; } func main() { }", {"main.cz:1:81 Expected i64* but found i64", "main.cz:1:68 #generate with each stores the values, but i64* could have a pointer or a function in it"}},
+        {"from memory import new; from array import Array; #test { let a = #generate(each Array<int&> [new(1)]); _ = a; } func main() { }", {"main.cz:1:81 #generate with each stores the values, but i64& could have a pointer or a function in it"}},
+        {"from memory import new; from array import Array; #test { let a = #generate(new(1), each Array<int&> []); _ = a; let b = #generate(each Array<int*> []); _ = b; } func main() { }", {"main.cz:1:89 #generate with each stores the values, but i64& could have a pointer or a function in it", "main.cz:1:136 #generate with each stores the values, but i64* could have a pointer or a function in it"}},
+        {"from dictionary import Dictionary; #test { let a = #generate(each Dictionary<int, int> {(1: 2)}); _ = a; } func main() { }", {"main.cz:1:67 #generate needs a single value, but Dictionary<i64, i64> has both keys and values"}},
+        {"from array import Array; #test { let a = #generate(each b); let c = #generate(each Array<int> [d]); } func main() { }", {"main.cz:1:57 There is no variable named 'b'", "main.cz:1:96 There is no variable named 'd'"}}
     };
     for(const auto& [code, errors]: wrong)
     {

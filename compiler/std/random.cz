@@ -1,0 +1,110 @@
+#doc #module
+{
+    Random values.
+
+    They are different each time the program runs, unless `set_seed` is called. In a `#test` the seed is set by the program that runs the tests,
+    and it is a part of the output if something fails.
+}
+
+from array import Array;
+from convert import i64_from_u64, u64_from_i64, f32_from_u64;
+
+#doc { There is only one generator, so this is also how it is started again. }
+proc next_bits(seed: u64, is_seeding: bool): u64;
+#attribute [cpp(include: "<random>", code: r"""
+    static auto cz_engine = std::mt19937_64{std::random_device{}()};
+    if(is_seeding) { cz_engine.seed(seed); }
+    return cz_engine();
+""")]
+
+#doc { The values after this are always the same for the same seed. }
+export proc set_seed(seed: int)
+{
+    _ = next_bits(u64_from_i64(seed), is_seeding: true);
+}
+
+#doc
+{
+    A random whole number.
+
+    #param min  the smallest value
+    #param end  the value isn't included, so this has to be larger than min
+    #example
+    {
+        let dice = random_int(1, to: 7);
+        #assert dice >= 1 && dice <= 6;
+    }
+}
+export proc random_int(min: int, to end: int): int
+{
+    #assert min < end, "there are no values between them";
+    // this wraps around if there are more values than what a int can have, and that is ok since it wraps back again
+    let size = u64_from_i64(end) - u64_from_i64(min);
+    return i64_from_u64(u64_from_i64(min) + next_bits(0, is_seeding: false) % size);
+}
+
+#doc
+{
+    A random number.
+
+    #param min  the smallest value
+    #param end  the value isn't included, so this has to be larger than min
+    #example
+    {
+        let part = random_float(0.0, to: 1.0);
+        #assert part >= 0.0 && part < 1.0;
+    }
+}
+export proc random_float(min: float, to end: float): float
+{
+    #assert min < end, "there are no values between them";
+    while(true)
+    {
+        // a f32 has room for all of these
+        let part = f32_from_u64(next_bits(0, is_seeding: false) % 16777216) / 16777216.0;
+        let ret = min + (end - min) * part;
+        // it could have been rounded up
+        if(ret < end) { return ret; }
+    }
+}
+
+#doc
+{
+    Several random whole numbers, the same value can be there more than once.
+
+    #param count  how many values
+    #param min    the smallest value
+    #param end    the value isn't included
+    #see random_int
+    #example
+    {
+        set_seed(3);
+        let first = random_ints(5, from: -10, to: 10);
+        set_seed(3);
+        let second = random_ints(5, from: -10, to: 10);
+        #assert first.size() == 5;
+        #assert first[4] == second[4];
+    }
+}
+export proc random_ints(count: int, from min: int, to end: int): Array<int>
+{
+    var ret = Array<int> [];
+    for(var index = 0; index < count; index += 1) { ret.add(random_int(min, to: end)); }
+    return ret;
+}
+
+#doc
+{
+    Several random numbers.
+
+    #param count  how many values
+    #param min    the smallest value
+    #param end    the value isn't included
+    #see random_float
+}
+export proc random_floats(count: int, from min: float, to end: float): Array<float>
+{
+    var ret = Array<float> [];
+    for(var index = 0; index < count; index += 1) { ret.add(random_float(min, to: end)); }
+    return ret;
+}

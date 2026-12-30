@@ -46,10 +46,17 @@ add_sample(30_documentation MODULES io temperature)
 add_sample(31_default_values MODULES io array settings template)
 add_sample(32_interfaces MODULES io memory array shapes template)
 add_sample(33_tuples MODULES io memory array template)
+add_sample(34_tests MODULES array convert dictionary io memory nullish numbers optional random sequence)
 cz_add_executable(sample_30_examples 30_documentation/temperature.cz EXAMPLES)
 target_link_libraries(sample_30_examples PRIVATE cz_project_warnings)
 set_target_properties(sample_30_examples PROPERTIES FOLDER "Samples")
 add_test(NAME sample_30_examples COMMAND sample_30_examples)
+
+# the #test in a program
+cz_add_executable(sample_34_run_tests 34_tests/main.cz TESTS)
+target_link_libraries(sample_34_run_tests PRIVATE cz_project_warnings)
+set_target_properties(sample_34_run_tests PROPERTIES FOLDER "Samples")
+add_test(NAME sample_34_run_tests COMMAND sample_34_run_tests)
 
 # Another project that uses the repo as a submodule. This builds the compiler again, so it is slow, use `ctest -E external_project` to skip it.
 add_test(NAME external_project

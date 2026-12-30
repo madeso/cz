@@ -10,7 +10,7 @@ a copy continues from the same place but doesn't change the original. The values
 that does.
 
 {{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
-{{< api-code >}}<span class="k">let</span> squares = <a href="#range-1">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#filter-1">filter</a>([](x) =&gt; x % <span class="m">2</span> == <span class="m">0</span>) |&gt; <a href="#map-1">map</a>([](x) =&gt; x * x) |&gt; <a href="#to_array">to_array</a>;
+{{< api-code >}}<span class="k">let</span> squares = <a href="#range_to">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#filter-1">filter</a>([](x) =&gt; x % <span class="m">2</span> == <span class="m">0</span>) |&gt; <a href="#map-1">map</a>([](x) =&gt; x * x) |&gt; <a href="#to_array">to_array</a>;
 <span class="k">#assert</span> squares.size() == <span class="m">5</span>;
 <span class="k">#assert</span> squares[<span class="m">4</span>] == <span class="m">64</span>;{{< /api-code >}}
 {{< /api-section >}}
@@ -19,6 +19,12 @@ that does.
 {{< api-code >}}<span class="k">struct</span> <a class="nf" href="#range">Range</a>{{< /api-code >}}
 {{< api-text >}}
 What `range` returns.
+{{< /api-text >}}
+{{< /api-entry >}}
+{{< api-entry >}}
+{{< api-code >}}<span class="k">struct</span> <a class="nf" href="#rangewithstep">RangeWithStep</a>{{< /api-code >}}
+{{< api-text >}}
+What `range` with a step returns.
 {{< /api-text >}}
 {{< /api-entry >}}
 {{< api-entry >}}
@@ -104,9 +110,15 @@ Everything with this can be used in the functions here, and in a `for(values eac
 {{< /api-list >}}
 {{< api-list title="Functions" >}}
 {{< api-entry >}}
-{{< api-code >}}<span class="k">func</span> <a class="nf" href="#range-1">range</a>(start: int, to end: int): <a href="#range">Range</a>{{< /api-code >}}
+{{< api-code >}}<span class="k">func</span> <a class="nf" href="#range_to">range</a>(start: int, to end: int): <a href="#range">Range</a>{{< /api-code >}}
 {{< api-text >}}
 Whole numbers in order.
+{{< /api-text >}}
+{{< /api-entry >}}
+{{< api-entry >}}
+{{< api-code >}}<span class="k">func</span> <a class="nf" href="#range_tostep">range</a>(start: int, to end: int, step: int): <a href="#rangewithstep">RangeWithStep</a>{{< /api-code >}}
+{{< api-text >}}
+Whole numbers with the same distance between them.
 {{< /api-text >}}
 {{< /api-entry >}}
 {{< api-entry >}}
@@ -249,6 +261,20 @@ The same as a for each, but at the end of a pipeline.
 What `range` returns.
 {{< /api-text >}}
 {{< api-item id="rangenext" name="Range.next" >}}
+{{< api-code >}}<span class="k">proc</span> <span class="k">mut</span> <span class="nf">next</span>(): <a href="{{< relref "optional.md" >}}#optional-1">Optional</a>&lt;int&gt;{{< /api-code >}}
+{{< /api-item >}}
+{{< /api-item >}}
+{{< api-item id="rangewithstep" name="RangeWithStep" >}}
+{{< api-code >}}<span class="k">struct</span> <span class="nf">RangeWithStep</span>
+&#123;
+    at: int;
+    end: int;
+    step: int;
+}{{< /api-code >}}
+{{< api-text >}}
+What `range` with a step returns.
+{{< /api-text >}}
+{{< api-item id="rangewithstepnext" name="RangeWithStep.next" >}}
 {{< api-code >}}<span class="k">proc</span> <span class="k">mut</span> <span class="nf">next</span>(): <a href="{{< relref "optional.md" >}}#optional-1">Optional</a>&lt;int&gt;{{< /api-code >}}
 {{< /api-item >}}
 {{< /api-item >}}
@@ -434,7 +460,7 @@ Nothing means that there are no more values.
 
 ## Functions in detail
 
-{{< api-item id="range-1" name="range" >}}
+{{< api-item id="range_to" name="range(_:to:)" >}}
 {{< api-code >}}<span class="k">func</span> <span class="nf">range</span>(start: int, to end: int): <a href="#range">Range</a>{{< /api-code >}}
 {{< api-text >}}
 Whole numbers in order.
@@ -461,8 +487,40 @@ a sequence that is empty if start >= end
 {{< /api-row >}}
 {{< /api-section >}}
 {{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
-{{< api-code >}}<span class="k">#assert</span> (<a href="#range-1">range</a>(<span class="m">1</span>, to: <span class="m">4</span>) |&gt; <a href="#count">count</a>) == <span class="m">3</span>;
-<span class="k">#assert</span> (<a href="#range-1">range</a>(<span class="m">4</span>, to: <span class="m">1</span>) |&gt; <a href="#count">count</a>) == <span class="m">0</span>;{{< /api-code >}}
+{{< api-code >}}<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">1</span>, to: <span class="m">4</span>) |&gt; <a href="#count">count</a>) == <span class="m">3</span>;
+<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">4</span>, to: <span class="m">1</span>) |&gt; <a href="#count">count</a>) == <span class="m">0</span>;{{< /api-code >}}
+{{< /api-section >}}
+{{< /api-item >}}
+{{< api-item id="range_tostep" name="range(_:to:step:)" >}}
+{{< api-code >}}<span class="k">func</span> <span class="nf">range</span>(start: int, to end: int, step: int): <a href="#rangewithstep">RangeWithStep</a>{{< /api-code >}}
+{{< api-text >}}
+Whole numbers with the same distance between them.
+{{< /api-text >}}
+{{< api-section >}}{{< api-title >}}Parameters{{< /api-title >}}
+{{< api-row >}}{{< api-name >}}<code>start</code>{{< /api-name >}}
+{{< api-text >}}
+the first value
+{{< /api-text >}}
+{{< /api-row >}}
+{{< api-row >}}{{< api-name >}}<code>to:</code> (<code>end</code>){{< /api-name >}}
+{{< api-text >}}
+the value to stop before, it isn't included
+{{< /api-text >}}
+{{< /api-row >}}
+{{< api-row >}}{{< api-name >}}<code>step</code>{{< /api-name >}}
+{{< api-text >}}
+what to add each time, less than 0 to count down
+{{< /api-text >}}
+{{< /api-row >}}
+{{< /api-section >}}
+{{< api-section >}}{{< api-title >}}Returns{{< /api-title >}}
+{{< api-text >}}
+a sequence that is empty if the end is in the other direction
+{{< /api-text >}}
+{{< /api-section >}}
+{{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
+{{< api-code >}}<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">0</span>, to: <span class="m">10</span>, step: <span class="m">4</span>) |&gt; <a href="#to_array">to_array</a> |&gt; $[<span class="m">2</span>]) == <span class="m">8</span>;
+<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">3</span>, to: <span class="m">0</span>, step: -<span class="m">1</span>) |&gt; <a href="#count">count</a>) == <span class="m">3</span>;{{< /api-code >}}
 {{< /api-section >}}
 {{< /api-item >}}
 {{< api-item id="count_from" name="count_from" >}}
@@ -471,7 +529,7 @@ a sequence that is empty if start >= end
 All whole numbers from the start. This never ends, so use it with something like `first`.
 {{< /api-text >}}
 {{< api-section >}}{{< api-title >}}See also{{< /api-title >}}
-{{< api-row >}}{{< api-name >}}<a href="#range-1"><code>range</code></a>{{< /api-name >}}
+{{< api-row >}}{{< api-name >}}<a href="#range_to"><code>range</code></a>{{< /api-name >}}
 {{< /api-row >}}
 {{< /api-section >}}
 {{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
@@ -523,7 +581,7 @@ called once for each value, when it is needed
 {{< /api-row >}}
 {{< /api-section >}}
 {{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
-{{< api-code >}}<span class="k">#assert</span> (<a href="#range-1">range</a>(<span class="m">1</span>, to: <span class="m">4</span>) |&gt; <a href="#map-1">map</a>([](x) =&gt; <span class="s">f&#34;</span><span class="s"></span>&#123;x}<span class="s">, </span><span class="s">&#34;</span>) |&gt; <a href="#reduce">reduce</a>(<span class="k">from</span>: <span class="s">&#34;&#34;</span>, [](text, x) =&gt; text + x)) == <span class="s">&#34;1, 2, 3, &#34;</span>;{{< /api-code >}}
+{{< api-code >}}<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">1</span>, to: <span class="m">4</span>) |&gt; <a href="#map-1">map</a>([](x) =&gt; <span class="s">f&#34;</span><span class="s"></span>&#123;x}<span class="s">, </span><span class="s">&#34;</span>) |&gt; <a href="#reduce">reduce</a>(<span class="k">from</span>: <span class="s">&#34;&#34;</span>, [](text, x) =&gt; text + x)) == <span class="s">&#34;1, 2, 3, &#34;</span>;{{< /api-code >}}
 {{< /api-section >}}
 {{< /api-item >}}
 {{< api-item id="filter-1" name="filter" >}}
@@ -539,7 +597,7 @@ for only the first one
 {{< /api-row >}}
 {{< /api-section >}}
 {{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
-{{< api-code >}}<span class="k">#assert</span> (<a href="#range-1">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#filter-1">filter</a>([](x) =&gt; x &gt; <span class="m">6</span>) |&gt; <a href="#count">count</a>) == <span class="m">3</span>;{{< /api-code >}}
+{{< api-code >}}<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#filter-1">filter</a>([](x) =&gt; x &gt; <span class="m">6</span>) |&gt; <a href="#count">count</a>) == <span class="m">3</span>;{{< /api-code >}}
 {{< /api-section >}}
 {{< /api-item >}}
 {{< api-item id="first-1" name="first" >}}
@@ -653,7 +711,7 @@ gets the result so far and the next value, and returns the new result
 {{< /api-row >}}
 {{< /api-section >}}
 {{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
-{{< api-code >}}<span class="k">#assert</span> (<a href="#range-1">range</a>(<span class="m">1</span>, to: <span class="m">5</span>) |&gt; <a href="#reduce">reduce</a>(<span class="k">from</span>: <span class="m">1</span>, [](result, x) =&gt; result * x)) == <span class="m">24</span>;{{< /api-code >}}
+{{< api-code >}}<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">1</span>, to: <span class="m">5</span>) |&gt; <a href="#reduce">reduce</a>(<span class="k">from</span>: <span class="m">1</span>, [](result, x) =&gt; result * x)) == <span class="m">24</span>;{{< /api-code >}}
 {{< /api-section >}}
 {{< /api-item >}}
 {{< api-item id="count" name="count" >}}
@@ -685,8 +743,8 @@ nothing if there is no such value
 {{< /api-text >}}
 {{< /api-section >}}
 {{< api-section >}}{{< api-title >}}Example{{< /api-title >}}
-{{< api-code >}}<span class="k">#assert</span> (<a href="#range-1">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#find">find</a>([](x) =&gt; x * x &gt; <span class="m">20</span>) |&gt; $.get_or(<span class="m">0</span>)) == <span class="m">5</span>;
-<span class="k">#assert</span> (<a href="#range-1">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#find">find</a>([](x) =&gt; x &lt; <span class="m">0</span>) |&gt; $.has_value()) == <span class="k">false</span>;{{< /api-code >}}
+{{< api-code >}}<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#find">find</a>([](x) =&gt; x * x &gt; <span class="m">20</span>) |&gt; $.get_or(<span class="m">0</span>)) == <span class="m">5</span>;
+<span class="k">#assert</span> (<a href="#range_to">range</a>(<span class="m">0</span>, to: <span class="m">10</span>) |&gt; <a href="#find">find</a>([](x) =&gt; x &lt; <span class="m">0</span>) |&gt; $.has_value()) == <span class="k">false</span>;{{< /api-code >}}
 {{< /api-section >}}
 {{< /api-item >}}
 {{< api-item id="group" name="group" >}}

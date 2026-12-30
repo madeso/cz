@@ -17,6 +17,10 @@ print_ast(const Module& module);
 bool
 always_leaves(const std::vector<std::shared_ptr<Statement>>& statements);
 
+/// Is it `#generate(a, b)`?
+bool
+is_generate(const SwitchExpression& x);
+
 /// Is it `#assert false;`? That is for a place that never should be reached.
 bool
 always_fails(const AssertStatement& statement);

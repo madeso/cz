@@ -1,5 +1,6 @@
 module         -> declaration* EOF ;
-declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | interface | union | enum | typedef | constDecl | function | macro ) attributesAfter* ;
+declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | interface | union | enum | typedef | constDecl | function | macro ) attributesAfter* | test ;
+test           -> "#test" STRING? ( "[" IDENTIFIER ( "," IDENTIFIER )* "]" )? block ; # without export, attributes and documentation
 
 import         -> "from" IDENTIFIER ( "import" | "export" ) importedName ( "," importedName )* ";" ;
 importedName   -> attributes* ( IDENTIFIER | MACRO ) ;
@@ -66,8 +67,9 @@ tupleVariables -> "(" ( IDENTIFIER | "_" ) ( "," ( IDENTIFIER | "_" ) )+ ","? ")
 constDecl      -> "const" variable ;
 variable       -> IDENTIFIER ( ":" newType )? "=" ( expression | undefined ) ";" ;
 
-statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | returnStmt | "break" ";" | "continue" ";" | assignStmt | exprStmt | block | macroCall | emit | insert ";" | assert ;
-assert         -> "#assert" expression ( "," expression )? ";" ;
+statement      -> ifStmt | whileStmt | forStmt | forEachStmt | switchStmt | returnStmt | "break" ";" | "continue" ";" | assignStmt | exprStmt | block | macroCall | emit | insert ";" | assert | section ;
+assert         -> ( "#assert" | "#check" | "#check_false" ) expression ( "," expression )? ";" ;
+section        -> "#section" STRING? block ; # only directly in a #test or #section, where all of them are next to each other
 ifStmt         -> "if" "(" expression ")" statement ( "else" statement )? ;
 whileStmt      -> "while" "(" expression ")" statement ;
 forStmt        -> "for" "(" ( varDecl | assignStmt | exprStmt | ";" ) expression? ";" forStep? ")" statement ;
@@ -104,7 +106,8 @@ index          -> "[" ( expression ( "," expression )* ","? )? "]" ; # more or l
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
 undefined      -> "#undefined" ; # only as all of the value in a varDecl, a assignStmt with = or a fieldValue
-primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | lambda | tuple | IDENTIFIER | "$" | "(" expression ")" ;
+primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | lambda | tuple | IDENTIFIER | "$" | generate | "(" expression ")" ;
+generate       -> "#generate" "(" "each"? expression ( "," "each"? expression )* ","? ")" ; # this and #check are only allowed in a #test
 tuple          -> "(" expression ( "," expression )+ ","? ")" ;
 lambda         -> "[" captures? "]" "(" ( lambdaParameter ( "," lambdaParameter )* )? ")" ( ":" ( "void" | type | "#auto" ) )? ( "=>" expression | block ) ; # after |> the expression ends at the next |>
 captures       -> ( "=" | "&" | capture ) ( "," capture )* ;

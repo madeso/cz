@@ -44,6 +44,7 @@ There are only a few modules in the standard library:
 | `dictionary` | `Dictionary` |
 | `nullish` | `Nullish`, the trait for `??` and `?.` |
 | `optional` | `Optional`, a value that could be missing |
+| `random` | `random_int`, `random_float` and arrays of them |
 | `sequence` | `range`, `map`, `filter` and other functions for pipelines |
 
 See {{<link "no include files.md">}}.

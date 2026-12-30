@@ -13,6 +13,12 @@
 # ALLOW_ERRORS is the same as --allow-errors for the compiler: none, non-syntax or all.
 # DANGLING is the same as --dangling: stop or ignore.
 # With EXAMPLES it is the examples in the documentation of the file that are built.
+# With TESTS it is a program that runs each #test in the file and in what it imports, except for the standard library. Add it to ctest with
+#
+#   cz_add_executable(name_test main.cz TESTS)
+#   add_test(NAME name_test COMMAND name_test)
+#
+# The arguments to it decide which tests to run, see --help.
 
 set(CZ_STD_DIR "${CMAKE_CURRENT_LIST_DIR}/../../compiler/std")
 cmake_path(NORMAL_PATH CZ_STD_DIR)
@@ -57,7 +63,7 @@ function(cz_find_modules result main_file)
 endfunction()
 
 function(cz_add_executable name main_file)
-    cmake_parse_arguments(PARSE_ARGV 2 ARG "EXAMPLES" "ALLOW_ERRORS;DANGLING" "MODULES")
+    cmake_parse_arguments(PARSE_ARGV 2 ARG "EXAMPLES;TESTS" "ALLOW_ERRORS;DANGLING" "MODULES")
     if(ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "cz_add_executable(${name}) doesn't know what this is: ${ARG_UNPARSED_ARGUMENTS}")
     endif()
@@ -79,6 +85,12 @@ function(cz_add_executable name main_file)
     endif()
 
     set(flags)
+    if(ARG_EXAMPLES AND ARG_TESTS)
+        message(FATAL_ERROR "cz_add_executable(${name}) can't have both EXAMPLES and TESTS")
+    endif()
+    if(ARG_TESTS)
+        set(flags --tests)
+    endif()
     if(ARG_EXAMPLES)
         set(flags --examples)
         list(APPEND ARG_MODULES ${main_module})
@@ -99,6 +111,9 @@ function(cz_add_executable name main_file)
             list(APPEND depends "${std_dir}/${module}.cz")
         endif()
     endforeach()
+    if(ARG_TESTS)
+        list(APPEND generated "${out_dir}/cz_test.hpp")
+    endif()
     list(REMOVE_DUPLICATES depends)
     list(JOIN modules "," module_names)
 

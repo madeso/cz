@@ -21,6 +21,7 @@ These exist so far:
 - `#auto`, see {{<link "Functions may return anonymous structs.md">}}
 - `#as` and `#base`, see {{<link "Strong typedefs.md">}}
 - `#assert`, `#doc`, `#module`, `#param`, `#return`, `#see` and `#example`, see {{<link "documentation-support.md">}}
+- `#test`, `#section`, `#check`, `#check_false` and `#generate`, see {{<link "built in test framework.md">}}
 - `#attribute`, see {{<link "Attributes.md">}}
 - `#array` and `#dictionary`, see {{<link "built in types.md">}}
 - `#bitset`, see {{<link "bitset.md">}}
