@@ -237,7 +237,7 @@ TEST_CASE("generate literals", "[generator]")
     CHECK(StringEq(generate_value(" = 0.1"), "0.1f"));
     CHECK(StringEq(generate_value(": f32 = 1"), "1.0f"));
     CHECK(StringEq(generate_value(": f64 = 2.0"), "2.0"));
-    CHECK(StringEq(generate_value(" = \"\\\"a\\\\\\n\xc3\xa5""1\""), "std::string(\"\\\"a\\\\\\n\\303\\2451\")"));
+    CHECK(StringEq(generate_value(" = \"\\\"a\\\\\\n\xc3\xa5""1\""), "std::string(\"\\\"a\\\\\\n\\303\\245\" \"1\")"));
     CHECK(StringEq(generate_value(" = 'a\\0b'"), "std::string(\"a\\000b\", 3)"));
 }
 
@@ -1181,4 +1181,61 @@ TEST_CASE("generate overloads", "[generator]")
     const auto code = find_file(files, "main.cpp");
     CHECK(code.find("cz_main::one(1)") != std::string::npos);
     CHECK(code.find("cz_main::two(std::string(\"a\"))") != std::string::npos);
+}
+
+
+TEST_CASE("generate embedded files", "[generator]")
+{
+    const auto generate_kind = [](const Files& files, cz::ProgramKind kind)
+    {
+        const auto out = check_files(files, {}, cz::AllowedErrors::none, kind);
+        REQUIRE(StringEq(out.errors, {}));
+        return cz::generate_cpp(out.checked);
+    };
+    const auto contains = [](const std::string& source, const std::string& text) { return source.find(text) != std::string::npos; };
+
+    // each file is only there once
+    const auto files = generate
+    ({
+        {"main.cz", "from a import Page, one; const a = #embed \"a.txt\"; func main() { let b = #embed \"./a.txt\"; let c = Page{}; _ = one(b); }"},
+        {"a.cz", "from array import Array; export struct Page { x: Array<u8> = #embed \"a.txt\"; } export func one<T>(x: T): string { _ = x; return #embed \"b.txt\"; } func two<T>(x: T): string { _ = x; return #embed \"c.txt\"; }"},
+        {"a.txt", "\xef\xbb\xbf" "a\r\nb\r"}, {"b.txt", ""}, {"c.txt", "c"},
+        {"std/array.cz", "[cpp(type: \"std::vector<T>\", include: \"<vector>\")] export struct #array Array<T> { func get(i: int): T; #attribute [cpp(code: \"return cz_this[0];\")] }"}
+    });
+    const auto main = find_file(files, "main.cpp");
+    CHECK(contains(find_file(files, "main.hpp"), "    std::string cz_embedded_1_text();\n    inline const std::string a = cz_main::cz_embedded_1_text();\n"));
+    CHECK(contains(main, "b = cz_main::cz_embedded_1_text();"));
+    CHECK(contains(main, "const auto cz_bytes = cz_a::cz_embedded_1_bytes();"));
+    CHECK(StringEq(main.substr(main.find("    // \"a.txt\"")),
+        "    // \"a.txt\"\n"
+        "    std::string\n"
+        "    cz_embedded_1_text()\n"
+        "    {\n"
+        "        static const char* const parts[] =\n"
+        "        {\n"
+        "            \"a\\nb\\015\",\n"
+        "        };\n"
+        "        std::string ret;\n"
+        "        ret.reserve(4);\n"
+        "        for(const char* part: parts) { ret.append(part, 4 - ret.size() < 4000 ? 4 - ret.size() : 4000); }\n"
+        "        return ret;\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "int main()\n"
+        "{\n"
+        "    cz_main::main();\n"
+        "    return 0;\n"
+        "}\n"));
+    const auto a = find_file(files, "a.cpp");
+    CHECK(contains(a, "\"\\357\\273\\277a\\015\\nb\\015\""));
+    CHECK(contains(a, "cz_embedded_2_text()\n    {\n        return {};\n    }"));
+    CHECK(contains(a, "cz_embedded_3") == false); // it isn't used
+
+    // what only is for the tests isn't a part of the program
+    const auto with_test = Files{{"main.cz", "#doc { #example { #assert #embed \"b.txt\" != \"\"; } } export func f() {} func main() {} #test { #check #embed \"a.txt\" == \"a\"; }"}, {"a.txt", "a"}, {"b.txt", "b"}};
+    CHECK(contains(find_file(generate(with_test), "main.cpp"), "cz_embedded") == false);
+    const auto tests = generate_kind(with_test, cz::ProgramKind::tests);
+    CHECK(contains(find_file(tests, "main.cpp"), "// \"a.txt\""));
+    CHECK(contains(find_file(tests, "main_examples.cpp"), "// \"b.txt\""));
 }

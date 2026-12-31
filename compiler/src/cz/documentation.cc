@@ -487,6 +487,7 @@ make_example_module(const Module& module)
         function.test_name = fmt::format("example in {}{}{}", module.short_name(), example.title.empty() ? "" : ": ", example.title);
         function.test_tags = {"example"};
         ret->has_unnamed_calls = ret->has_unnamed_calls || example.has_unnamed_calls;
+        ret->embedded.insert(ret->embedded.end(), example.embedded.begin(), example.embedded.end());
         ret->functions.emplace_back(std::move(function));
     }
     return ret;

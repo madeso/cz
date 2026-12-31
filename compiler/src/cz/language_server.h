@@ -35,6 +35,10 @@ std::size_t
 offset_from_position(std::string_view source, const Position& position);
 
 /// Returns nullopt if it isn't a file
+std::optional<std::filesystem::path>
+path_from_uri(std::string_view uri);
+
+/// The same, as the name that is used for files with code
 std::optional<std::string>
 file_from_uri(std::string_view uri);
 

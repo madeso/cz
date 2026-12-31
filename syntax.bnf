@@ -109,7 +109,8 @@ index          -> "[" ( expression ( "," expression )* ","? )? "]" ; # more or l
 arguments      -> argument ( "," argument )* ;
 argument       -> ( WORD ":" )? "mut"? expression ; # WORD is a IDENTIFIER or a keyword
 undefined      -> "#undefined" ; # only as all of the value in a varDecl, a assignStmt with = or a fieldValue
-primary        -> literal | formatString | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | lambda | tuple | IDENTIFIER | "$" | generate | "(" expression ")" ;
+primary        -> literal | formatString | embed | "null" | staticFunction | arrayLiteral | dictionary | testedValues | structLiteral | variantName | unnamedCall | insert | lambda | tuple | IDENTIFIER | "$" | generate | "(" expression ")" ;
+embed          -> "#embed" STRING ; # the path to a file. a string with the text in it, or the bytes if a array of u8 is expected
 generate       -> "#generate" "(" "each"? expression ( "," "each"? expression )* ","? ")" ; # this and #check are only allowed in a #test
 tuple          -> "(" expression ( "," expression )+ ","? ")" ;
 lambda         -> "[" captures? "]" "(" ( lambdaParameter ( "," lambdaParameter )* )? ")" ( ":" ( "void" | type | "#auto" ) )? ( "=>" expression | block ) ; # after |> the expression ends at the next |>

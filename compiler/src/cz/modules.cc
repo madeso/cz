@@ -172,10 +172,33 @@ struct Loader
         parsed.module->library = root.library;
 
         load_imports(path, parsed.module.get());
+        load_embedded(path, *parsed.module);
 
         status_from_path[key] = Status::loaded;
         module_from_name[name] = parsed.module;
         result.program.modules.emplace_back(std::move(parsed.module));
+    }
+
+    /// A file that is missing is reported by the checker, so what uses it is what fails if errors are allowed
+    void
+    load_embedded(const std::filesystem::path& path, const Module& module) const
+    {
+        for(std::size_t index = 0; index < module.embedded.size(); index += 1)
+        {
+            auto& file = *module.embedded[index];
+            file.module_name = module.name;
+            file.path = find_embedded_path(path, file.name);
+            const auto end = module.embedded.begin() + static_cast<std::ptrdiff_t>(index);
+            const auto same = std::find_if(module.embedded.begin(), end, [&file](const auto& x) { return x->path == file.path; });
+            if(same != end)
+            {
+                file.id = (*same)->id;
+                file.content = (*same)->content;
+                continue;
+            }
+            file.id = index + 1;
+            if(auto content = read_file(file.path)) { file.content = std::make_shared<const std::string>(std::move(*content)); }
+        }
     }
 
     void
@@ -295,6 +318,7 @@ struct Loader
                 auto examples = is_wanted ? make_example_module(*module) : nullptr;
                 if(examples == nullptr) { continue; }
                 load_imports(module->source->filename, examples.get());
+                load_embedded(module->source->filename, *examples);
                 examples_modules.insert(examples.get());
                 program.modules.emplace_back(std::move(examples));
             }

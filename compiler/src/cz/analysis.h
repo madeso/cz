@@ -132,6 +132,7 @@ struct Analysis
     NameGraph graph;
     std::map<Place, DeclaredName> declared;
     std::map<Place, std::string> imported_files; // from the name of a module in a import
+    std::map<Place, std::shared_ptr<const EmbeddedFile>> embedded_files; // from the path in a #embed
 
     // only for the main file
     std::vector<ValueType> values;

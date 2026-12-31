@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -291,6 +292,13 @@ struct CheckedProgram
     const CheckedModule* main_module = nullptr; // where the program starts, null if it doesn't need a main function
     const FunctionInfo* main = nullptr;
     std::string main_error; // if main is null
+
+    struct EmbeddedAs
+    {
+        bool is_text = false;
+        bool is_bytes = false;
+    };
+    std::map<const std::string*, EmbeddedAs> embedded; // from the content of a `EmbeddedFile`, only the ones that are used
     bool is_tests = false; // it runs the tests instead of main
 };
 

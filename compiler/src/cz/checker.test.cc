@@ -3497,3 +3497,40 @@ TEST_CASE("checker overloads", "[checker]")
     CHECK(StringEq(files("from a import g, one; func main() { _ = g(1); }").errors,
         {"main.cz:1:15 'g' isn't exported from module 'a'", "a.cz:1:136 note: add export here", "main.cz:1:18 'one' isn't exported from module 'a'", "a.cz:1:6 note: add export here"}));
 }
+
+
+TEST_CASE("checker embed", "[checker]")
+{
+    const auto check = [](const std::string& code)
+    {
+        return check_files
+        ({
+            {"main.cz", "from array import Array; type Text = string; type Bytes = Array<u8>;\n" + code},
+            {"std/array.cz", "[cpp(type: \"std::vector<T>\", include: \"<vector>\")] export struct #array Array<T> { func size(): int; #attribute [cpp(code: \"return 0;\")] func get(i: int): T; #attribute [cpp(code: \"return cz_this[0];\")] }"},
+            {"sub/a.cz", "export const a = #embed \"b.txt\";"}, {"sub/b.txt", "b"},
+            {"text.txt", "a\r\nb"}, {"latin.txt", "\xe5"}
+        }).errors;
+    };
+    const std::string start = "func main() { ";
+    CHECK(StringEq(check("const a = #embed \"text.txt\"; const b: Array<u8> = #embed \"latin.txt\"; struct A { a: string = #embed \"./sub/../text.txt\"; b: Bytes = #embed \"latin.txt\"; }\n"
+        "func f(x: Bytes): int { return x.size(); } func main() { let c: Text = #embed \"text.txt\"; let d = a + #embed \"text.txt\"; let e: int = f(#embed \"latin.txt\"); let g: string = d; }"), {}));
+    // the path is relative to the file with the code
+    CHECK(StringEq(check("from sub/a import a; func main() { let b: string = a; }"), {}));
+
+    CHECK(StringEq(check(start + "let a = #embed \"b.txt\"; let b = #embed \"\"; }"), {"main.cz:2:30 Unable to find the file \"b.txt\"", "main.cz:2:54 Unable to find the file \"\""}));
+    CHECK(StringEq(check(start + "let a = #embed \"latin.txt\"; }"), {
+        "main.cz:2:30 \"latin.txt\" isn't text in UTF-8, so it can't be a string",
+        "main.cz:2:30 note: use a array for the bytes in it, like: let data: Array<u8> = #embed \"latin.txt\";"}));
+    CHECK(StringEq(check(start + "let a: Array<i8> = #embed \"text.txt\"; let b: int = #embed \"text.txt\"; }"), {
+        "main.cz:2:34 A file can be a string or a array of u8, but not Array<i8>", "main.cz:2:66 Expected i64 but found string"}));
+    CHECK(StringEq(check(start + "#embed \"text.txt\"; }"), {"main.cz:2:15 This does nothing, only calls can be used as statements"}));
+
+    // a string is the best choice, but only if it is possible
+    const std::string overloads = "func text(x: string): int { return 1; } func bytes(x: Bytes): bool { return true; } func number(x: int): bool { return true; }\n#overload func both { text, bytes }; #overload func one { number, bytes };\n";
+    CHECK(StringEq(check(overloads + start + "let a: int = both(#embed \"text.txt\"); let b: bool = one(#embed \"latin.txt\"); }"), {}));
+
+    // the value is known when it is compiled
+    const std::string cases = "func f(x: string): int { switch(x) { case #embed \"text.txt\": return 1; case ";
+    CHECK(StringEq(check(cases + "\"a\\r\\nb\": return 2; default: return 3; } } func main() {}"), {}));
+    CHECK(StringEq(check(cases + "\"a\\nb\": return 2; default: return 3; } } func main() {}"), {"main.cz:2:77 There is already a case for \"a\\nb\""}));
+}

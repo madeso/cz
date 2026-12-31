@@ -379,6 +379,8 @@ struct GenericState
     std::vector<std::unique_ptr<PointerInfo>>* pointers;
     std::vector<std::unique_ptr<FunctionValueInfo>>* function_types;
     std::vector<std::unique_ptr<StructInfo>>* tuples;
+    std::map<const std::string*, CheckedProgram::EmbeddedAs>* embedded;
+    bool is_tests = false; // the tests are a part of the program
 
     /// A interface can be used in the same places as a trait
     struct Interface
@@ -4467,6 +4469,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 const auto* number = std::get_if<u64>(&value);
                 return number != nullptr ? to_value(Integer{*number, false}) : std::nullopt;
             }
+        case ExpressionType::embed_expression:
+            {
+                const auto& content = static_cast<const EmbedExpression&>(expression).file->content;
+                const auto text = content != nullptr && type.kind == TypeKind::string ? text_from_bytes(*content) : std::nullopt;
+                return text ? std::optional<ConstantValue>{*text} : std::nullopt;
+            }
         case ExpressionType::variantname_expression:
         case ExpressionType::getproperty_expression:
             {
@@ -4595,6 +4603,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         {
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
+        case ExpressionType::embed_expression:
             break;
         case ExpressionType::undefined_expression:
             if(is_checking_default == false) { reporter->error(expression.offset, "A const can't be #undefined"); }
@@ -6114,6 +6123,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
         case ExpressionType::undefined_expression:
+        case ExpressionType::embed_expression:
         case ExpressionType::generatedindex_expression:
         case ExpressionType::variable_expression:
         case ExpressionType::type_expression:
@@ -8362,6 +8372,51 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return {};
         }
         return *expected_type;
+    }
+
+    /// Can it have all of the bytes in a file?
+    static bool
+    is_byte_array(const Type& type)
+    {
+        const auto is_array = type.kind == TypeKind::structure && type.structure->kind == StructKind::array && type.structure->collection;
+        return is_array && type.structure->collection->value == type_from_kind(TypeKind::u8);
+    }
+
+    Type
+    on_embed_expression(const EmbedExpression& x) override
+    {
+        const auto& file = *x.file;
+        const auto is_bytes = expected_type && is_byte_array(*expected_type);
+        const auto is_other_array = expected_type && is_bytes == false && expected_type->kind == TypeKind::structure && expected_type->structure->kind == StructKind::array;
+        if(is_other_array)
+        {
+            reporter->error(x.offset, fmt::format("A file can be a string or a array of u8, but not {}", expected_type->to_string()));
+            return {};
+        }
+        if(file.content == nullptr)
+        {
+            reporter->error(file.offset, fmt::format("Unable to find the file \"{}\"", file.name));
+            return {};
+        }
+        if(is_bytes == false && text_from_bytes(*file.content).has_value() == false)
+        {
+            reporter->error(file.offset, fmt::format("\"{}\" isn't text in UTF-8, so it can't be a string", file.name));
+            reporter->note(file.offset, fmt::format("use a array for the bytes in it, like: let data: Array<u8> = #embed \"{}\";", file.name));
+            return {};
+        }
+
+        // a test is always checked, but it isn't always a part of the program
+        if(is_in_test() == false || generic_state->is_tests)
+        {
+            auto& used = (*generic_state->embedded)[file.content.get()];
+            (is_bytes ? used.is_bytes : used.is_text) = true;
+        }
+        if(is_bytes)
+        {
+            code->collections.insert_or_assign(x.uid.value, expected_type->structure);
+            return *expected_type;
+        }
+        return expected_type && expected_type->kind == TypeKind::string ? *expected_type : type_from_kind(TypeKind::string);
     }
 
     /// Can the current code use #check and #generate?
@@ -11644,6 +11699,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
         case ExpressionType::undefined_expression:
+        case ExpressionType::embed_expression:
         case ExpressionType::lambda_expression:
             return true;
         case ExpressionType::structliteral_expression:
@@ -11701,6 +11757,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 const auto kind = std::holds_alternative<bool>(static_cast<const LiteralExpression&>(x).value) ? TypeKind::boolean : TypeKind::string;
                 return wanted.kind != kind ? std::nullopt : std::optional{wanted.strong == nullptr ? 0 : 1};
             }
+        case ExpressionType::embed_expression:
+            if(is_byte_array(wanted)) { return wanted.strong == nullptr ? 2 : 3; }
+            return wanted.kind != TypeKind::string ? std::nullopt : std::optional{wanted.strong == nullptr ? 0 : 1};
         case ExpressionType::null_expression: return if_ok(wanted.is_nullable());
         case ExpressionType::undefined_expression: return if_ok(wanted.can_be_undefined());
         case ExpressionType::lambda_expression:
@@ -13846,6 +13905,8 @@ check_program(const Program& program, ErrorHandler* program_errors, const Sugges
     generic_state.pointers = &result.pointers;
     generic_state.function_types = &result.function_types;
     generic_state.tuples = &result.tuples;
+    generic_state.embedded = &result.embedded;
+    generic_state.is_tests = program.is_tests;
     generic_state.listener = listener;
 
     result.placeholders = std::make_unique<CheckedModule>();

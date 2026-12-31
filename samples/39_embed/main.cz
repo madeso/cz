@@ -1,0 +1,31 @@
+// Files that are a part of the program, so they aren't needed when it runs
+
+from io import print;
+from array import Array;
+from convert import i64_from_u8;
+
+// the path is relative to this file
+const poem = #embed "data/poem.txt";
+
+// a string if nothing else is needed, and a array has every byte as it is in the file
+const image: Array<u8> = #embed "data/image.png";
+
+/// The numbers in a png file have the largest part first
+func read_number(bytes: Array<u8>, at: int): int
+{
+    var ret = 0;
+    for(var i = 0; i < 4; i += 1) { ret = ret * 256 + i64_from_u8(bytes[at + i]); }
+    return ret;
+}
+
+proc main()
+{
+    print(poem);
+    print(f"the image is {read_number(image, at: 16)}x{read_number(image, at: 20)} pixels\n");
+}
+
+#test "png"
+{
+    #check i64_from_u8(image[0]) == 137;
+    #check poem == #embed "data/../data/poem.txt";
+}

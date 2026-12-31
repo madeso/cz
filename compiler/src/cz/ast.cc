@@ -742,6 +742,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     }
 
     std::string
+    on_embed_expression(const EmbedExpression& x) override
+    {
+        return parenthesize("#embed", {literal_to_string(x.file->name)});
+    }
+
+    std::string
     on_generatedindex_expression(const GeneratedIndexExpression&) override
     {
         return "generated-index";

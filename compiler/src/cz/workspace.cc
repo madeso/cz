@@ -151,6 +151,17 @@ Workspace::forget_saved()
 }
 
 
+void
+Workspace::forget_embedded(const std::filesystem::path& file)
+{
+    std::erase_if(analyzed, [&file](const auto& x)
+    {
+        const auto& files = x.second->embedded_files;
+        return std::any_of(files.begin(), files.end(), [&file](const auto& embedded) { return embedded.second->path == file; });
+    });
+}
+
+
 const std::vector<std::string>&
 Workspace::list_all() const
 {
@@ -309,6 +320,8 @@ Workspace::analyze_changed(const std::string& file, const std::map<std::string, 
 {
     const auto read_changed = [&](const std::filesystem::path& path)
     {
+        // only code can be open, and the names of other files could have characters that aren't possible in a regular string
+        if(path.extension() != ".cz") { return read_saved(path); }
         const auto name = normalize_path(path);
         const auto found = changed.find(name);
         return found != changed.end() ? std::optional{found->second} : read(name);

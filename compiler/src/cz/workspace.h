@@ -50,6 +50,10 @@ struct Workspace
     void
     forget_saved();
 
+    /// A file that isn't code has changed, that a #embed might use
+    void
+    forget_embedded(const std::filesystem::path& file);
+
     std::optional<std::string>
     read(const std::string& file) const;
 

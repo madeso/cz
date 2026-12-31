@@ -52,11 +52,11 @@ constexpr Keyword keywords_in_statements[] =
     {"#section", "#section \"${1:name}\"\n{\n    $0\n}"}
 };
 
-constexpr Keyword keywords_in_values[] = {{"true", ""}, {"false", ""}, {"null", ""}, {"move", ""}, {"mut", ""}, {"switch", "switch { $0 }"}, {"#generate", "#generate($0)"}};
+constexpr Keyword keywords_in_values[] = {{"true", ""}, {"false", ""}, {"null", ""}, {"move", ""}, {"mut", ""}, {"switch", "switch { $0 }"}, {"#generate", "#generate($0)"}, {"#embed", "#embed \"$0\""}};
 
 constexpr std::string_view hash_keywords[] =
 {
-    "#all", "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#emit", "#extend", "#fixed", "#generate",
+    "#all", "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#embed", "#emit", "#extend", "#fixed", "#generate",
     "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#mod", "#overload", "#range", "#section", "#test", "#undefined", "#values"
 };
 
@@ -842,6 +842,13 @@ find_hover(const Analysis& analysis, std::size_t offset)
     {
         const auto& documentation = analysis.files.at(module->second).module->documentation;
         return Hover{range, code_block(fmt::format("from {}", analysis.files.at(module->second).module->name)) + (documentation != nullptr ? "\n\n" + documentation->text : "")};
+    }
+
+    if(const auto embedded = analysis.embedded_files.find(place); embedded != analysis.embedded_files.end())
+    {
+        const auto& content = embedded->second->content;
+        if(content == nullptr) { return std::nullopt; }
+        return Hover{range, code_block(fmt::format("#embed \"{}\"", embedded->second->name)) + fmt::format("\n\n{} bytes", content->size())};
     }
 
     constexpr std::size_t max_count = 4;

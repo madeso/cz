@@ -306,6 +306,13 @@ write_code
                 }
             },
             {
+                // `#embed "file"`
+                "Embed",
+                {
+                    {"EmbeddedFile", "file"}
+                }
+            },
+            {
                 // The index of the value to use, `#generate(a, b)` is a switch expression with this as the subject
                 "GeneratedIndex",
                 {

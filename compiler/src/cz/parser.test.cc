@@ -715,3 +715,15 @@ TEST_CASE("parser sections, tags and each", "[parser]")
     CHECK(StringEq(parse_all("#test \"a\" [slow, slow] { } #test [] { } #test [a { } #test [\"a\"] { } func f() { }"), "main.cz:1:18 The test already has the tag slow\nmain.cz:1:35 Expected the name of a tag but found ']'\nmain.cz:1:50 Expected ',' or ']' after the tag but found '{'\nmain.cz:1:61 Expected the name of a tag but found string\n"));
     CHECK(StringEq(parse_all("#test { #section a { } } #test { #section \"a\"; #section \"b\" { #check } #check true; } #test { let a = #generate(each); let b = #generate(each , 1); let c = #generate(each a b); }"), "main.cz:1:18 Expected a optional name and then '{' after #section but found 'a'\nmain.cz:1:24 Expected a declaration but found '}'\nmain.cz:1:46 Expected a optional name and then '{' after #section but found ';'\nmain.cz:1:70 Expected expression but found '}'\nmain.cz:1:174 Expected ',' or ')' after the value but found 'b'\n"));
 }
+
+
+TEST_CASE("parser embed", "[parser]")
+{
+    CHECK(StringEq(parse_all("const a = #embed \"a/b.txt\"; const b = #embed r'../c' + \"d\";"), "(module (const a (#embed \"a/b.txt\")) (const b (+ (#embed \"../c\") \"d\")))"));
+    const auto errors = [](const std::string& path) { return parse("const a = #embed" + path + ";").errors; };
+    CHECK(StringEq(errors(""), {"main.cz:1:17 Expected the path to a file after #embed, like #embed \"file.txt\" but found ';'"}));
+    CHECK(StringEq(errors(" f\"a\""), {"main.cz:1:18 Expected the path to a file after #embed, like #embed \"file.txt\" but found a formatted string"}));
+    CHECK(StringEq(errors(" \"a\\\\b\""), {"main.cz:1:18 Use / and not \\ in the path to a file"}));
+    CHECK(StringEq(errors(" \"/a\""), {"main.cz:1:18 The path to a file needs to be relative to this file, like \"./name\""}));
+    CHECK(StringEq(errors(" \"c:a\""), {"main.cz:1:18 The path to a file needs to be relative to this file, like \"./name\""}));
+}

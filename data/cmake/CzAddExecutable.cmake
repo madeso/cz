@@ -13,6 +13,9 @@
 # CMake finds out that a file is added or removed when something is built. Visual Studio has already loaded the old project then, so the
 # first build could fail with a unresolved symbol, and the second one works.
 #
+# A file that is used with #embed doesn't have to be mentioned here, and everything is transpiled again when one is changed.
+# Ninja 1.8 is too old for this, 1.12 works.
+#
 # This creates 3 targets:
 #
 #   name        the program, or a static library
@@ -99,20 +102,22 @@ function(cz_transpile result name)
         list(APPEND generated "${out_dir}/cz_test.hpp" "${out_dir}/cz_test_main.cpp")
     endif()
 
+    # Unchanged files are not written, so their timestamps can't tell if the transpiler is up to date. The stamp does that instead.
+    set(stamp "${out_dir}/transpiled.stamp")
+
     # in a file since there is a limit to how long a command can be
     list(JOIN modules "," module_names)
-    set(arguments --modules "${module_names}" --std "${std_dir}" -o "${out_dir}" ${ARG_FLAGS})
+    set(arguments --modules "${module_names}" --std "${std_dir}" -o "${out_dir}" --depfile "${stamp}.d" ${ARG_FLAGS})
     list(JOIN arguments "\n" arguments)
     set(arguments_file "${out_dir}/arguments.txt")
     file(CONFIGURE OUTPUT "${arguments_file}" CONTENT "${arguments}\n" @ONLY)
 
-    # Unchanged files are not written, so their timestamps can't tell if the
-    # transpiler is up to date. The stamp does that instead.
-    set(stamp "${out_dir}/transpiled.stamp")
+    # the compiler tells which files that are embedded with #embed
     add_custom_command(
         OUTPUT ${stamp}
         BYPRODUCTS ${generated}
         DEPENDS cz_compiler ${ARG_DEPENDS} ${std_files} ${arguments_file}
+        DEPFILE "${stamp}.d"
         COMMAND cz_compiler "@${arguments_file}"
         COMMAND ${CMAKE_COMMAND} -E touch ${stamp}
         COMMENT "Transpiling ${name}"

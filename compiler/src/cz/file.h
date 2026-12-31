@@ -19,6 +19,11 @@ std::vector<std::filesystem::path>
 list_cz_files(const std::filesystem::path& folder, bool include_sub_folders);
 
 
+/// A rule for make, that says which files the target is made from. Several build systems can read it.
+std::string
+generate_depfile(const std::filesystem::path& target, const std::vector<std::filesystem::path>& files);
+
+
 enum class WriteResult
 {
     written, unchanged, failed

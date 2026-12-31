@@ -720,3 +720,37 @@ TEST_CASE("language server overloads", "[language_server]")
     CHECK(StringEq(complete(functions + "#overload func f { | };"), {"old", "one"}));
     CHECK(StringEq(complete(functions + "#overload proc f { one, | };"), {"old", "two"}));
 }
+
+
+TEST_CASE("language server embedded files", "[language_server]")
+{
+    auto files = Files{{"main.cz", "const a = #embed \"data/a.txt\";\n#doc { #example { let b = #embed \"b.txt\"; _ = b; } }\nexport func f() {}\nfunc main() { _ = a; }"}, {"data/a.txt", "one\r\n"}, {"b.txt", "b"}};
+    auto editor = TestEditor{files};
+    editor.open(files["main.cz"]);
+    CHECK(StringEq(editor.ask_at("definition", 0, 20), R"({"uri":"file:///c%3A/test/data/a.txt","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}})"));
+    CHECK(StringEq(editor.ask_at("definition", 1, 35), R"({"uri":"file:///c%3A/test/b.txt","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}})"));
+
+    const auto shared = std::make_shared<Files>();
+    auto test = TestWorkspace{{{"main.cz", files["main.cz"]}}};
+    test.workspace.read_saved = [shared, old = test.workspace.read_saved](const std::filesystem::path& path)
+    {
+        const auto found = shared->find(path.filename().string());
+        return found != shared->end() ? std::optional{found->second} : old(path);
+    };
+    const auto errors = [&test]
+    {
+        std::vector<std::string> ret;
+        for(const auto& x: test.workspace.find(folder + "main.cz")->diagnostics) { ret.emplace_back(x.message); }
+        return ret;
+    };
+    const auto missing_b = std::string{"Unable to find the file \"b.txt\""};
+    CHECK(StringEq(errors(), {"Unable to find the file \"data/a.txt\"", missing_b}));
+    (*shared)["a.txt"] = "one";
+    test.workspace.forget_embedded("C:/test/a.txt"); // another file
+    CHECK(errors().size() == 2);
+    test.workspace.forget_embedded("C:/test/data/a.txt");
+    CHECK(StringEq(errors(), {missing_b}));
+    const auto hover = find_hover(*test.workspace.find(folder + "main.cz"), 20);
+    REQUIRE(hover.has_value());
+    CHECK(StringEq(hover->text, "```cz\n#embed \"data/a.txt\"\n```\n\n3 bytes"));
+}

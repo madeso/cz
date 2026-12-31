@@ -116,3 +116,10 @@ TEST_CASE("list files", "[file]")
     CHECK(list(true) == Names{"a.cz", "b.cz", "sub/deep/c.cz"});
     CHECK(cz::list_cz_files(folder.path / "missing", true).empty());
 }
+
+
+TEST_CASE("depfile", "[file]")
+{
+    CHECK(cz::generate_depfile("a.stamp", {}) == "a.stamp:\n");
+    CHECK(cz::generate_depfile("out/a.stamp", {"C:/my files/a.cz", "b#$1.txt", std::filesystem::path{u8"\u00e5.txt"}}) == "out/a.stamp: \\\n  C:/my\\ files/a.cz \\\n  b\\#$$1.txt \\\n  \xc3\xa5.txt\n");
+}

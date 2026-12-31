@@ -4,6 +4,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -94,6 +95,7 @@ struct Arguments
     Mode mode = Mode::generate;
     std::filesystem::path std_dir = CZ_STD_DIR;
     std::optional<std::filesystem::path> output_dir;
+    std::optional<std::filesystem::path> depfile;
     std::vector<std::string> modules = {}; // that the build system expects, or empty if it can be any
     cz::SuggestionOptions suggestions;
     cz::AllowedErrors allowed_errors = cz::AllowedErrors::none;
@@ -154,6 +156,10 @@ print_usage(std::ostream& stream)
         << "             only for -o: files are written for exactly these modules, for build systems that need to know them before. The ones that\n"
         << "             aren't used are empty, and it is a error if one is missing\n"
         << "\n"
+        << "  --depfile file.d\n"
+        << "             only for -o: write a rule for make to this file, with everything that was read. That includes the files in #embed, that a build\n"
+        << "             system can't know about. The target of the rule is the same path without .d\n"
+        << "\n"
         << "  --doc-format plain|hugo\n"
         << "               plain       only markdown (default)\n"
         << "               hugo        with front matter and shortcodes, for a site made with hugo\n"
@@ -208,6 +214,12 @@ parse_arguments(const std::vector<std::string>& args)
             if(arg == "--doc") { ret.mode = Mode::generate_documentation; }
             if(arg != "--std") { ret.output_dir = args[index]; }
             else { ret.std_dir = args[index]; }
+        }
+        else if(arg == "--depfile")
+        {
+            index += 1;
+            if(index >= args.size()) { return fail("missing file after --depfile"); }
+            ret.depfile = args[index];
         }
         else if(arg == "--library-name")
         {
@@ -384,6 +396,30 @@ read_files(const std::vector<Arguments::File>& files)
 }
 
 
+/// Write everything that the program is made from to a file that a build system can read
+int
+write_depfile(const std::filesystem::path& depfile, const cz::Program& program)
+{
+    std::set<std::filesystem::path> files;
+    for(const auto& module: program.modules)
+    {
+        files.insert(module->source->filename);
+        for(const auto& x: module->embedded)
+        {
+            if(x->content != nullptr) { files.insert(x->path); }
+        }
+    }
+    auto target = depfile;
+    target.replace_extension();
+    if(cz::write_file_if_different(depfile, cz::generate_depfile(target, {files.begin(), files.end()})) == cz::WriteResult::failed)
+    {
+        std::cerr << "ERROR: unable to write " << depfile.string() << "\n";
+        return exit_codes::cant_create_output;
+    }
+    return exit_codes::no_error;
+}
+
+
 int
 write_documentation(const Arguments& arguments, const std::vector<cz::ProgramFile>& files, const cz::Program& program)
 {
@@ -472,7 +508,8 @@ run(const Arguments& arguments)
     }
     if(arguments.output_dir)
     {
-        return write_files(*arguments.output_dir, generated);
+        const auto written = write_files(*arguments.output_dir, generated);
+        return written == exit_codes::no_error && arguments.depfile ? write_depfile(*arguments.depfile, loaded.program) : written;
     }
 
     for(const auto& file: generated)

@@ -275,8 +275,8 @@ offset_from_position(std::string_view source, const Position& position)
 }
 
 
-std::optional<std::string>
-file_from_uri(std::string_view uri)
+std::optional<std::filesystem::path>
+path_from_uri(std::string_view uri)
 {
     constexpr std::string_view start = "file://";
     if(uri.starts_with(start) == false) { return std::nullopt; }
@@ -298,9 +298,22 @@ file_from_uri(std::string_view uri)
         else { path += uri[at]; }
     }
     // a drive, or another computer
-    if(path.size() > 2 && path[0] == '/' && path[2] == ':') { path.erase(0, 1); }
+    if(path.size() > 2 && path[0] == '/' && path[2] == ':')
+    {
+        path.erase(0, 1);
+        // the same as in normalize_path
+        if('a' <= path[0] && path[0] <= 'z') { path[0] = static_cast<char>(path[0] - 'a' + 'A'); }
+    }
     else if(path.empty() == false && path[0] != '/') { path = "//" + path; }
-    return normalize_path(std::filesystem::path{std::u8string{path.begin(), path.end()}});
+    return std::filesystem::path{std::u8string{path.begin(), path.end()}}.lexically_normal();
+}
+
+
+std::optional<std::string>
+file_from_uri(std::string_view uri)
+{
+    const auto path = path_from_uri(uri);
+    return path ? std::optional{normalize_path(*path)} : std::nullopt;
 }
 
 
@@ -363,7 +376,18 @@ LanguageServer::handle_notification(const std::string& method, const Json& param
     }
     if(method == "workspace/didChangeWatchedFiles")
     {
-        workspace.forget_saved();
+        // any file could be in a #embed, but only some of them change everything else
+        for(const auto& x: parameters["changes"].items())
+        {
+            const auto file = path_from_uri(x["uri"].as_string());
+            if(file.has_value() == false) { continue; }
+            if(file->extension() == ".cz" || file->filename() == "CMakeLists.txt")
+            {
+                workspace.forget_saved();
+                return;
+            }
+            workspace.forget_embedded(*file);
+        }
         return;
     }
     if(method == "workspace/didChangeWorkspaceFolders")
@@ -444,6 +468,13 @@ LanguageServer::find_answer(const std::string& method, const Json& parameters)
         const auto place = Place{*file, token->offset.start};
         const auto module = analysis->imported_files.find(place);
         if(module != analysis->imported_files.end()) { return make_location(analysis, {module->second, 0}); }
+        if(const auto embedded = analysis->embedded_files.find(place); embedded != analysis->embedded_files.end())
+        {
+            if(embedded->second->content == nullptr) { return Json{}; }
+            const auto start = Json::object({{"line", 0}, {"character", 0}});
+            const auto path = embedded->second->path.generic_u8string();
+            return Json::object({{"uri", uri_from_file(std::string{path.begin(), path.end()})}, {"range", Json::object({{"start", start}, {"end", start}})}});
+        }
         return make_locations(analysis, analysis->graph.find_declarations(place));
     }
     if(name == "typeDefinition") { return find_type_definition(*analysis, offset); }

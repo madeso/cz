@@ -404,3 +404,21 @@ TEST_CASE("import with another name", "[modules]")
     CHECK(StringEq(check("from a import @m : m; func main() {}").errors, {"main.cz:1:20 Expected a new name for the macro, like @name, but found 'm'"}));
     CHECK(StringEq(check("from a import d : e; func main() {}").errors, {"main.cz:1:15 There is no 'd' in module 'a'"}));
 }
+
+
+TEST_CASE("embedded text", "[modules]")
+{
+    const auto text = [](const std::string& bytes) { return cz::text_from_bytes(bytes).value_or("not text"); };
+    CHECK(StringEq(text(""), ""));
+    CHECK(StringEq(text("a\r\nb\rc\n\r\n"), "a\nb\rc\n\n"));
+    CHECK(text(std::string{"a\0b", 3}) == std::string{"a\0b", 3});
+    // only removed at the start
+    CHECK(StringEq(text("\xef\xbb\xbf" "a\xef\xbb\xbf"), "a\xef\xbb\xbf"));
+    CHECK(StringEq(text("\xc3\xa5\xe2\x82\xac\xf0\x9f\x98\x80\xf4\x8f\xbf\xbf"), "\xc3\xa5\xe2\x82\xac\xf0\x9f\x98\x80\xf4\x8f\xbf\xbf"));
+
+    for(const std::string bytes: {"\xe5", "a\xc3", "\xc3(", "\x80", "\xc0\x80", "\xe0\x80\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xf8\x88\x80\x80\x80", "\xff\xfe" "a", "\xe2\x82"})
+    {
+        CAPTURE(bytes);
+        CHECK(StringEq(text(bytes), "not text"));
+    }
+}

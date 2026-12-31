@@ -95,6 +95,7 @@ keyword_or_identifier(std::string_view str)
         {"#case", TokenType::HASH_CASE},
         {"#define", TokenType::HASH_DEFINE},
         {"#doc", TokenType::DOC_START},
+        {"#embed", TokenType::HASH_EMBED},
         {"#emit", TokenType::HASH_EMIT},
         {"#many", TokenType::HASH_MANY},
         {"#dictionary", TokenType::HASH_DICTIONARY},

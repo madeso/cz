@@ -204,19 +204,26 @@ c_string_literal(const std::string& value)
 
     std::string ret = "\"";
     std::size_t length = 0;
+    auto is_after_code = false;
     for(const char c: value)
     {
-        if(length == max_length)
+        // msvc also warns about a number after a code
+        if(length == max_length || (is_after_code && '0' <= c && c <= '9'))
         {
             ret += "\" \"";
             length = 0;
         }
         length += 1;
+        is_after_code = false;
         const auto code = static_cast<unsigned char>(c);
         if(c == '\n') { ret += "\\n"; }
         else if(c == '"' || c == '\\') { ret += '\\'; ret += c; }
         // always 3 digits so the next character can't be a part of the escape
-        else if(code < 0x20 || code >= 0x7f) { ret += fmt::format("\\{:03o}", code); }
+        else if(code < 0x20 || code >= 0x7f)
+        {
+            ret += fmt::format("\\{:03o}", code);
+            is_after_code = true;
+        }
         else { ret += c; }
     }
     return ret + "\"";
@@ -374,16 +381,18 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     bool has_errors = false; // is there something that fails in the source?
     DanglingPointers dangling;
     bool is_tests;
+    const std::map<const std::string*, CheckedProgram::EmbeddedAs>& embedded;
     std::map<std::pair<const StructInfo*, const StructInfo*>, std::string> tables; // for each struct that is used as a interface
     Output table_functions;
     std::set<std::string> pointer_functions; // the ones that already are generated
 
-    ModuleGenerator(const CheckedModule& m, DanglingPointers d, bool t)
+    ModuleGenerator(const CheckedModule& m, DanglingPointers d, bool t, const std::map<const std::string*, CheckedProgram::EmbeddedAs>& e)
         : module(m)
         , code(&m.consts_code)
         , name(m.module->name)
         , dangling(d)
         , is_tests(t)
+        , embedded(e)
     {
     }
 
@@ -497,6 +506,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
 
         const auto before_consts = out.text.size();
+        for_each_embedded([this](const EmbeddedFile& file, bool is_bytes) { out.line(fmt::format("std::string {}();", embedded_name(file, is_bytes))); });
         for(const auto& x: module.consts)
         {
             if(x->error || x->is_duplicate)
@@ -1043,6 +1053,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             }
             out.end();
         }
+        for_each_embedded([this](const EmbeddedFile& file, bool is_bytes) { generate_embedded(file, is_bytes); });
         out.end();
 
         if(program != nullptr)
@@ -2107,6 +2118,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case ExpressionType::literal_expression:
         case ExpressionType::null_expression:
         case ExpressionType::undefined_expression:
+        case ExpressionType::embed_expression:
         case ExpressionType::variable_expression:
         case ExpressionType::variantname_expression:
         case ExpressionType::type_expression:
@@ -2229,6 +2241,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             case ExpressionType::literal_expression:
             case ExpressionType::null_expression:
             case ExpressionType::undefined_expression:
+            case ExpressionType::embed_expression:
                 return true;
             case ExpressionType::dereference_expression:
                 x = static_cast<const DereferenceExpression*>(x)->value.get();
@@ -2455,6 +2468,71 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case TypeKind::f32: case TypeKind::f64: return float_literal(static_cast<double>(i), kind);
         default: return generate_constant(Integer{i, false}, code->expression_types.at(x.uid.value));
         }
+    }
+
+    static std::string
+    embedded_name(const EmbeddedFile& file, bool is_bytes)
+    {
+        return fmt::format("cz_embedded_{}_{}", file.id, is_bytes ? "bytes" : "text");
+    }
+
+    std::string
+    on_embed_expression(const EmbedExpression& x) override
+    {
+        // the code can be in another module than the file if it is from a macro, a default value or something generic
+        const auto found = code->collections.find(x.uid.value);
+        const auto call = fmt::format("{}::{}()", namespace_name(x.file->module_name), embedded_name(*x.file, found != code->collections.end()));
+        if(found == code->collections.end()) { return call; }
+        const auto& structure = *found->second;
+        const auto type = type_name(type_from_struct(&structure));
+        if(structure.collection->error) { return type + "{}"; }
+        return fmt::format
+        (
+            "[]() {{ const auto cz_bytes = {}; return {}{{{}(cz_bytes.begin(), cz_bytes.end())}}; }}()",
+            call, type, storage_name(structure)
+        );
+    }
+
+    /// Call a function for each embedded file in this module that the program uses
+    template<typename F>
+    void
+    for_each_embedded(const F& on_file) const
+    {
+        std::set<std::size_t> done;
+        for(const auto& file: module.module->embedded)
+        {
+            const auto found = embedded.find(file->content.get());
+            if(found == embedded.end() || done.insert(file->id).second == false) { continue; }
+            if(found->second.is_text) { on_file(*file, false); }
+            if(found->second.is_bytes) { on_file(*file, true); }
+        }
+    }
+
+    /// A function that returns everything in the file. It is a function since the consts in headers use it before other variables have a value.
+    void
+    generate_embedded(const EmbeddedFile& file, bool is_bytes)
+    {
+        const auto content = is_bytes ? *file.content : *text_from_bytes(*file.content);
+        // msvc has a limit for how long a string can be, and it is a lot slower with a number for each byte
+        constexpr std::size_t part_size = 4000;
+        out.line();
+        out.line(fmt::format("// {}", c_string_literal(file.name)));
+        out.line("std::string");
+        out.line(fmt::format("{}()", embedded_name(file, is_bytes)));
+        out.begin();
+        if(content.empty()) { out.line("return {};"); }
+        else
+        {
+            out.line("static const char* const parts[] =");
+            out.begin();
+            for(std::size_t index = 0; index < content.size(); index += part_size) { out.line(c_string_literal(content.substr(index, part_size)) + ","); }
+            out.end(";");
+            out.line("std::string ret;");
+            out.line(fmt::format("ret.reserve({});", content.size()));
+            out.line(fmt::format("for(const char* part: parts) {{ ret.append(part, {0} - ret.size() < {1} ? {0} - ret.size() : {1}); }}", content.size(), part_size));
+            out.line("return ret;");
+        }
+        out.end();
     }
 
     std::string
@@ -3328,7 +3406,7 @@ generate_cpp(const CheckedProgram& program, DanglingPointers dangling)
     for(const auto& module: program.modules)
     {
         const auto is_main = module.get() == program.main_module;
-        auto generator = ModuleGenerator{*module, dangling, program.is_tests};
+        auto generator = ModuleGenerator{*module, dangling, program.is_tests, program.embedded};
         ret.emplace_back(GeneratedFile{cpp_module_name(module->module->name) + ".hpp", generator.generate_header()});
         ret.emplace_back(GeneratedFile{cpp_module_name(module->module->name) + ".cpp", generator.generate_source(is_main ? &program : nullptr)});
     }

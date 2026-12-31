@@ -30,6 +30,7 @@ set(cz_src
     src/cz/cpp_generator.cc src/cz/cpp_generator.h
     src/cz/cpp_names.cc src/cz/cpp_names.h
     src/cz/documentation.cc src/cz/documentation.h
+    src/cz/embed.cc src/cz/embed.h
     src/cz/errorhandler.cc src/cz/errorhandler.h
     src/cz/file.cc src/cz/file.h
     src/cz/format.cc src/cz/format.h

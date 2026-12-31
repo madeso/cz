@@ -279,6 +279,7 @@ struct DocumentationExample
     std::vector<ImportDeclaration> imports;
     std::shared_ptr<const FunctionDeclaration> function; // the code, as a proc without arguments
     std::set<std::string> names; // everything that could be declared in the module with the documentation
+    std::vector<std::shared_ptr<EmbeddedFile>> embedded = {};
     bool has_unnamed_calls = false;
 };
 
@@ -320,6 +321,7 @@ struct Module
     std::vector<FunctionDeclaration> functions;
     std::vector<OverloadDeclaration> overloads;
     std::vector<std::shared_ptr<MacroDeclaration>> macros;
+    std::vector<std::shared_ptr<EmbeddedFile>> embedded; // everywhere they are used, except for the examples in the documentation
 
     // the first ids that aren't used
     u64 next_statement_uid = 0;

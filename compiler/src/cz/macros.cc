@@ -186,6 +186,7 @@ for_each_child(const Expression& expression, const std::function<void(const std:
     case ExpressionType::literal_expression:
     case ExpressionType::null_expression:
     case ExpressionType::undefined_expression:
+    case ExpressionType::embed_expression:
     case ExpressionType::generatedindex_expression:
     case ExpressionType::placeholder_expression:
     case ExpressionType::variantname_expression:
@@ -1383,6 +1384,7 @@ struct Expander
         case ExpressionType::literal_expression: return new_expression<LiteralExpression>(offset, static_cast<const LiteralExpression&>(*expression).value);
         case ExpressionType::null_expression: return new_expression<NullExpression>(offset);
         case ExpressionType::undefined_expression: return new_expression<UndefinedExpression>(offset);
+        case ExpressionType::embed_expression: return new_expression<EmbedExpression>(offset, std::shared_ptr<EmbeddedFile>{static_cast<const EmbedExpression&>(*expression).file});
         case ExpressionType::generatedindex_expression: return new_expression<GeneratedIndexExpression>(offset, static_cast<const GeneratedIndexExpression&>(*expression).values);
         case ExpressionType::placeholder_expression: return new_expression<PlaceholderExpression>(offset);
         case ExpressionType::variantname_expression: return new_expression<VariantNameExpression>(offset, static_cast<const VariantNameExpression&>(*expression).name);

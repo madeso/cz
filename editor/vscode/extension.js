@@ -66,7 +66,7 @@ async function start(context) {
     client = new LanguageClient('cz', 'CZ', { run, debug: run }, {
         documentSelector: [{ scheme: 'file', language: 'cz' }],
         initializationOptions: { hasRenameCommand: true },
-        synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher('**/*.cz') }
+        synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher('**/*') }
     });
     status.text = '$(sync~spin) CZ';
     status.show();

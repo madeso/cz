@@ -632,6 +632,7 @@ struct OtherNames
                 }
             }
         });
+        add_embedded(module);
         for(const auto& import: module.imports)
         {
             add_import(import);
@@ -666,10 +667,17 @@ struct OtherNames
         return end != file.tokens.end() ? end->offset.start : start;
     }
 
+    void
+    add_embedded(const Module& with_files) const
+    {
+        for(const auto& x: with_files.embedded) { analysis->embedded_files.insert_or_assign(Place{file.source->filename, x->offset.start}, x); }
+    }
+
     /// The names that are imported in examples, where the same name could be imported in several of them
     void
     add_imports_in_examples() const
     {
+        add_embedded(*program.modules.back());
         for_each_documentation(module, [this](const std::string&, const Documentation& documentation)
         {
             for(const auto& example: documentation.examples)
@@ -834,8 +842,8 @@ AnalyzedFile::find_token(std::size_t offset) const
 const Token*
 AnalyzedFile::find_name(std::size_t offset) const
 {
-    // the file in a import is a name too
-    const auto is_file = [this](const Token& x) { return x.type == TokenType::STRING && &x != tokens.data() && (&x - 1)->type == TokenType::FROM; };
+    // the file in a import or a #embed is a name too
+    const auto is_file = [this](const Token& x) { return x.type == TokenType::STRING && &x != tokens.data() && ((&x - 1)->type == TokenType::FROM || (&x - 1)->type == TokenType::HASH_EMBED); };
     const auto is_word = [&](const Token& x) { return x.offset.start <= offset && offset <= x.offset.end && (x.type == TokenType::MACRO || is_name(std::string{x.lexeme}) || is_file(x)); };
     const auto* token = find_token(offset);
     if(token == nullptr) { return nullptr; }

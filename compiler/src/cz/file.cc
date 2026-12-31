@@ -10,6 +10,26 @@ namespace cz
 {
 
 
+std::string
+generate_depfile(const std::filesystem::path& target, const std::vector<std::filesystem::path>& files)
+{
+    const auto escape = [](const std::filesystem::path& path)
+    {
+        std::string ret;
+        for(const auto c: path.generic_u8string())
+        {
+            if(c == u8' ' || c == u8'#') { ret += '\\'; }
+            if(c == u8'$') { ret += '$'; }
+            ret += static_cast<char>(c);
+        }
+        return ret;
+    };
+    auto ret = escape(target) + ":";
+    for(const auto& x: files) { ret += " \\\n  " + escape(x); }
+    return ret + "\n";
+}
+
+
 std::optional<std::string>
 read_file(const std::filesystem::path& path)
 {

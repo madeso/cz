@@ -173,6 +173,7 @@ struct Parser
             // t-strings need the types in it, but nothing in it can be used without importing it
             module->imports.emplace_back(ImportDeclaration{false, std::string{template_module_name}, *template_offset, {}, false, true});
         }
+        module->embedded = std::move(embedded_files);
         module->has_unnamed_calls = has_unnamed_calls;
         module->next_statement_uid = next_statement_uid;
         module->next_expression_uid = next_expression_uid;
@@ -377,8 +378,7 @@ struct Parser
             const auto& file = previous();
             auto path = std::get<std::string>(file.literal);
             const auto old_count = error_count;
-            if(path.find('\\') != std::string::npos) { error(file.offset, "Use / and not \\ in the path to a file"); }
-            else if(path.starts_with('/') || path.find(':') != std::string::npos) { error(file.offset, "The path to a file needs to be relative to this file, like \"./name\""); }
+            if(const auto message = find_path_error(path)) { error(file.offset, *message); }
             return ImportDeclaration{false, std::move(path), file.offset, {}, error_count > old_count, false, true};
         }
 
@@ -1092,6 +1092,7 @@ struct Parser
         {
             ret.imports.emplace_back(ImportDeclaration{false, std::string{template_module_name}, *template_offset, {}, false, true});
         }
+        ret.embedded = std::move(embedded_files);
         ret.has_unnamed_calls = has_unnamed_calls;
         ret.function = std::move(function);
         return ret;
@@ -3608,6 +3609,16 @@ struct Parser
 
         if(match({TokenType::HASH_GENERATE})) { return parse_generate(); }
 
+        if(match({TokenType::HASH_EMBED}))
+        {
+            const auto offset = previous_offset();
+            const auto& path = consume(TokenType::STRING, "Expected the path to a file after #embed, like #embed \"file.txt\"");
+            const auto& name = std::get<std::string>(path.literal);
+            if(const auto message = find_path_error(name)) { throw error(path.offset, *message); }
+            embedded_files.emplace_back(std::make_shared<EmbeddedFile>(EmbeddedFile{name, path.offset}));
+            return std::make_shared<EmbedExpression>(offset, new_expr(), std::shared_ptr<EmbeddedFile>{embedded_files.back()});
+        }
+
         if(match({TokenType::FORMAT_START}))
         {
             return parse_format_string();
@@ -4281,6 +4292,7 @@ struct Parser
     std::shared_ptr<const Documentation> next_documentation; // for the declaration that is after it
     bool has_unnamed_calls = false;
     std::optional<Offset> template_offset; // the first t-string
+    std::vector<std::shared_ptr<EmbeddedFile>> embedded_files;
     std::size_t macro_calls = 0;
     std::size_t test_count = 0;
     std::set<std::string> test_names;

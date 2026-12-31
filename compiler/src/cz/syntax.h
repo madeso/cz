@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "cz/embed.h"
 #include "cz/ints.h"
 #include "cz/source.h"
 #include "cz/token.h"

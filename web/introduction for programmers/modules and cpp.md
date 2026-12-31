@@ -1,6 +1,6 @@
 ---
 title: 'Modules and C++'
-summary: '`import`, `export`, the standard library and attributes'
+summary: '`import`, `export`, `#embed`, the standard library and attributes'
 weight: 70
 ---
 
@@ -87,6 +87,22 @@ There are only a few modules in it:
 | `sequence` | `range`, `map`, `filter` and other functions for pipelines |
 
 See {{<link "no include files.md">}}.
+
+## Other files
+
+`#embed` makes the content of a file a part of the program, with a path that is relative to the file with the code:
+
+```c
+from array import Array;
+
+const license = #embed "license.txt";
+const icon: Array<u8> = #embed "data/icon.png";
+```
+
+- It is a `string`, unless a array of `u8` is needed.
+- A string has to be in UTF-8, and all line endings are `\n`. The array has the exact bytes in the file.
+
+See {{<link "embed keyword.md">}}.
 
 ## Calling C++
 
