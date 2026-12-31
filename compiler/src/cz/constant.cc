@@ -1,5 +1,7 @@
 #include "cz/constant.h"
 
+#include <algorithm>
+#include <charconv>
 #include <limits>
 
 
@@ -108,6 +110,97 @@ calculate(TokenType op, const Integer& left, const Integer& right)
     default:
         return std::nullopt;
     }
+}
+
+
+namespace
+{
+
+constexpr int max_decimals = 19; // the largest power of 10 in a u64
+
+u64
+power_of_10(int exponent)
+{
+    u64 ret = 1;
+    for(int index = 0; index < exponent; index += 1) { ret *= 10; }
+    return ret;
+}
+
+Decimal
+remove_zeros(Integer value, int decimals)
+{
+    while(decimals > 0 && value.magnitude % 10 == 0)
+    {
+        value.magnitude /= 10;
+        decimals -= 1;
+    }
+    return {value, decimals};
+}
+
+}
+
+
+std::string
+Decimal::to_string() const
+{
+    auto digits = std::to_string(value.magnitude);
+    if(decimals > 0)
+    {
+        const auto count = static_cast<std::size_t>(decimals);
+        if(digits.size() <= count) { digits.insert(0, count + 1 - digits.size(), '0'); }
+        digits.insert(digits.size() - count, ".");
+    }
+    return (value.is_negative ? "-" : "") + digits;
+}
+
+
+double
+Decimal::to_double() const
+{
+    const auto text = to_string();
+    double ret = 0;
+    std::from_chars(text.data(), text.data() + text.size(), ret);
+    return ret;
+}
+
+
+std::optional<Decimal>
+decimal_from_double(double value)
+{
+    // this is the shortest text for the same value, and that is always what was written if there are at most 15 digits
+    char text[512];
+    const auto end = std::to_chars(text, text + sizeof(text), value, std::chars_format::fixed).ptr;
+    u64 digits = 0;
+    int decimals = 0;
+    auto is_after_dot = false;
+    for(const auto* c = text; c != end; c += 1)
+    {
+        if(*c == '-') { continue; }
+        if(*c == '.') { is_after_dot = true; continue; }
+        digits = digits * 10 + static_cast<u64>(*c - '0');
+        if(digits > 999'999'999'999'999) { return std::nullopt; }
+        if(is_after_dot) { decimals += 1; }
+    }
+    return decimals <= max_decimals ? std::optional{remove_zeros(Integer{digits, value < 0}, decimals)} : std::nullopt;
+}
+
+
+std::optional<Decimal>
+calculate(TokenType op, const Decimal& left, const Decimal& right)
+{
+    if(op == TokenType::STAR)
+    {
+        const auto ret = calculate(op, left.value, right.value);
+        const auto decimals = left.decimals + right.decimals;
+        return ret && decimals <= max_decimals ? std::optional{remove_zeros(*ret, decimals)} : std::nullopt;
+    }
+    if(op != TokenType::PLUS && op != TokenType::MINUS && (left.decimals > 0 || right.decimals > 0)) { return std::nullopt; }
+    const auto decimals = std::max(left.decimals, right.decimals);
+    const auto scale = [&](const Decimal& x) { return calculate(TokenType::STAR, x.value, Integer{power_of_10(decimals - x.decimals), false}); };
+    const auto lhs = scale(left);
+    const auto rhs = scale(right);
+    const auto ret = lhs && rhs ? calculate(op, *lhs, *rhs) : std::nullopt;
+    return ret ? std::optional{remove_zeros(*ret, decimals)} : std::nullopt;
 }
 
 

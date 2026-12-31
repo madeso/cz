@@ -18,6 +18,7 @@ struct StructInfo;
 struct UnionInfo;
 struct EnumInfo;
 struct TypedefInfo;
+struct NumberRules;
 struct PointerInfo;
 struct FunctionTypeInfo;
 struct FunctionInfo;
@@ -32,6 +33,7 @@ enum class TypeKind
     i8, i16, i32, i64,
     u8, u16, u32, u64,
     f32, f64,
+    fixed, // a number with a fixed number of decimals, always a strong typedef
     boolean,
     string,
     structure,
@@ -63,8 +65,12 @@ struct Type
     bool is_int() const; // both signed and unsigned
     bool is_unsigned() const;
     bool is_float() const;
+    bool is_fixed() const;
     bool is_number() const;
     bool is_bitset() const;
+
+    /// What is different from other numbers, or null if it is a regular type
+    const NumberRules* rules() const;
 
     /// Passed by value when used as a argument, other types are passed by reference.
     bool is_passed_by_value() const;
@@ -271,6 +277,36 @@ struct EnumInfo
     cz::u64 mask() const;
 };
 
+/// `type Name = int #range 0...10;`, `int #mod 10` or `int #fixed 0.01`
+struct NumberRules
+{
+    // The values are always in this, a #fixed is counted in steps
+    std::optional<Integer> min;
+    std::optional<Integer> max;
+    std::optional<double> float_min; // for f32 and f64
+    std::optional<double> float_max;
+
+    u64 modulus = 0; // 0 if it isn't a #mod, otherwise there is a min and max too
+
+    u64 steps = 0; // the number of steps in 1, or 0 if it isn't a #fixed
+    int decimals = 0; // what is needed to write a value of a #fixed
+    TypeKind storage = TypeKind::error; // the type of int that a #fixed is stored as
+
+    bool has_range() const;
+    bool is_empty() const; // then it is a regular type
+
+    bool is_inside(const Integer& value) const;
+    bool is_inside(double value, TypeKind kind) const;
+
+    /// `0 to 360`
+    std::string range_to_string() const;
+    std::string value_to_string(const Integer& value) const;
+    std::string step_to_string() const;
+
+    /// In steps if it is a #fixed. Returns nullopt if it is between two of them, or if it is too large.
+    std::optional<Integer> to_value(const Decimal& value) const;
+};
+
 /// `type Name = type;` or `alias Name = type;`
 struct TypedefInfo
 {
@@ -281,6 +317,7 @@ struct TypedefInfo
     bool is_local; // to a function
     Type type; // what it was declared as, this could also be a strong typedef
     std::vector<Type> arguments = {}; // only if this is made from a generic typedef
+    NumberRules rules = {};
 };
 
 /// The largest value of a type of int
@@ -294,6 +331,15 @@ Type type_from_enum(const EnumInfo* enumeration);
 Type type_from_pointer(const PointerInfo* pointer);
 Type type_from_function(const FunctionTypeInfo* function);
 Type type_from_typedef(const TypedefInfo* info);
+
+/// The number of steps in 1, this is 1 for everything except for a #fixed.
+u64 steps_in_one(const Type& type);
+
+/// The same value with another number of steps in 1, everything after the last step is removed. Returns nullopt if it is too large.
+std::optional<Integer> convert_steps(const Integer& value, u64 from, u64 to);
+
+/// The number of steps in a number literal. Returns nullopt if it is between two of them, or if it is too large.
+std::optional<Integer> fixed_from_literal(const Literal& value, bool is_negative, const NumberRules& rules);
 
 /// returns nullopt if it isn't the name of a built in type
 std::optional<Type> find_builtin_type(const std::string& name);

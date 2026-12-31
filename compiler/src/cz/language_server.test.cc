@@ -695,3 +695,12 @@ TEST_CASE("language server imports with other names", "[language_server]")
     // a file with the same name as one in the standard library
     CHECK(StringEq(run_action("func main() { let x = Arr|ay [1]; }", "Import 'Array' from std/array", {{"array.cz", ""}}), {"from std/array import Array;\n\nfunc main() { let x = Array [1]; }"}));
 }
+
+
+TEST_CASE("language server number rules", "[language_server]")
+{
+    CHECK(StringEq(hover("const n = 3; type A = int #fixed 0.25 #range -1...n; func f(a: A|) {}"), {"```cz\ntype A = int #fixed 0.25 #range -1...n;\n```"}));
+    CHECK(StringEq(rename({{"main.cz", "const n| = 3; type A = int #range 0...n; type B<T> = T #range 0...n - 1; func f(a: A, b: B<int>) {}"}}, "count"),
+        {"const count = 3; type A = int #range 0...count; type B<T> = T #range 0...count - 1; func f(a: A, b: B<int>) {}"}));
+    CHECK(has_completion("type A = int #r|;", "#range"));
+}

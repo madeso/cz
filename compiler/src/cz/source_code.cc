@@ -187,9 +187,21 @@ enum_to_source(const EnumDeclaration& x)
 
 
 std::string
+number_rules_to_source(const NumberRulesDeclaration& x)
+{
+    const auto to_source = [](const std::shared_ptr<Expression>& value) { return value != nullptr ? source_from_offset(value->offset) : ""; };
+    std::string ret;
+    if(x.step) { ret += " #fixed " + to_source(x.step->value); }
+    if(x.modulus) { ret += " #mod " + to_source(x.modulus->value); }
+    if(x.range) { ret += " #range " + to_source(x.range->min) + "..." + to_source(x.range->max); }
+    return ret;
+}
+
+
+std::string
 typedef_to_source(const TypedefDeclaration& x)
 {
-    return fmt::format("{} {}{} = {};", x.is_strong ? "type" : "alias", x.name, type_parameters_to_source(x.type_parameters), type_to_source(x.type));
+    return fmt::format("{} {}{} = {}{};", x.is_strong ? "type" : "alias", x.name, type_parameters_to_source(x.type_parameters), type_to_source(x.type), number_rules_to_source(x.rules));
 }
 
 

@@ -203,7 +203,12 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
     std::string
     print_typedef(const TypedefDeclaration& x)
     {
-        return with_documentation(x.documentation, print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, {x.name + type_parameters_to_string(x.type_parameters), type_to_string(x.type)}));
+        std::vector<std::string> children = {x.name + type_parameters_to_string(x.type_parameters), type_to_string(x.type)};
+        const auto print = [this](const std::shared_ptr<Expression>& value) { return value != nullptr ? value->accept(this) : "_"; };
+        if(x.rules.step) { children.emplace_back(parenthesize("#fixed", {print(x.rules.step->value)})); }
+        if(x.rules.modulus) { children.emplace_back(parenthesize("#mod", {print(x.rules.modulus->value)})); }
+        if(x.rules.range) { children.emplace_back(parenthesize("#range", {print(x.rules.range->min), print(x.rules.range->max)})); }
+        return with_documentation(x.documentation, print_declaration(x.is_strong ? "type" : "alias", x.attributes, x.is_exported, children));
     }
 
     std::string

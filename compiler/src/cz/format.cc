@@ -135,7 +135,8 @@ template_variant_name(TypeKind kind)
     case TypeKind::f32: return "F32";
     case TypeKind::f64: return "F64";
     case TypeKind::boolean: return "Bool";
-    case TypeKind::string: return "String";
+    // there is no generic type for the steps, so it is formatted first
+    case TypeKind::string: case TypeKind::fixed: return "String";
     default: assert(false); return "???";
     }
 }
@@ -151,6 +152,12 @@ can_format(const Type& type)
 std::string
 find_format_error(const FormatSpec& spec, const Type& type)
 {
+    if(type.is_fixed())
+    {
+        // it always has the same number of decimals
+        const auto is_ok = spec.sign == '\0' && spec.is_alternate == false && spec.has_zero == false && spec.has_precision == false && spec.is_localized == false && spec.type == '\0';
+        return is_ok ? "" : fmt::format("Only the width and how it is aligned can be used to format a {}, since it is a #fixed", type.to_string());
+    }
     const auto is_bool = type.kind == TypeKind::boolean;
     const auto is_string = type.kind == TypeKind::string;
     const auto explain = [&type](std::string_view part, std::string_view types)

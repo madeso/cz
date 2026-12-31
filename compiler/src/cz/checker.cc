@@ -21,6 +21,7 @@
 #include "cz/macros.h"
 #include "cz/printhandler.h"
 #include "cz/unnamed.h"
+#include "cz/source_code.h"
 
 
 namespace cz { namespace {
@@ -1869,9 +1870,232 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         unresolved.is_resolving = true;
         auto old_arguments = info->is_local ? type_arguments : std::exchange(type_arguments, {});
         unresolved.info->type = resolve_or_declare_type(unresolved.declaration->type, info->name);
+        resolve_number_rules(unresolved.info, *unresolved.declaration);
         type_arguments = std::move(old_arguments);
         unresolved_typedefs.erase(info);
         return type_from_typedef(info);
+    }
+
+    std::set<std::string> consts_in_types; // consts in this module that are used before they are declared
+
+    /// The value of a limit, that is needed before the consts are checked. Returns nullopt if there was a error.
+    std::optional<Decimal>
+    evaluate_limit(const Expression& expression, std::vector<std::string>* used)
+    {
+        const auto fail = [&](const std::string& message) -> std::optional<Decimal>
+        {
+            reporter->error(expression.offset, message);
+            return std::nullopt;
+        };
+        switch(expression.get_type())
+        {
+        case ExpressionType::grouping_expression:
+            return evaluate_limit(*static_cast<const GroupingExpression&>(expression).expression, used);
+        case ExpressionType::literal_expression:
+            {
+                const auto& value = static_cast<const LiteralExpression&>(expression).value;
+                if(const auto* number = std::get_if<u64>(&value)) { return Decimal{Integer{*number, false}}; }
+                if(const auto* number = std::get_if<double>(&value))
+                {
+                    const auto ret = decimal_from_double(*number);
+                    return ret ? ret : fail("This number has more digits than what can be used here, at most 15 is possible");
+                }
+                break;
+            }
+        case ExpressionType::unary_expression:
+            {
+                const auto& x = static_cast<const UnaryExpression&>(expression);
+                if(x.op != TokenType::MINUS) { break; }
+                const auto value = evaluate_limit(*x.right, used);
+                return value ? std::optional{Decimal{Integer{value->value.magnitude, value->value.is_negative == false}, value->decimals}} : std::nullopt;
+            }
+        case ExpressionType::binary_expression:
+            {
+                const auto& x = static_cast<const BinaryExpression&>(expression);
+                const auto left = evaluate_limit(*x.left, used);
+                const auto right = left ? evaluate_limit(*x.right, used) : std::nullopt;
+                if(right.has_value() == false) { return std::nullopt; }
+                const auto ret = calculate(x.op, *left, *right);
+                return ret ? ret : fail(fmt::format("'{}' can't be used for these values here", tokentype_to_string(x.op)));
+            }
+        case ExpressionType::variable_expression:
+            {
+                const auto& name = static_cast<const VariableExpression&>(expression).name;
+                const auto from_value = [&](const std::optional<ConstantValue>& value, const Type& type) -> std::optional<Decimal>
+                {
+                    const auto* number = value && type.is_number() ? std::get_if<Integer>(&*value) : nullptr;
+                    if(number == nullptr) { return fail(fmt::format("The value of '{}' isn't a number that is known here", name)); }
+                    if(type.is_fixed() == false) { return Decimal{*number}; }
+                    const auto& rules = type.strong->rules;
+                    // a step is always a decimal number, so this only is too large if the value is
+                    u64 scale = 1;
+                    for(int index = 0; index < rules.decimals; index += 1) { scale *= 10; }
+                    const auto digits = calculate(TokenType::STAR, *number, Integer{scale / rules.steps, false});
+                    return digits ? std::optional{Decimal{*digits, rules.decimals}} : fail(fmt::format("The value of '{}' is too large to be used here", name));
+                };
+                const auto declaration = std::find_if(module.consts.begin(), module.consts.end(), [&](const auto& x) { return x.variable->name == name; });
+                if(declaration != module.consts.end())
+                {
+                    if(std::find(used->begin(), used->end(), name) != used->end()) { return fail(fmt::format("'{}' is declared as itself", name)); }
+                    tell_name(name, expression.offset, declaration->variable->name_offset);
+                    consts_in_types.insert(name);
+                    mark_symbol_as_used(name);
+                    used->emplace_back(name);
+                    const auto ret = evaluate_limit(*declaration->variable->initializer, used);
+                    used->pop_back();
+                    return ret;
+                }
+                if(const auto* constant = find_symbol<ConstInfo>(name))
+                {
+                    tell_symbol(name, expression.offset);
+                    const auto* value = &skip_grouping(*constant->declaration->initializer);
+                    const auto is_negative = value->get_type() == ExpressionType::unary_expression && static_cast<const UnaryExpression*>(value)->op == TokenType::MINUS;
+                    if(is_negative) { value = &skip_grouping(*static_cast<const UnaryExpression*>(value)->right); }
+                    const auto* number = constant->type.is_float() && value->get_type() == ExpressionType::literal_expression
+                        ? std::get_if<double>(&static_cast<const LiteralExpression*>(value)->value) : nullptr;
+                    const auto decimal = number != nullptr ? decimal_from_double(is_negative ? -*number : *number) : std::nullopt;
+                    return decimal ? decimal : from_value(constant->value, constant->type);
+                }
+                return fail(fmt::format("There is no const named '{}' outside of the functions", name));
+            }
+        default:
+            break;
+        }
+        return fail("Only numbers and consts can be used here");
+    }
+
+    std::optional<Decimal>
+    evaluate_limit(const Expression& expression)
+    {
+        std::vector<std::string> used;
+        return evaluate_limit(expression, &used);
+    }
+
+    /// `#range`, `#mod` and `#fixed` after a type, together with the ones from the type
+    void
+    resolve_number_rules(TypedefInfo* info, const TypedefDeclaration& declaration)
+    {
+        const auto& type = info->type;
+        const auto& added = declaration.rules;
+        auto rules = type.rules() != nullptr ? *type.rules() : NumberRules{};
+        info->rules = rules;
+        if(added.is_empty() || type.is_error())
+        {
+            return;
+        }
+
+        const auto& first = added.step ? added.step->offset : added.modulus ? added.modulus->offset : added.range->offset;
+        if(info->is_strong == false)
+        {
+            reporter->error(first, fmt::format("'{}' needs a new type, write type {} instead of alias {}", source_from_offset(first), info->name, info->name));
+            return;
+        }
+        if(type.is_number() == false)
+        {
+            reporter->error(first, fmt::format("'{}' can only be used with numbers, but this is {}", source_from_offset(first), type.to_string()));
+            return;
+        }
+        if(added.modulus && (added.range || added.step || rules.is_empty() == false))
+        {
+            reporter->error(added.modulus->offset, "#mod can't be used together with #range or #fixed, or with a type that already has one of them");
+            return;
+        }
+
+        if(added.step)
+        {
+            if(type.is_int() == false || rules.is_empty() == false)
+            {
+                reporter->error(added.step->offset, fmt::format("#fixed needs a type of int to store the value in, without #range or #mod, but this is {}", type.to_string()));
+                return;
+            }
+            const auto step = evaluate_limit(*added.step->value);
+            if(step.has_value() == false) { return; }
+            u64 scale = 1;
+            for(int index = 0; index < std::min(step->decimals, 9); index += 1) { scale *= 10; }
+            const auto& size = step->value;
+            if(step->decimals > 9 || size.is_negative || size.magnitude == 0 || scale % size.magnitude != 0)
+            {
+                reporter->error(added.step->value->offset, fmt::format("{} can't be a step, it needs to be 1 divided by a int, like 0.01 or 0.25, with at most 9 decimals", step->to_string()));
+                return;
+            }
+            rules.storage = type.kind;
+            rules.steps = scale / size.magnitude;
+            rules.decimals = step->decimals;
+        }
+
+        // the limits are in the type that the values are stored in
+        const auto storage = rules.steps > 0 ? rules.storage : type.kind;
+        if(added.modulus)
+        {
+            const auto modulus = evaluate_limit(*added.modulus->value);
+            if(modulus.has_value() == false) { return; }
+            const auto& value = modulus->value;
+            const auto is_ok = modulus->decimals == 0 && type.is_int() && value.is_negative == false && value.magnitude > 0 && value.magnitude <= max_int(TypeKind::i32);
+            if(is_ok == false || value.magnitude - 1 > max_int(storage))
+            {
+                reporter->error
+                (
+                    added.modulus->value->offset,
+                    type.is_int() == false ? fmt::format("#mod can only be used with ints, but this is {}", type.to_string()) :
+                    is_ok ? fmt::format("{} doesn't fit in {}", value.magnitude - 1, type.to_string()) :
+                    fmt::format("{} can't be used here, #mod needs a int from 1 to {}", modulus->to_string(), max_int(TypeKind::i32))
+                );
+                return;
+            }
+            rules.modulus = value.magnitude;
+            rules.min = Integer{};
+            rules.max = Integer{value.magnitude - 1, false};
+        }
+        if(added.range)
+        {
+            const auto old = rules;
+            const auto add_limit = [&](const std::shared_ptr<Expression>& expression, std::optional<Integer>* limit, std::optional<double>* float_limit)
+            {
+                if(expression == nullptr) { return true; }
+                const auto decimal = evaluate_limit(*expression);
+                if(decimal.has_value() == false) { return false; }
+                if(type.is_float())
+                {
+                    *float_limit = decimal->to_double();
+                    if(old.is_inside(**float_limit, type.kind) && (type.kind == TypeKind::f64 || std::abs(**float_limit) <= static_cast<double>(std::numeric_limits<float>::max()))) { return true; }
+                }
+                else
+                {
+                    const auto value = rules.to_value(*decimal);
+                    if(value.has_value() == false && decimal->decimals > 0)
+                    {
+                        reporter->error(expression->offset, rules.steps == 0
+                            ? fmt::format("{} isn't a int, and the values are {}", decimal->to_string(), type.to_string())
+                            : fmt::format("{} isn't a multiple of {}", decimal->to_string(), rules.step_to_string()));
+                        return false;
+                    }
+                    *limit = value;
+                    if(value && is_in_range(*value, storage) && old.is_inside(*value)) { return true; }
+                }
+                const auto is_outside = old.has_range();
+                reporter->error(expression->offset, is_outside
+                    ? fmt::format("{} isn't in {}, which is {}", decimal->to_string(), type.to_string(), old.range_to_string())
+                    : fmt::format("{} doesn't fit in {}", decimal->to_string(), type.to_string()));
+                return false;
+            };
+            if(add_limit(added.range->min, &rules.min, &rules.float_min) == false || add_limit(added.range->max, &rules.max, &rules.float_max) == false)
+            {
+                return;
+            }
+            if((rules.min && rules.max && *rules.min > *rules.max) || (rules.float_min && rules.float_max && *rules.float_min > *rules.float_max))
+            {
+                reporter->error(added.range->offset, "There are no values in this range, the smallest one is first");
+                return;
+            }
+        }
+        // the largest ints are left out, since a value can't be outside of those
+        if(rules.has_range() && type.is_float() == false && storage != TypeKind::i64 && storage != TypeKind::u64)
+        {
+            const auto is_unsigned = type_from_kind(storage).is_unsigned();
+            if(rules.min.has_value() == false) { rules.min = is_unsigned ? Integer{} : Integer{max_int(storage) + 1, true}; }
+            if(rules.max.has_value() == false) { rules.max = Integer{max_int(storage), false}; }
+        }
+        info->rules = rules;
     }
 
     void
@@ -2349,7 +2573,11 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         context.description.type += ">";
 
         resolving->count += 1;
-        use_context(&context, [&]() { resolving->info->type = resolve_or_declare_type(declaration.type, declaration.name); });
+        use_context(&context, [&]()
+        {
+            resolving->info->type = resolve_or_declare_type(declaration.type, declaration.name);
+            resolve_number_rules(resolving->info, declaration);
+        });
         resolving->count -= 1;
         if(resolving->count == 0)
         {
@@ -4176,6 +4404,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             ) == false;
         }
         is_checking_consts = false;
+        for(const auto& name: consts_in_types) { mark_symbol_as_used(name); }
         check_defaults();
     }
 
@@ -4187,8 +4416,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto type = found_type != code->expression_types.end() ? found_type->second : Type{};
         const auto to_value = [&type](const std::optional<Integer>& value) -> std::optional<ConstantValue>
         {
-            const auto size = type.kind == TypeKind::enumeration ? type.enumeration->size : type.kind;
-            const auto is_ok = value && (type.is_int() || type.kind == TypeKind::enumeration) && is_in_range(*value, size);
+            const auto size = type.kind == TypeKind::enumeration ? type.enumeration->size : type.underlying().kind;
+            const auto* rules = type.rules();
+            if(value && rules != nullptr && rules->modulus > 0)
+            {
+                const auto rest = value->magnitude % rules->modulus;
+                return Integer{value->is_negative && rest > 0 ? rules->modulus - rest : rest, false};
+            }
+            const auto is_ok = value && (type.is_int() || type.is_fixed() || type.kind == TypeKind::enumeration) && is_in_range(*value, size);
             return is_ok ? std::optional<ConstantValue>{*value} : std::nullopt;
         };
         switch(expression.get_type())
@@ -4196,12 +4431,22 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         case ExpressionType::grouping_expression:
             return evaluate_constant(*static_cast<const GroupingExpression&>(expression).expression);
         case ExpressionType::as_expression:
-            return evaluate_constant(*static_cast<const AsExpression&>(expression).value);
+            {
+                const auto& x = static_cast<const AsExpression&>(expression);
+                const auto value = evaluate_constant(*x.value);
+                const auto* number = value ? std::get_if<Integer>(&*value) : nullptr;
+                const auto from = number != nullptr ? steps_in_one(code->expression_types.at(x.value->uid.value)) : 1;
+                const auto to = steps_in_one(type);
+                if(number == nullptr || from == to) { return value; }
+                const auto converted = convert_steps(*number, from, to);
+                return converted && is_in_range(*converted, type.underlying().kind) ? std::optional<ConstantValue>{*converted} : std::nullopt;
+            }
         case ExpressionType::literal_expression:
             {
                 const auto& value = static_cast<const LiteralExpression&>(expression).value;
                 if(const auto* boolean = std::get_if<bool>(&value)) { return *boolean; }
                 if(const auto* text = std::get_if<std::string>(&value)) { return *text; }
+                if(type.is_fixed()) { return to_value(fixed_from_literal(value, false, *type.rules())); }
                 const auto* number = std::get_if<u64>(&value);
                 return number != nullptr ? to_value(Integer{*number, false}) : std::nullopt;
             }
@@ -4224,7 +4469,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 if(x.op == TokenType::MINUS && x.right->get_type() == ExpressionType::literal_expression)
                 {
                     // the smallest int doesn't fit without the minus
-                    const auto* number = std::get_if<u64>(&static_cast<const LiteralExpression&>(*x.right).value);
+                    const auto& literal = static_cast<const LiteralExpression&>(*x.right).value;
+                    if(type.is_fixed()) { return to_value(fixed_from_literal(literal, true, *type.rules())); }
+                    const auto* number = std::get_if<u64>(&literal);
                     if(number != nullptr) { return to_value(Integer{*number, true}); }
                 }
                 const auto value = evaluate_constant(*x.right);
@@ -4257,6 +4504,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                     case TokenType::LESS_EQUAL: return lhs <= rhs;
                     case TokenType::GREATER: return lhs > rhs;
                     case TokenType::GREATER_EQUAL: return lhs >= rhs;
+                    case TokenType::STAR: case TokenType::SLASH:
+                        // the values are in steps, so the result is something else
+                        if(type.is_fixed()) { return std::nullopt; }
+                        [[fallthrough]];
                     default: return to_value(calculate(x.op, lhs, rhs));
                     }
                 }
@@ -7462,9 +7713,14 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         report_wrong_type(expression, type, expected.to_string());
         explain_similar_types(type, expected);
         explain_extended(expression, type, expected);
-        if(type.underlying() == expected.underlying())
+        if(type.is_fixed() && expected.is_float())
         {
-            reporter->note(expression.offset, fmt::format("add #as {} to convert it", expected.to_string()));
+            reporter->note(expression.offset, "divide it with 1 to get a float");
+        }
+        else if(type.underlying() == expected.underlying())
+        {
+            const auto is_exact = steps_in_one(expected) % steps_in_one(type) == 0;
+            reporter->note(expression.offset, fmt::format("add #as {} to convert it{}", expected.to_string(), is_exact ? "" : ", but decimals that don't fit are removed"));
         }
     }
 
@@ -7671,6 +7927,18 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
     }
 
+    static bool is_regular_int(const Type& type) { return type.is_int() && type.strong == nullptr; }
+
+    /// The expected type for what a value is multiplied with or divided by. For a #fixed `2` is a int, so it doesn't have to fit.
+    static Type
+    find_factor_type(const Expression& factor, const Type& other)
+    {
+        const auto* x = &skip_grouping(factor);
+        if(x->get_type() == ExpressionType::unary_expression) { x = &skip_grouping(*static_cast<const UnaryExpression*>(x)->right); }
+        const auto is_int = x->get_type() == ExpressionType::literal_expression && std::holds_alternative<u64>(static_cast<const LiteralExpression*>(x)->value);
+        return is_int && other.is_fixed() ? type_from_kind(TypeKind::i64) : other;
+    }
+
     /// Check both sides of a operator, and return their type if they agree
     Type
     check_operands(const Expression& left, TokenType op, const Offset& op_offset, const Expression& right, const std::optional<Type>& expected)
@@ -7680,7 +7948,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto is_strong_string = expected && expected->strong != nullptr && expected->kind == TypeKind::string;
         auto hint = expected && (expected->is_number() || is_strong_string || expected->kind == TypeKind::enumeration) ? expected : std::nullopt;
         // what the values are isn't the same as the result
-        if(hint && ((op == TokenType::SLASH && hint->is_float() == false) || (op == TokenType::DOT_SLASH && hint->is_int() == false))) { hint = std::nullopt; }
+        const auto is_scaling = op == TokenType::STAR || op == TokenType::SLASH;
+        if(hint && ((op == TokenType::SLASH && hint->is_float() == false && hint->is_fixed() == false) || (op == TokenType::DOT_SLASH && hint->is_int() == false))) { hint = std::nullopt; }
 
         auto left_type = Type{};
         auto right_type = Type{};
@@ -7700,12 +7969,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             || (needs_enum(left) && needs_enum(right) == false))
         {
             right_type = check(right, hint);
-            left_type = check(left, right_type);
+            left_type = check(left, op == TokenType::STAR ? find_factor_type(left, right_type) : right_type);
         }
         else
         {
             left_type = check(left, hint);
-            right_type = check(right, left_type);
+            right_type = check(right, is_scaling ? find_factor_type(right, left_type) : left_type);
         }
 
         const auto pointers = op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL
@@ -7724,6 +7993,10 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             if(left_literal == LiteralNumber::none) { add_expected_to_unnamed(right, left_type); }
             return {};
         }
+
+        // a #fixed can be multiplied with and divided by a regular int
+        if(is_scaling && left_type.is_fixed() && is_regular_int(right_type)) { return left_type; }
+        if(op == TokenType::STAR && is_regular_int(left_type) && right_type.is_fixed()) { return right_type; }
 
         if(left_type != right_type)
         {
@@ -7872,8 +8145,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 return {type.is_number(), type};
             case TokenType::SLASH:
                 if(type.is_int()) { return {true, type_from_kind(expected && expected->kind == TypeKind::f64 ? TypeKind::f64 : TypeKind::f32)}; }
+                // a #fixed is rounded, unless a float is expected
+                if(type.is_fixed()) { return {true, expected && expected->is_float() ? type_from_kind(expected->kind) : type}; }
                 return {type.is_float(), type};
-            case TokenType::DOT_SLASH: case TokenType::PERCENT:
+            case TokenType::PERCENT:
+                return {type.is_int() || type.is_fixed(), type};
+            case TokenType::DOT_SLASH:
                 return {type.is_int(), type};
             case TokenType::LESS: case TokenType::LESS_EQUAL: case TokenType::GREATER: case TokenType::GREATER_EQUAL:
                 return {type.is_number(), boolean};
@@ -7894,10 +8171,106 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->error(op_offset, fmt::format("'{}' can't be used with {}", tokentype_to_string(op), type.to_string()));
             explain_bit_operator(op, op_offset, type);
             if(op == TokenType::DOT_SLASH && type.is_float()) { reporter->note(op_offset, "it is only for ints, use '/' to divide floats"); }
+            if(op == TokenType::DOT_SLASH && type.is_fixed()) { reporter->note(op_offset, "it is only for ints, use '/' and the result is rounded"); }
             return {};
         }
 
         return result_type;
+    }
+
+    // Values in a larger calculation, only the result of it has to be in the range of a type.
+    std::unordered_set<const Expression*> parts_of_calculations;
+
+    static std::string
+    describe_range(const Type& type)
+    {
+        return fmt::format("isn't in {}, which is {}", type.to_string(), type.rules()->range_to_string());
+    }
+
+    /// If the value is known then it is checked now, otherwise it is checked when the program runs.
+    void
+    check_range(const Expression& x, const Type& type, const Offset& offset)
+    {
+        const auto* rules = type.rules();
+        if(rules == nullptr || rules->has_range() == false || parts_of_calculations.contains(&x))
+        {
+            return;
+        }
+        // it isn't stored until after this
+        const auto [stored, is_new] = code->expression_types.try_emplace(x.uid.value, type);
+        const auto constant = evaluate_constant(x);
+        if(is_new) { code->expression_types.erase(stored); }
+        const auto* number = constant ? std::get_if<Integer>(&*constant) : nullptr;
+        if(number != nullptr && rules->is_inside(*number) == false)
+        {
+            reporter->error(offset, fmt::format("{} {}", rules->value_to_string(*number), describe_range(type)));
+            return;
+        }
+        code->range_checks.insert(x.uid.value);
+    }
+
+    /// The expression is either the literal, or the minus before it
+    Type
+    check_number_literal(const Expression& x, const Literal& value, bool is_negative, const std::optional<Type>& expected)
+    {
+        const auto* whole = std::get_if<u64>(&value);
+        const auto* number = std::get_if<double>(&value);
+        const auto text = [&]()
+        {
+            const auto decimal = number != nullptr ? decimal_from_double(*number) : std::nullopt;
+            return fmt::format("{}{}", is_negative ? "-" : "", whole != nullptr ? std::to_string(*whole) : decimal ? decimal->to_string() : fmt::format("{}", *number));
+        };
+
+        if(expected && expected->is_fixed())
+        {
+            const auto& rules = *expected->rules();
+            const auto steps = fixed_from_literal(value, is_negative, rules);
+            if(steps && is_in_range(*steps, rules.storage))
+            {
+                if(rules.is_inside(*steps) == false && parts_of_calculations.contains(&x) == false)
+                {
+                    reporter->error(x.offset, fmt::format("{} {}", text(), describe_range(*expected)));
+                }
+                return *expected;
+            }
+            const auto decimal = number != nullptr ? decimal_from_double(*number) : std::optional{Decimal{}};
+            const auto is_too_large = steps || whole != nullptr || std::abs(*number) > static_cast<double>(max_int(rules.storage)) / static_cast<double>(rules.steps);
+            reporter->error
+            (
+                x.offset,
+                is_too_large ? fmt::format("{} doesn't fit in {}", text(), expected->to_string()) :
+                decimal.has_value() == false ? fmt::format("The number has too many digits to be stored exactly in {}, at most 15 is possible", expected->to_string()) :
+                fmt::format("{} isn't a multiple of {}, the smallest step in {}", text(), rules.step_to_string(), expected->to_string())
+            );
+            return *expected;
+        }
+
+        auto type = Type{};
+        if(whole != nullptr)
+        {
+            const auto errors = reporter->errors;
+            type = check_int_literal(x.offset, *whole, is_negative, expected);
+            if(reporter->errors > errors) { return type; }
+        }
+        else
+        {
+            type = expected && expected->is_float() ? *expected : type_from_kind(TypeKind::f32);
+            if(type.kind == TypeKind::f32 && *number > static_cast<double>(std::numeric_limits<float>::max()))
+            {
+                reporter->error(x.offset, "The number doesn't fit in f32");
+                return type;
+            }
+        }
+
+        const auto* rules = type.rules();
+        // values larger than what a #mod has are never needed
+        if(rules != nullptr && rules->has_range() && (parts_of_calculations.contains(&x) == false || rules->modulus > 0))
+        {
+            const auto value_as_float = (is_negative ? -1.0 : 1.0) * (whole != nullptr ? static_cast<double>(*whole) : *number);
+            const auto is_ok = type.is_float() ? rules->is_inside(value_as_float, type.kind) : rules->is_inside(Integer{*whole, is_negative});
+            if(is_ok == false) { reporter->error(x.offset, fmt::format("{} {}", text(), describe_range(type))); }
+        }
+        return type;
     }
 
     Type
@@ -7953,14 +8326,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             // a bitset without any of the values
             return *expected_type;
         }
-        if(const auto* i = std::get_if<u64>(&x.value)) { return check_int_literal(x.offset, *i, false, expected_type); }
-
-        const auto type = expected_type && expected_type->is_float() ? *expected_type : type_from_kind(TypeKind::f32);
-        if(type.kind == TypeKind::f32 && std::get<double>(x.value) > static_cast<double>(std::numeric_limits<float>::max()))
-        {
-            reporter->error(x.offset, "The number doesn't fit in f32");
-        }
-        return type;
+        return check_number_literal(x, x.value, false, expected_type);
     }
 
     Type
@@ -8138,11 +8504,17 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         return type;
     }
 
-    /// Only changes what the type is called, so the value is always the same.
+    /// Only changes what the type is called, so the value is always the same. The exception is a #fixed, where decimals could be removed.
     Type
     on_as_expression(const AsExpression& x) override
     {
         const auto target = x.type ? resolve_type(*x.type) : Type{};
+
+        if(target.is_fixed() && find_literal_number(*x.value) == LiteralNumber::has_float)
+        {
+            check_convertible(*x.value, target);
+            return target;
+        }
 
         // a function that isn't decided could return any type that can be converted
         const auto is_unnamed = skip_grouping(*x.value).get_type() == ExpressionType::unnamedcall_expression;
@@ -8170,11 +8542,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 check_not_copied(*x.value);
             }
+            if(type.is_error() == false && type != target) { check_converted(x, type, target); }
             return target;
         }
 
-        if(type.kind == TypeKind::enumeration && target.kind == type.enumeration->size)
+        if(type.kind == TypeKind::enumeration && target.underlying().kind == type.enumeration->size)
         {
+            check_converted(x, type, target);
             return target;
         }
 
@@ -8192,6 +8566,23 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->note(x.offset, "a int could be something else than the values in the enum, use a switch to find the right one");
         }
         return target;
+    }
+
+    /// Report if the value is known and it doesn't fit in the type. What isn't known is checked when the program runs.
+    void
+    check_converted(const AsExpression& x, const Type& type, const Type& target)
+    {
+        const auto from = steps_in_one(type);
+        const auto to = steps_in_one(target);
+        const auto constant = from != to ? evaluate_constant(*x.value) : std::nullopt;
+        const auto* number = constant ? std::get_if<Integer>(&*constant) : nullptr;
+        const auto converted = number != nullptr ? convert_steps(*number, from, to) : std::nullopt;
+        if(number != nullptr && (converted.has_value() == false || is_in_range(*converted, target.underlying().kind) == false))
+        {
+            reporter->error(x.offset, fmt::format("{} doesn't fit in {}", type.is_fixed() ? type.rules()->value_to_string(*number) : number->to_string(), target.to_string()));
+            return;
+        }
+        check_range(x, target, x.offset);
     }
 
     /// The part of a expression that is passed by reference in the generated code
@@ -8732,26 +9123,27 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(x.right->get_type() == ExpressionType::literal_expression)
         {
             const auto& value = static_cast<const LiteralExpression&>(*x.right).value;
-            if(const auto* i = std::get_if<u64>(&value))
+            if(std::holds_alternative<u64>(value) || std::holds_alternative<double>(value))
             {
-                const auto type = check_int_literal(x.offset, *i, true, expected_type);
+                const auto type = check_number_literal(x, value, true, expected_type);
                 code->expression_types[x.right->uid.value] = type;
                 return type;
             }
         }
 
+        parts_of_calculations.insert(&skip_grouping(*x.right));
         const auto type = check(*x.right, expected_type);
         if(type.is_error() == false && type.is_number() == false)
         {
             report_wrong_type(*x.right, type, "a number");
             return {};
         }
-        if(type.is_unsigned())
+        if(type.underlying().is_unsigned() && (type.rules() == nullptr || type.rules()->modulus == 0))
         {
             reporter->error(x.offset, fmt::format("'-' can't be used with {}, it has no negative values", type.to_string()));
             return {};
         }
-        check_constant_overflow(x, x.op, x.offset, type, {x.right.get()});
+        check_result(x, x.op, x.offset, type, {x.right.get()});
         return type;
     }
 
@@ -8778,6 +9170,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             return check_null_test(x, is_null(*x.right) ? *x.left : *x.right, is_null(*x.right) ? *x.right : *x.left);
         }
 
+        parts_of_calculations.insert(&skip_grouping(*x.left));
+        parts_of_calculations.insert(&skip_grouping(*x.right));
         const auto type = check_operands(*x.left, x.op, x.op_offset, *x.right, hint);
         if(is_equality && type.kind == TypeKind::pointer)
         {
@@ -8807,15 +9201,25 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             }
         }
         const auto ret = check_operator(x.op, x.op_offset, type, hint);
-        check_constant_overflow(x, x.op, x.op_offset, ret, {x.left.get(), x.right.get()});
+        check_result(x, x.op, x.op_offset, ret, {x.left.get(), x.right.get()});
         return ret;
+    }
+
+    void
+    check_result(const Expression& x, TokenType op, const Offset& op_offset, const Type& type, std::initializer_list<const Expression*> values)
+    {
+        const auto errors = reporter->errors;
+        check_constant_overflow(x, op, op_offset, type, values);
+        const auto is_wrapped = type.rules() != nullptr && type.rules()->modulus > 0;
+        if(reporter->errors == errors && is_wrapped == false) { check_range(x, type, x.offset); }
     }
 
     /// If everything is known while compiling, then a result that doesn't fit is a error (C++ compilers also complain about it).
     void
     check_constant_overflow(const Expression& x, TokenType op, const Offset& op_offset, const Type& type, std::initializer_list<const Expression*> values)
     {
-        if(type.is_int() == false || std::all_of(values.begin(), values.end(), [this](const Expression* value) { return evaluate_constant(*value).has_value(); }) == false)
+        const auto is_exact = op == TokenType::PLUS || op == TokenType::MINUS || op == TokenType::PERCENT;
+        if((type.is_int() || (type.is_fixed() && is_exact)) == false || std::all_of(values.begin(), values.end(), [this](const Expression* value) { return evaluate_constant(*value).has_value(); }) == false)
         {
             return;
         }
@@ -8825,7 +9229,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         if(is_new) { code->expression_types.erase(stored); }
         if(is_ok == false)
         {
-            reporter->error(op_offset, fmt::format("The result of '{}' isn't a int that fits in {}", tokentype_to_string(op), type.to_string()));
+            reporter->error(op_offset, fmt::format("The result of '{}' isn't a {} that fits in {}", tokentype_to_string(op), type.is_int() ? "int" : "number", type.to_string()));
         }
     }
 
@@ -11982,7 +12386,12 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         if(is_dividing_int == false && check_operator(op, x.target->offset, type, std::nullopt).is_error() == false)
         {
-            check_convertible(*x.value, type);
+            // the range is checked after the calculation
+            parts_of_calculations.insert(&skip_grouping(*x.value));
+            const auto is_scaled = type.is_fixed() && (op == TokenType::STAR || op == TokenType::SLASH);
+            const auto expected = is_scaled ? find_factor_type(*x.value, type) : type;
+            const auto found = check(*x.value, expected);
+            if(is_scaled == false || is_regular_int(found) == false) { convert(*x.value, found, type); }
             check_variants_are_same(*x.target);
         }
         else

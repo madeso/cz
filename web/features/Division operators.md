@@ -29,7 +29,7 @@ proc divide()
 }
 ```
 
-- `/` works for all numbers. For floats the result has the same type, and for ints it is a `float`, or a `f64` if that is what is needed: `let x: f64 = a / b;`.
+- `/` works for all numbers. For floats the result has the same type, and for ints it is a `float`, or a `f64` if that is what is needed: `let x: f64 = a / b;`. A `#fixed` is rounded, see {{<link "Types with a range.md">}}.
 - `./` only works for ints, and the result has the same type. It is rounded towards zero, so `-7 ./ 2` is `-3`, and `%` is what is left.
 - Both sides still need the same type, so `a / 1.5` is a error if `a` is a `int`.
 - They have the same precedence as `*` and `%`.

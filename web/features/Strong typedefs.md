@@ -46,7 +46,7 @@ Both examples work in the proof of concept compiler:
 
 - Literals can be used as a strong type, but a variable needs `#as`.
 - Operators work like they do for the base type, and the result is the strong type. Both sides need to have the same type: `a + 1` works but `a + b` doesn't.
-- `#as` only changes the type and never the value, so it can't convert a `f32` to a `int`. It works between all types that are declared from the same type.
+- `#as` only changes the type and never the value, so it can't convert a `f32` to a `int`. It works between all types that are declared from the same type. The exception is a `#fixed`, where `#as int` removes the decimals.
 - `#base` is what the type was declared as. With `type A = int; type B = A;` the base of `B` is `A`.
 - `#as` is done before `*` and `+` but after `-`, so `-a #as int + 1` is the same as `((-a) #as int) + 1`.
 - Conditions need a real `bool`, so a strong `bool` needs `#as bool`.
@@ -69,3 +69,6 @@ struct Dock { id: Id<Dock>; }
 - The types can be left out in the same places as for other {{<link "generic types.md">}}: `List [1, 2]`, `IntMap {(1: "a")}` and when calling a function with a `List<T>`. The exception is a static function, where `Twice.make(1, 2)` needs to be `Twice<int>.make(1, 2)`, unless the alias has exactly the same type parameters as the type.
 - The type parameters can have {{<link "traits.md">}}.
 - Like other generic types they can't be declared in functions, and they are only checked for the types they are used with.
+
+### See also
+* {{<link "Types with a range.md">}}

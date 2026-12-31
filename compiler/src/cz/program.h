@@ -83,6 +83,27 @@ struct StructDeclaration
     std::shared_ptr<const Documentation> documentation = nullptr;
 };
 
+/// `#range min...max`, `#mod modulus` and `#fixed step` after a type
+struct NumberRulesDeclaration
+{
+    struct Range
+    {
+        Offset offset;
+        std::shared_ptr<Expression> min; // both could be missing, but not at the same time
+        std::shared_ptr<Expression> max;
+    };
+    struct Value
+    {
+        Offset offset;
+        std::shared_ptr<Expression> value;
+    };
+    std::optional<Range> range;
+    std::optional<Value> modulus;
+    std::optional<Value> step;
+
+    bool is_empty() const { return range.has_value() == false && modulus.has_value() == false && step.has_value() == false; }
+};
+
 /// `type Name = type;` or `alias Name = type;`
 struct TypedefDeclaration
 {
@@ -94,6 +115,7 @@ struct TypedefDeclaration
     TypeName type;
     std::vector<TypeParameter> type_parameters = {}; // it is generic if there are any
     std::shared_ptr<const Documentation> documentation = nullptr;
+    NumberRulesDeclaration rules = {};
 };
 
 struct VariantDeclaration

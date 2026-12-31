@@ -87,9 +87,38 @@ proc typedefs()
 }
 ```
 
-`#as` only changes what the type is called and never the value. `#as #base` is what the type was declared as. See {{<link "Strong typedefs.md">}}.
+`#as` only changes what the type is called and never the value, except for `#fixed` below. `#as #base` is what the type was declared as. See {{<link "Strong typedefs.md">}}.
 
-Both can be generic:
+A `type` of a number can also have a range, wrap around or have a fixed number of decimals:
+
+```c
+type Percent = int #range 0...100; // both 0 and 100 are included
+type Hour = int #mod 24;           // 0 to 23
+type Price = int #fixed 0.01;      // stored as a int, 1.25 is 125
+
+proc numbers()
+{
+    var done: Percent = 90;
+    done = (done + 30) ./ 2; // only the result has to be in the range
+    done += 40; // stops the program if the result is more than 100
+    let wrong: Percent = 101; // error
+
+    var hour: Hour = 22;
+    hour += 3; // 1
+
+    let price: Price = 19.99;
+    let count = 3;
+    print(f"{done} {hour} {price * count} {price / 7}\n"); // 100 1 59.97 2.86
+}
+```
+
+- A value that is known is checked while compiling, and everything else when the program runs.
+- Calculations with a `#fixed` are exact, except for `*` and `/` that are rounded to the nearest step. `let ratio: f64 = a / b;` gives a float instead.
+- For a `#fixed`, `#as int` removes the decimals: `price #as int` is 19. `19 #as Price` is 19.00.
+
+See {{<link "Types with a range.md">}}.
+
+Both `type` and `alias` can be generic:
 
 ```c
 type Id<T> = int;

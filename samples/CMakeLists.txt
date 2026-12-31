@@ -48,6 +48,7 @@ add_sample(32_interfaces)
 add_sample(33_tuples)
 add_sample(34_tests)
 add_sample(36_imports)
+add_sample(37_number_types)
 
 # A library with C++ code in it, that is used from both cz and C++. The tests of it are run by sample_35_shapes-test.
 cz_add_library(sample_35_shapes 35_library/shapes IMPORT_NAME shapes DOC_DIR doc/sample_35_shapes)

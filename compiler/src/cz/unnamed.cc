@@ -32,7 +32,7 @@ is_convertible(const Type& from, LiteralNumber literal, const Type& to)
         return true;
     }
     if(literal == LiteralNumber::only_ints) { return to.is_number(); }
-    if(literal == LiteralNumber::has_float) { return to.is_float(); }
+    if(literal == LiteralNumber::has_float) { return to.is_float() || to.is_fixed(); }
     if(from.is_same_pointer(to) || from.can_decay_to(to)) { return to.is_nullable() || from.is_nullable() == false; }
     return from.strong == nullptr && from.kind == TypeKind::structure && to.kind == TypeKind::onion && to.onion->find_variant(from.structure).has_value();
 }

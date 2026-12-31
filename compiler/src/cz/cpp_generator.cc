@@ -91,6 +91,7 @@ type_name(const Type& type, DanglingPointers dangling)
     case TypeKind::u64:       return "std::uint64_t";
     case TypeKind::f32:       return "float";
     case TypeKind::f64:       return "double";
+    case TypeKind::fixed:     return type_name(type.underlying(), dangling);
     case TypeKind::boolean:   return "bool";
     case TypeKind::string:    return "std::string";
     case TypeKind::structure:
@@ -146,7 +147,7 @@ add_includes(std::string* text, std::size_t position)
     {
         includes += "#include <memory>\n";
     }
-    if((is_using("std::add_pointer_t<") || is_using("std::is_same_v<")) && is_using("#include <type_traits>\n") == false)
+    if((is_using("std::add_pointer_t<") || is_using("std::is_same_v<") || is_using("std::is_signed_v<")) && is_using("#include <type_traits>\n") == false)
     {
         includes += "#include <type_traits>\n";
     }
@@ -169,6 +170,10 @@ add_includes(std::string* text, std::size_t position)
     if(is_using("::fmt::format(") && is_using("#include <fmt/format.h>\n") == false)
     {
         includes += "#include <fmt/format.h>\n";
+    }
+    if(is_using("std::numeric_limits<") && is_using("#include <limits>\n") == false)
+    {
+        includes += "#include <limits>\n";
     }
     if(is_using("std::to_chars(") && is_using("#include <charconv>\n") == false)
     {
@@ -805,6 +810,66 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         return *signed_value == std::numeric_limits<i64>::min() ? fmt::format("({} - 1)", *signed_value + 1) : value.to_string();
     }
 
+    /// Can the result of a calculation in another type than the value be checked? This is false for the largest ints and for floats.
+    static bool
+    has_wider_type(const Type& type)
+    {
+        const auto kind = type.underlying().kind;
+        return type.is_float() == false && kind != TypeKind::i64 && kind != TypeKind::u64;
+    }
+
+    /// `left op right` for types where C++ does something else. Returns nullopt if it is the same.
+    /// If the type has a range then this could be a i64 that is outside of it, generate_range_check changes it back.
+    std::optional<std::string>
+    generate_calculation(const Type& type, const std::string& left, const Type& left_type, TokenType op, const std::string& right, const Type& right_type) const
+    {
+        const auto* rules = type.rules();
+        const auto cpp_name_space = namespace_name(name);
+        const auto is_calculated_as_i64 = rules != nullptr && rules->has_range() && has_wider_type(type);
+        if(type.is_fixed() && (op == TokenType::STAR || op == TokenType::SLASH))
+        {
+            // a int has no steps to remove
+            const auto steps = left_type.is_fixed() && right_type.is_fixed() ? rules->steps : 1;
+            return fmt::format
+            (
+                "{}::{}<{}>({}, {}, {}u)", cpp_name_space, op == TokenType::STAR ? "cz_fixed_multiply" : "cz_fixed_divide",
+                is_calculated_as_i64 ? "std::int64_t" : type_name(type), left, right, steps
+            );
+        }
+        const auto calculation = fmt::format("static_cast<std::int64_t>({}) {} static_cast<std::int64_t>({})", left, cpp_operator(op), right);
+        if(rules != nullptr && rules->modulus > 0) { return fmt::format("{}::cz_mod<{}>({}, {})", cpp_name_space, type_name(type), calculation, rules->modulus); }
+        if(is_calculated_as_i64) { return fmt::format("({})", calculation); }
+        return is_small_int(type.underlying()) ? std::optional{generate_wrap(type, left, op, right)} : std::nullopt;
+    }
+
+    /// Stops the program if the value isn't in the range of the type
+    std::string
+    generate_range_check(const Type& type, const std::string& value, const Offset& offset) const
+    {
+        const auto& rules = *type.rules();
+        const auto storage = type.underlying();
+        const auto generate_limit = [&](const std::optional<Integer>& limit, const std::optional<double>& float_limit, bool is_min) -> std::string
+        {
+            if(float_limit) { return float_literal(*float_limit, type.kind); }
+            if(type.is_float()) { return fmt::format("{}std::numeric_limits<{}>::infinity()", is_min ? "-" : "", type_name(type)); }
+            return limit ? generate_constant(*limit, storage) : fmt::format("std::numeric_limits<{}>::{}()", type_name(type), is_min ? "min" : "max");
+        };
+        const auto source = offset.source->source.substr(offset.start, offset.end - offset.start);
+        const auto message = describe_error(offset, fmt::format("'{}' isn't in {}, which is {}", source, type.to_string(), rules.range_to_string()));
+        return fmt::format
+        (
+            "{}::{}({}, {}, {}, {}{})", namespace_name(name), type.is_fixed() ? "cz_fixed_range" : "cz_range", value,
+            generate_limit(rules.min, rules.float_min, true), generate_limit(rules.max, rules.float_max, false), c_string_literal(message),
+            type.is_fixed() ? fmt::format(", {}u, {}", rules.steps, rules.decimals) : ""
+        );
+    }
+
+    std::string
+    generate_fixed_as_string(const Type& type, const std::string& value) const
+    {
+        return fmt::format("{}::cz_fixed_to_string({}, {}u, {})", namespace_name(name), value, type.rules()->steps, type.rules()->decimals);
+    }
+
     /// C++ calculates with these as int, so the result needs to be converted back
     static bool
     is_small_int(const Type& type)
@@ -1058,6 +1123,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.line("return pointer.owner_before(null) == false && null.owner_before(pointer) == false;");
             ret.end();
         }
+        generate_number_functions(&ret, linkage);
         if(out.text.find("::cz_wrap<") != std::string::npos && pointer_functions.insert("cz_wrap").second)
         {
             // C++ calculates with int for everything smaller than that
@@ -1141,6 +1207,143 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             ret.end();
         }
         return std::move(ret.text);
+    }
+
+    /// The functions for types with #range, #mod and #fixed
+    void
+    generate_number_functions(Output* to, const std::string& linkage)
+    {
+        auto& ret = *to;
+        const auto is_used = [this](const std::string& function) { return out.text.find("::" + function) != std::string::npos; };
+        const auto add = [this](const std::string& function, bool is_needed) { return is_needed && pointer_functions.insert(function).second; };
+
+        const auto has_multiply = is_used("cz_fixed_multiply<");
+        const auto has_divide = is_used("cz_fixed_divide<");
+        const auto has_convert = is_used("cz_fixed_convert<");
+        const auto has_range = is_used("cz_range(");
+        const auto has_fixed_range = is_used("cz_fixed_range(");
+        const auto has_string = is_used("cz_fixed_to_string(") || has_fixed_range;
+        if(add("cz_magnitude", has_multiply || has_divide || has_convert || has_string))
+        {
+            ret.line(fmt::format("template<typename T> {} constexpr bool cz_is_negative(T value)", linkage));
+            ret.begin();
+            ret.line("if constexpr(std::is_signed_v<T>) { return value < 0; }");
+            ret.line("else { static_cast<void>(value); return false; }");
+            ret.end();
+            ret.line(fmt::format("template<typename T> {} constexpr std::uint64_t cz_magnitude(T value)", linkage));
+            ret.begin();
+            ret.line("return cz_is_negative(value) ? std::uint64_t{0} - static_cast<std::uint64_t>(value) : static_cast<std::uint64_t>(value);");
+            ret.end();
+        }
+        if(add("cz_from_magnitude", has_multiply || has_divide || has_convert))
+        {
+            ret.line(fmt::format("template<typename T> {} constexpr T cz_from_magnitude(std::uint64_t value, bool is_negative)", linkage));
+            ret.begin();
+            ret.line("return static_cast<T>(is_negative ? std::uint64_t{0} - value : value);");
+            ret.end();
+        }
+        if(add("cz_fixed_multiply", has_multiply))
+        {
+            // the result is rounded, and nothing in it is larger than the result
+            ret.line(fmt::format("template<typename T, typename Left, typename Right> {} constexpr T cz_fixed_multiply(Left left, Right right, std::uint64_t steps)", linkage));
+            ret.begin();
+            ret.line("const auto a = cz_magnitude(left);");
+            ret.line("const auto b = cz_magnitude(right);");
+            ret.line("const auto rest = ((a % steps) * (b % steps) + steps / 2) / steps;");
+            ret.line("return cz_from_magnitude<T>(a / steps * b + (a % steps) * (b / steps) + rest, cz_is_negative(left) != cz_is_negative(right));");
+            ret.end();
+        }
+        if(add("cz_fixed_divide", has_divide))
+        {
+            // left * steps could be too large, so the last part is calculated one bit at a time
+            ret.line(fmt::format("template<typename T, typename Left, typename Right> {} constexpr T cz_fixed_divide(Left left, Right right, std::uint64_t steps)", linkage));
+            ret.begin();
+            ret.line("const auto b = cz_magnitude(right);");
+            ret.line("const auto whole = cz_magnitude(left) / b;");
+            ret.line("const auto left_rest = cz_magnitude(left) % b;");
+            ret.line("std::uint64_t result = 0;");
+            ret.line("std::uint64_t rest = 0;");
+            ret.line("const auto add = [&](std::uint64_t value)");
+            ret.begin();
+            ret.line("const auto is_next = rest >= b - value;");
+            ret.line("rest = is_next ? rest - (b - value) : rest + value;");
+            ret.line("result += is_next ? 1u : 0u;");
+            ret.indent -= 1;
+            ret.line("};");
+            ret.line("for(int bit = 31; bit >= 0; bit -= 1)");
+            ret.begin();
+            ret.line("result *= 2;");
+            ret.line("add(rest);");
+            ret.line("if((steps >> bit) % 2 == 1) { add(left_rest); }");
+            ret.end();
+            ret.line("if(rest >= b - rest) { result += 1; }");
+            ret.line("return cz_from_magnitude<T>(whole * steps + result, cz_is_negative(left) != cz_is_negative(right));");
+            ret.end();
+        }
+        if(add("cz_fixed_to_string", has_string))
+        {
+            ret.line(fmt::format("template<typename T> {} std::string cz_fixed_to_string(T value, std::uint64_t steps, int decimals)", linkage));
+            ret.begin();
+            ret.line("const auto magnitude = cz_magnitude(value);");
+            ret.line("auto text = (cz_is_negative(value) ? \"-\" : \"\") + std::to_string(magnitude / steps);");
+            ret.line("if(decimals > 0) { text += \".\"; }");
+            ret.line("auto rest = magnitude % steps;");
+            ret.line("for(int index = 0; index < decimals; index += 1)");
+            ret.begin();
+            ret.line("rest *= 10;");
+            ret.line("text += static_cast<char>('0' + rest / steps);");
+            ret.line("rest %= steps;");
+            ret.end();
+            ret.line("return text;");
+            ret.end();
+        }
+        if(add("cz_mod", is_used("cz_mod<")))
+        {
+            ret.line(fmt::format("template<typename T> {} constexpr T cz_mod(std::int64_t value, std::int64_t modulus)", linkage));
+            ret.begin();
+            ret.line("const auto rest = value % modulus;");
+            ret.line("return static_cast<T>(rest < 0 ? rest + modulus : rest);");
+            ret.end();
+        }
+        if(add("cz_outside_range", has_range || has_fixed_range || has_convert))
+        {
+            ret.line(fmt::format("[[noreturn]] {} void cz_outside_range(const std::string& message)", linkage));
+            ret.begin();
+            generate_stop(&ret, "Stopped at a value that is outside of its range", is_tests ? "message" : "message.c_str()");
+            ret.end();
+        }
+        if(add("cz_fixed_convert", has_convert))
+        {
+            // decimals that don't fit are removed
+            ret.line(fmt::format("template<typename T, typename Value> {} T cz_fixed_convert(Value value, std::uint64_t from, std::uint64_t to, const char* message)", linkage));
+            ret.begin();
+            ret.line("const auto is_negative = cz_is_negative(value);");
+            ret.line("const auto magnitude = cz_magnitude(value);");
+            ret.line("const auto max = cz_magnitude(is_negative ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max());");
+            ret.line("const auto rest = magnitude % from * to / from;");
+            ret.line("if(rest > max || magnitude / from > (max - rest) / to) { cz_outside_range(message); }");
+            ret.line("return cz_from_magnitude<T>(magnitude / from * to + rest, is_negative);");
+            ret.end();
+        }
+        if(add("cz_range", has_range))
+        {
+            // the value could be a larger type of int than the result
+            ret.line(fmt::format("template<typename Value, typename T> {} T cz_range(Value value, T min, T max, const char* message)", linkage));
+            ret.begin();
+            ret.line("if(value >= min && value <= max) { return static_cast<T>(value); }");
+            ret.line("char text[64];");
+            ret.line("const auto end = std::to_chars(text, text + sizeof(text), value).ptr;");
+            ret.line("cz_outside_range(message + (\", the value is \" + std::string{text, end}));");
+            ret.end();
+        }
+        if(add("cz_fixed_range", has_fixed_range))
+        {
+            ret.line(fmt::format("template<typename Value, typename T> {} T cz_fixed_range(Value value, T min, T max, const char* message, std::uint64_t steps, int decimals)", linkage));
+            ret.begin();
+            ret.line("if(value >= min && value <= max) { return static_cast<T>(value); }");
+            ret.line("cz_outside_range(message + (\", the value is \" + cz_fixed_to_string(value, steps, decimals)));");
+            ret.end();
+        }
     }
 
     std::string
@@ -1359,15 +1562,21 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.begin();
             const auto add_value = [&](std::string_view variable, const Expression& value)
             {
-                out.line(fmt::format("const {} {} = {};", type_name(code->expression_types.at(value.uid.value)), variable, generate(value)));
+                // a calculation could be outside of the range of the type
+                const auto type = code->expression_types.at(value.uid.value);
+                out.line(fmt::format("const {} {} = {};", type.rules() != nullptr ? "auto" : type_name(type), variable, generate(value)));
             };
             const auto op = tokentype_to_string(comparison->op);
             add_value("cz_left", *comparison->left);
             add_value("cz_right", *comparison->right);
             out.line(fmt::format("if((cz_left {} cz_right) == {})", op, expected == false));
             out.begin();
-            const auto function = fmt::format("{}::cz_assert_value", namespace_name(name));
-            fail(fmt::format(" + (\", \" + {}(cz_left) + \" {} \" + {}(cz_right))", function, op, function));
+            const auto show = [&](const std::string& variable, const Expression& value)
+            {
+                const auto type = code->expression_types.at(value.uid.value);
+                return type.is_fixed() ? generate_fixed_as_string(type, variable) : fmt::format("{}::cz_assert_value({})", namespace_name(name), variable);
+            };
+            fail(fmt::format(" + (\", \" + {} + \" {} \" + {})", show("cz_left", *comparison->left), op, show("cz_right", *comparison->right)));
             out.end();
             out.end();
         }
@@ -1386,7 +1595,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
             const auto type = code->expression_types.find(value.uid.value);
             return type != code->expression_types.end()
-                && (type->second.is_int() || type->second.is_float() || type->second.kind == TypeKind::boolean || type->second.kind == TypeKind::string);
+                && (type->second.is_int() || type->second.is_fixed() || type->second.is_float() || type->second.kind == TypeKind::boolean || type->second.kind == TypeKind::string);
         };
         return is_shown(*ret.left) && is_shown(*ret.right) ? &ret : nullptr;
     }
@@ -1617,7 +1826,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             return;
         }
         const auto type = code->expression_types.find(x.target->uid.value);
-        if(x.op != TokenType::EQUAL && type != code->expression_types.end() && is_small_int(type->second))
+        if(x.op != TokenType::EQUAL && type != code->expression_types.end() && (is_small_int(type->second) || type->second.rules() != nullptr))
         {
             // the value is evaluated first, the same as for a regular assignment
             const auto value = value_name(next_value_id++);
@@ -1625,7 +1834,17 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             out.begin();
             out.line(fmt::format("const auto {} = {};", value, generate(*x.value)));
             out.line(fmt::format("auto& {} = {};", target, generate(*x.target)));
-            out.line(fmt::format("{} = {};", target, generate_wrap(type->second, target, without_assign(x.op), value)));
+            const auto op = without_assign(x.op);
+            auto result = generate_calculation(type->second, target, type->second, op, value, code->expression_types.at(x.value->uid.value))
+                .value_or(fmt::format("{} {} {}", target, cpp_operator(op), value));
+            const auto* rules = type->second.rules();
+            if(rules != nullptr && rules->has_range() && rules->modulus == 0)
+            {
+                auto offset = x.target->offset;
+                offset.end = x.value->offset.end;
+                result = generate_range_check(type->second, result, offset);
+            }
+            out.line(fmt::format("{} = {};", target, result));
             out.end();
             return;
         }
@@ -1642,6 +1861,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         case TokenType::MINUSEQ: return TokenType::MINUS;
         case TokenType::STAREQ: return TokenType::STAR;
         case TokenType::DOT_SLASHEQ: return TokenType::DOT_SLASH;
+        case TokenType::SLASHEQ: return TokenType::SLASH;
         case TokenType::PERCENTEQ: return TokenType::PERCENT;
         default: assert(false && "unhandled operator"); return op;
         }
@@ -1817,6 +2037,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         }
 
         auto value = x.accept(this);
+        if(code->range_checks.contains(x.uid.value))
+        {
+            value = generate_range_check(code->expression_types.at(x.uid.value), value, x.offset);
+        }
         if(code->copied_arguments.contains(x.uid.value))
         {
             value = fmt::format("{}({})", type_name(code->expression_types.at(x.uid.value)), value);
@@ -2129,18 +2353,23 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             {
                 return fmt::format("({}{}::cz_is_same({}, {}))", x.op == TokenType::EQUAL_EQUAL ? "" : "!", namespace_name(name), generate(*x.left), generate(*x.right));
             }
-            if(const auto type = code->expression_types.at(x.uid.value); is_small_int(type))
+            const auto type = code->expression_types.at(x.uid.value);
+            const auto left_type = code->expression_types.at(x.left->uid.value);
+            const auto right_type = code->expression_types.at(x.right->uid.value);
+            const auto left = generate(*x.left);
+            const auto right = generate(*x.right);
+            if(type.is_number())
             {
-                return generate_wrap(type, generate(*x.left), x.op, generate(*x.right));
+                if(auto calculation = generate_calculation(type, left, left_type, x.op, right, right_type)) { return std::move(*calculation); }
             }
-            if(x.op == TokenType::SLASH && code->expression_types.at(x.left->uid.value).is_int())
+            if(x.op == TokenType::SLASH && left_type.is_float() == false)
             {
                 // a f32 has no room for all ints, so this is only rounded once
-                const auto division = fmt::format("static_cast<double>({}) / static_cast<double>({})", generate(*x.left), generate(*x.right));
-                const auto type = code->expression_types.at(x.uid.value);
+                const auto scale = left_type.is_fixed() && right_type.is_fixed() == false ? fmt::format(" / {}.0", left_type.rules()->steps) : "";
+                const auto division = fmt::format("static_cast<double>({}) / static_cast<double>({}){}", left, right, scale);
                 return type.kind == TypeKind::f64 ? fmt::format("({})", division) : fmt::format("static_cast<{}>({})", type_name(type), division);
             }
-            return fmt::format("({} {} {})", generate(*x.left), cpp_operator(x.op), generate(*x.right));
+            return fmt::format("({} {} {})", left, cpp_operator(x.op), right);
         });
     }
 
@@ -2156,8 +2385,10 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         // C++ has no negative literals, so the smallest int has to be written in another way
         if(x.op == TokenType::MINUS && x.right->get_type() == ExpressionType::literal_expression)
         {
-            const auto* value = std::get_if<u64>(&static_cast<const LiteralExpression&>(*x.right).value);
+            const auto& literal = static_cast<const LiteralExpression&>(*x.right).value;
+            const auto* value = std::get_if<u64>(&literal);
             const auto type = code->expression_types.at(x.uid.value);
+            if(type.is_fixed()) { return generate_constant(fixed_from_literal(literal, true, *type.rules()).value_or(Integer{}), type); }
             if(value != nullptr && type.is_int() && *value > max_int(type.kind))
             {
                 return fmt::format("std::numeric_limits<{}>::min()", type_name(type));
@@ -2167,7 +2398,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
                 return generate_constant(Integer{*value, true}, type);
             }
         }
-        if(const auto type = code->expression_types.at(x.uid.value); is_small_int(type))
+        const auto type = code->expression_types.at(x.uid.value);
+        if(const auto* rules = type.rules(); x.op == TokenType::MINUS && rules != nullptr && rules->has_range() && type.is_float() == false)
+        {
+            const auto value = has_wider_type(type) ? fmt::format("static_cast<std::int64_t>({})", generate(*x.right)) : generate(*x.right);
+            return rules->modulus > 0 ? fmt::format("{}::cz_mod<{}>(-{}, {})", namespace_name(name), type_name(type), value, rules->modulus) : fmt::format("(-{})", value);
+        }
+        if(is_small_int(type.underlying()))
         {
             return fmt::format("{}::cz_wrap<{}>(-{})", namespace_name(name), type_name(type), generate(*x.right));
         }
@@ -2179,12 +2416,22 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
     on_as_expression(const AsExpression& x) override
     {
         const auto& type = code->expression_types.at(x.uid.value);
-        if(code->expression_types.at(x.value->uid.value).kind == TypeKind::enumeration && type.kind != TypeKind::enumeration)
+        const auto& value_type = code->expression_types.at(x.value->uid.value);
+        auto value = generate(*x.value);
+        if(value_type.kind == TypeKind::enumeration && type.kind != TypeKind::enumeration)
         {
-            return fmt::format("static_cast<{}>({})", type_name(type), generate(*x.value));
+            value = fmt::format("static_cast<{}>({})", type_name(type), value);
         }
-        // strong typedefs only exist in the checker
-        return generate(*x.value);
+        const auto from = steps_in_one(value_type);
+        const auto to = steps_in_one(type);
+        if(from != to && type.is_number())
+        {
+            const auto source = x.offset.source->source.substr(x.offset.start, x.offset.end - x.offset.start);
+            const auto message = describe_error(x.offset, fmt::format("The value of '{}' doesn't fit in {}", source, type.to_string()));
+            return fmt::format("{}::cz_fixed_convert<{}>({}, {}u, {}u, {})", namespace_name(name), type_name(type), value, from, to, c_string_literal(message));
+        }
+        // other strong typedefs only exist in the checker
+        return value;
     }
 
     std::string
@@ -2194,6 +2441,11 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         if(const auto* s = std::get_if<std::string>(&x.value)) { return string_literal(*s); }
 
         const auto kind = code->expression_types.at(x.uid.value).kind;
+        if(kind == TypeKind::fixed)
+        {
+            const auto& type = code->expression_types.at(x.uid.value);
+            return generate_constant(fixed_from_literal(x.value, false, *type.rules()).value_or(Integer{}), type);
+        }
         if(const auto* f = std::get_if<double>(&x.value)) { return float_literal(*f, kind); }
 
         const auto i = std::get<u64>(x.value);
@@ -2579,14 +2831,17 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             const auto& value = x.values[index];
             values.emplace_back(value.value.get());
             for(const auto& size: value.format_values) { values.emplace_back(size.get()); }
-            format += fmt::format("{{{}{}}}{}", value.format.empty() ? "" : ":", value.format, escape_braces(x.texts[index + 1]));
+            // it is a string in C++, but should look like the other numbers
+            const auto is_aligned = value.format.find_first_of("<>^") != std::string::npos;
+            const auto align = value.format.empty() || is_aligned || code->expression_types.at(value.value->uid.value).is_fixed() == false ? "" : ">";
+            format += fmt::format("{{{}{}{}}}{}", value.format.empty() ? "" : ":", align, value.format, escape_braces(x.texts[index + 1]));
         }
         return generate_in_order(values, [&]()
         {
             std::vector<std::string> arguments = {c_string_literal(format)};
             for(const auto& value: x.values)
             {
-                arguments.emplace_back(generate(*value.value));
+                arguments.emplace_back(generate_formatted(*value.value));
                 for(const auto& size: value.format_values)
                 {
                     const auto& offset = size->offset;
@@ -2597,6 +2852,13 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
             }
             return fmt::format("::fmt::format({})", fmt::join(arguments, ", "));
         });
+    }
+
+    std::string
+    generate_formatted(const Expression& value)
+    {
+        const auto type = code->expression_types.at(value.uid.value);
+        return type.is_fixed() ? generate_fixed_as_string(type, generate(value)) : generate(value);
     }
 
     std::string
@@ -2619,7 +2881,7 @@ struct ModuleGenerator : ExpressionStringVisitor, StatementVoidVisitor
         {
             const auto variant = value_type.onion->find_variant(std::string{template_variant_name(code->expression_types.at(value.value->uid.value).kind)});
             const auto variant_type = type_name(type_from_struct(value_type.onion->variants[*variant]));
-            auto stored = fmt::format("{}(std::in_place_index<{}>, {}{{{}}})", type_name(value_type), *variant, variant_type, generate(*value.value));
+            auto stored = fmt::format("{}(std::in_place_index<{}>, {}{{{}}})", type_name(value_type), *variant, variant_type, generate_formatted(*value.value));
 
             std::vector<std::string> arguments = {c_string_literal(value.format)};
             for(const auto& part: value.format_values) { arguments.emplace_back(generate(*part)); }

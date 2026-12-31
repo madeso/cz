@@ -114,13 +114,13 @@
 /* Operator */ .chroma .o {  }
 /* OperatorWord */ .chroma .ow { color: var(--green) }
 /* Punctuation */ .chroma .p {  }
-/* Comment */ .chroma .c { color: var(--comment); font-style: italic }
-/* CommentHashbang */ .chroma .ch { color: var(--comment); font-style: italic }
-/* CommentMultiline */ .chroma .cm { color: var(--comment); font-style: italic }
-/* CommentSingle */ .chroma .c1 { color: var(--comment); font-style: italic }
-/* CommentSpecial */ .chroma .cs { color: var(--comment); font-style: italic }
-/* CommentPreproc */ .chroma .cp { color: var(--comment); font-style: italic }
-/* CommentPreprocFile */ .chroma .cpf { color: var(--comment); font-style: italic }
+/* Comment */ .chroma .c { color: var(--comment); font-style: normal }
+/* CommentHashbang */ .chroma .ch { color: var(--comment); font-style: normal }
+/* CommentMultiline */ .chroma .cm { color: var(--comment); font-style: normal }
+/* CommentSingle */ .chroma .c1 { color: var(--comment); font-style: normal }
+/* CommentSpecial */ .chroma .cs { color: var(--comment); font-style: normal }
+/* CommentPreproc */ .chroma .cp { color: var(--comment); font-style: normal }
+/* CommentPreprocFile */ .chroma .cpf { color: var(--comment); font-style: normal }
 /* Generic */ .chroma .g { color: var(--magenta) }
 /* GenericDeleted */ .chroma .gd { color: var(--magenta) }
 /* GenericEmph */ .chroma .ge { color: var(--magenta) }

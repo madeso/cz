@@ -56,8 +56,8 @@ constexpr Keyword keywords_in_values[] = {{"true", ""}, {"false", ""}, {"null", 
 
 constexpr std::string_view hash_keywords[] =
 {
-    "#all", "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#emit", "#extend", "#generate",
-    "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#section", "#test", "#undefined", "#values"
+    "#all", "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#emit", "#extend", "#fixed", "#generate",
+    "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#mod", "#range", "#section", "#test", "#undefined", "#values"
 };
 
 constexpr std::string_view documentation_tags[] = {"#param", "#return", "#see", "#example", "#module"};

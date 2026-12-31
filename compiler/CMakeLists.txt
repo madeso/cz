@@ -67,6 +67,10 @@ target_link_libraries(libcz
     PRIVATE cz_project_warnings
 )
 source_group("generated" FILES ${AST_SOURCE} ${AST_HEADER})
+if(MSVC)
+    # the checker has too many templates for a regular object file
+    set_source_files_properties(src/cz/checker.cc PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
 add_library(cz::libcz ALIAS libcz)
 
 

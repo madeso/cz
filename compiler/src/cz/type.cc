@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
+#include <numeric>
 #include <unordered_map>
 
 
@@ -10,13 +11,15 @@ namespace cz
 {
 
 
-Type Type::underlying() const { return {kind, structure, onion, nullptr, pointer, enumeration, function}; }
+Type Type::underlying() const { return {is_fixed() ? strong->rules.storage : kind, structure, onion, nullptr, pointer, enumeration, function}; }
 bool Type::is_interface() const { return kind == TypeKind::structure && structure->interface != nullptr; }
 bool Type::is_error() const { return kind == TypeKind::error; }
 bool Type::is_int() const { return kind == TypeKind::i8 || kind == TypeKind::i16 || kind == TypeKind::i32 || kind == TypeKind::i64 || is_unsigned(); }
 bool Type::is_unsigned() const { return kind == TypeKind::u8 || kind == TypeKind::u16 || kind == TypeKind::u32 || kind == TypeKind::u64; }
 bool Type::is_float() const { return kind == TypeKind::f32 || kind == TypeKind::f64; }
-bool Type::is_number() const { return is_int() || is_float(); }
+bool Type::is_fixed() const { return kind == TypeKind::fixed; }
+bool Type::is_number() const { return is_int() || is_float() || is_fixed(); }
+const NumberRules* Type::rules() const { return strong != nullptr && strong->rules.is_empty() == false ? &strong->rules : nullptr; }
 bool Type::is_bitset() const { return kind == TypeKind::enumeration && enumeration->is_bitset; }
 bool Type::is_passed_by_value() const { return is_number() || kind == TypeKind::boolean || kind == TypeKind::enumeration || is_view(); }
 
@@ -224,6 +227,7 @@ Type::to_string() const
     case TypeKind::u64:       return "u64";
     case TypeKind::f32:       return "f32";
     case TypeKind::f64:       return "f64";
+    case TypeKind::fixed:     assert(false && "always has a name"); return "fixed";
     case TypeKind::boolean:   return "bool";
     case TypeKind::string:    return "string";
     case TypeKind::structure:
@@ -473,8 +477,94 @@ type_from_typedef(const TypedefInfo* info)
     if(info->is_strong && ret.is_error() == false)
     {
         ret.strong = info;
+        if(info->rules.steps > 0) { ret.kind = TypeKind::fixed; }
     }
     return ret;
+}
+
+
+u64 steps_in_one(const Type& type) { return type.is_fixed() ? type.rules()->steps : 1; }
+
+
+std::optional<Integer>
+convert_steps(const Integer& value, u64 from, u64 to)
+{
+    const auto whole = calculate(TokenType::STAR, Integer{value.magnitude / from, value.is_negative}, Integer{to, false});
+    return whole ? calculate(TokenType::PLUS, *whole, Integer{value.magnitude % from * to / from, value.is_negative}) : std::nullopt;
+}
+
+
+std::optional<Integer>
+fixed_from_literal(const Literal& value, bool is_negative, const NumberRules& rules)
+{
+    const auto* whole = std::get_if<u64>(&value);
+    const auto* number = std::get_if<double>(&value);
+    const auto decimal = whole != nullptr ? std::optional{Decimal{Integer{*whole, false}}} : number != nullptr ? decimal_from_double(*number) : std::nullopt;
+    const auto steps = decimal ? rules.to_value(*decimal) : std::nullopt;
+    return steps ? std::optional{Integer{steps->magnitude, is_negative}} : std::nullopt;
+}
+
+
+bool NumberRules::has_range() const { return min || max || float_min || float_max; }
+bool NumberRules::is_empty() const { return has_range() == false && steps == 0; }
+
+
+bool
+NumberRules::is_inside(const Integer& value) const
+{
+    return (min.has_value() == false || value >= *min) && (max.has_value() == false || value <= *max);
+}
+
+
+bool
+NumberRules::is_inside(double value, TypeKind kind) const
+{
+    // the limits are rounded in the same way as the value
+    const auto round = [kind](double x) { return kind == TypeKind::f32 ? static_cast<double>(static_cast<float>(x)) : x; };
+    return (float_min.has_value() == false || round(value) >= round(*float_min)) && (float_max.has_value() == false || round(value) <= round(*float_max));
+}
+
+
+std::string
+NumberRules::range_to_string() const
+{
+    const auto to_text = [this](const std::optional<Integer>& value, const std::optional<double>& float_value) -> std::string
+    {
+        if(value) { return value_to_string(*value); }
+        const auto decimal = float_value ? decimal_from_double(*float_value) : std::nullopt;
+        return decimal ? decimal->to_string() + (decimal->decimals == 0 ? ".0" : "") : float_value ? std::to_string(*float_value) : "";
+    };
+    const auto first = to_text(min, float_min);
+    const auto last = to_text(max, float_max);
+    if(first.empty()) { return "at most " + last; }
+    return last.empty() ? "at least " + first : first + " to " + last;
+}
+
+
+std::string
+NumberRules::value_to_string(const Integer& value) const
+{
+    if(steps == 0) { return value.to_string(); }
+    auto scale = u64{1};
+    for(int index = 0; index < decimals; index += 1) { scale *= 10; }
+    auto rest = std::to_string(value.magnitude % steps * scale / steps);
+    rest.insert(0, static_cast<std::size_t>(decimals) - std::min(rest.size(), static_cast<std::size_t>(decimals)), '0');
+    return (value.is_negative ? "-" : "") + std::to_string(value.magnitude / steps) + (decimals > 0 ? "." + rest : "");
+}
+
+
+std::string NumberRules::step_to_string() const { return value_to_string(Integer{1, false}); }
+
+
+std::optional<Integer>
+NumberRules::to_value(const Decimal& value) const
+{
+    auto scale = u64{1};
+    for(int index = 0; index < value.decimals; index += 1) { scale *= 10; }
+    // everything that both can be divided by, so the steps can be multiplied without being too large
+    const auto common = std::gcd(scale, steps == 0 ? u64{1} : steps);
+    if(value.value.magnitude % (scale / common) != 0) { return std::nullopt; }
+    return calculate(TokenType::STAR, Integer{value.value.magnitude / (scale / common), value.value.is_negative}, Integer{(steps == 0 ? u64{1} : steps) / common, false});
 }
 
 

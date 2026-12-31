@@ -1246,8 +1246,41 @@ struct Parser
         auto type_parameters = parse_type_parameters();
         consume(TokenType::EQUAL, "Expected '=' after the name");
         auto type = parse_type(TypeUse::field);
+        auto rules = parse_number_rules();
         consume_semicolon(is_strong ? "type" : "alias");
-        return TypedefDeclaration{std::move(attributes), is_exported, is_strong, std::string{name.lexeme}, name.offset, std::move(type), std::move(type_parameters), std::move(documentation)};
+        return TypedefDeclaration{std::move(attributes), is_exported, is_strong, std::string{name.lexeme}, name.offset, std::move(type), std::move(type_parameters), std::move(documentation), std::move(rules)};
+    }
+
+    /// `#range 0...10`, `#mod 10` and `#fixed 0.01`, they can be in any order
+    NumberRulesDeclaration
+    parse_number_rules()
+    {
+        NumberRulesDeclaration ret;
+        const auto report_if_known = [this](const auto& known, const Offset& offset)
+        {
+            if(known) { error(offset, fmt::format("There is already a {}", offset.source->source.substr(offset.start, offset.end - offset.start))); }
+        };
+        while(match({TokenType::HASH_RANGE, TokenType::HASH_MOD, TokenType::HASH_FIXED}))
+        {
+            const auto type = previous().type;
+            const auto offset = previous_offset();
+            if(type != TokenType::HASH_RANGE)
+            {
+                auto& value = type == TokenType::HASH_MOD ? ret.modulus : ret.step;
+                report_if_known(value, offset);
+                value = NumberRulesDeclaration::Value{offset, parse_term()};
+                continue;
+            }
+
+            report_if_known(ret.range, offset);
+            auto range = NumberRulesDeclaration::Range{offset, nullptr, nullptr};
+            if(check(TokenType::ELLIPSIS) == false) { range.min = parse_term(); }
+            consume(TokenType::ELLIPSIS, "Expected '...' after the smallest value, like #range 0...10");
+            const auto is_at_end = check(TokenType::SEMICOLON) || check(TokenType::HASH_MOD) || check(TokenType::HASH_FIXED);
+            if(range.min == nullptr || is_at_end == false) { range.max = parse_term(); }
+            ret.range = std::move(range);
+        }
+        return ret;
     }
 
     VariantDeclaration

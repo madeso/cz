@@ -28,7 +28,8 @@ functionType   -> "(" ( functionTypeParameter ( "," functionTypeParameter )* )? 
 functionTypeParameter -> ( "mut" | "move" )? IDENTIFIER ":" type ;
 typeArguments  -> "<" type ( "," type )* ">" ;
 
-typedef        -> ( "type" | "alias" ) IDENTIFIER typeParameters? "=" ( type | anonymous ) ";" ;
+typedef        -> ( "type" | "alias" ) IDENTIFIER typeParameters? "=" ( type | anonymous ) numberRule* ";" ;
+numberRule     -> "#range" ( term "..." term? | "..." term ) | "#mod" term | "#fixed" term ; # only for a type, and only with numbers and consts. At most one of each
 
 function       -> ( "func" | "proc" ) IDENTIFIER typeParameters? functionRest ;
 functionRest   -> "(" parameters? ")" ( ":" ( "void" | newType ) )? functionHint* ( block | ";" ) ;

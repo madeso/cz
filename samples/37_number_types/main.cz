@@ -1,0 +1,66 @@
+from io import print;
+from convert import i64_from_f64;
+
+const full_circle = 360;
+
+type Degrees = int #range 0...full_circle; // both are included
+type Direction = int #mod full_circle; // 0 to 359
+type Volume = f32 #range 0.0...1.0;
+type Percent = u8 #range 0...100;
+type Price = int #fixed 0.01; // stored as a int
+type Discount = Price #range 0...50.5;
+
+struct Item
+{
+    name: string;
+    price: Price;
+    count: int = 1;
+    discount: Discount = 0;
+
+    func total(): Price { return this.price * this.count - this.discount #as Price; }
+}
+
+// a + b can be larger than 360, only the result is checked
+func average(a: Degrees, b b: Degrees): Degrees { return (a + b) ./ 2; }
+
+func double<T>(x: T): T { return x * 2; }
+
+#test "wrap around"
+{
+    let start: Direction = 0;
+    #check start - 1 == 359;
+    #check -(start + 90) == 270;
+}
+
+#test "no rounding errors"
+{
+    let a: Price = 0.1;
+    #check a + 0.2 == 0.3;
+    #check a / 3 == 0.03;
+    #check a * 0.25 == 0.03; // 0.025
+}
+
+proc main()
+{
+    print(f"{average(350, b: 300)}\n");
+
+    var direction: Direction = 350;
+    direction += 20;
+    print(f"{direction} {direction - 11} {direction * 359}\n");
+
+    var done: Percent = 100;
+    done = (done + 100) ./ 4; // would be too large for a u8
+    print(f"{done} {double(done)}\n");
+
+    let volume: Volume = 0.25;
+    print(f"{double(volume)}\n");
+
+    let items = (Item{name: "book", price: 19.99, count: 3, discount: 10.5}, Item{name: "pen", price: 1.5});
+    let sum = items.0.total() + items.1.total();
+    let ratio: f64 = items.0.price / items.1.price;
+    print(f"{items.0.name:<6}{items.0.total():>8}\n{items.1.name:<6}{items.1.total():>8}\nsum   {sum:>8}\n");
+    print(f"{sum / 7} {ratio:.3f} {sum #as int}\n");
+
+    let rounded = i64_from_f64(3.14159 * 100.0) #as Price / 100;
+    print(f"{rounded} {rounded #as int} {-rounded #as int} {7 #as Price}\n");
+}

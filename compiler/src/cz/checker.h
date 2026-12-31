@@ -181,6 +181,10 @@ struct CheckedCode
     std::unordered_set<u64> borrowing_pipelines; // the value still belongs to a variable
     std::unordered_set<u64> moved_placeholders; // that give the value away
 
+    /// Calculations and #as where the value is checked with NumberRules::has_range while the program runs. The values in a larger
+    /// calculation aren't checked, only the result.
+    std::unordered_set<u64> range_checks;
+
     std::unordered_map<u64, NullishTest> nullish_tests; // from the object in a nullish value
     std::unordered_set<u64> moved_nullish; // the nullish values that are given away
     std::unordered_set<u64> struct_assigns; // the `??=` that are for a struct

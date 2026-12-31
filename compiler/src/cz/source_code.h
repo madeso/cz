@@ -45,6 +45,10 @@ enum_to_source(const EnumDeclaration& x);
 std::string
 typedef_to_source(const TypedefDeclaration& x);
 
+/// ` #range 0...10`, with a space before each of them
+std::string
+number_rules_to_source(const NumberRulesDeclaration& x);
+
 std::string
 const_to_source(const ConstDeclaration& x);
 

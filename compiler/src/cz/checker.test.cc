@@ -3321,3 +3321,102 @@ TEST_CASE("checker sections and generated values", "[checker]")
         CHECK(StringEq(check_with_modules(code).errors, errors));
     }
 }
+
+
+TEST_CASE("checker number rules", "[checker]")
+{
+    const auto check = [](const std::string& body)
+    {
+        return check_errors
+        (
+            "type D = int #range 0...360; type W = int #mod 360; type P = int #fixed 0.01; type Q = int #fixed 0.001; type F = f32 #range 0.0...1.5; type S = u8 #range 10...; const big = 400;\n"
+            "func main() { let d: D = 5; let w: W = 5; let p: P = 1.5; let f: F = 1.0; let n = 2; let s: S = 20; " + body + " }"
+        );
+    };
+    const std::string ok[] =
+    {
+        "_ = (d + 400) ./ 2; _ = d + 400 > 700; _ = -(-d); _ = 360 #as D; _ = d #as int + 400; _ = s + 200;",
+        "_ = w - 359; _ = -w; _ = w * w; let x: W = 359 + 1; _ = x;",
+        "_ = p + 0.01; _ = p * n; _ = n * p; _ = p / n; _ = p * 1.25; _ = p * p; _ = p / p; _ = p % 1; _ = -p; _ = p > 1; _ = p == 1.5;",
+        "let x: f64 = p / p; let y: f32 = p / 1; let z: P = 1 / 3; _ = x + 1.0; _ = y; _ = z; _ = 1.25 #as P; _ = 1 #as P; _ = n #as P; _ = p #as Q; let i: int = p #as int; _ = i;",
+        "var x = p; x *= 2; x *= n; x *= 1.5; x /= 3; x /= n; x += 0.25; x %= 1; _ = x; var y = d; y += 400; y ./= 2; _ = y; _ = f * 2.0; _ = f\"{p:>10}{d:x}\";",
+        "type L = D #range 1...big - 100; let x: L = 1; _ = x; switch(p) { #case $ > 1: break; default: break; }",
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), std::vector<std::string>{}));
+    }
+
+    const auto wrong = [&](const std::string& body)
+    {
+        std::vector<std::string> ret;
+        for(const auto& x: check(body)) { ret.emplace_back(x.substr(x.find(' ') + 1)); }
+        return ret;
+    };
+    CHECK(StringEq(wrong("let x: D = 400; let y: D = -1; let z: D = 300 + 100; _ = big #as D; _ = x; _ = y; _ = z;"),
+        {"400 isn't in D, which is 0 to 360", "-1 isn't in D, which is 0 to 360", "400 isn't in D, which is 0 to 360", "400 isn't in D, which is 0 to 360"}));
+    CHECK(StringEq(wrong("let x: F = 1.6; let y: S = 9; _ = x; _ = y;"), {"1.6 isn't in F, which is 0.0 to 1.5", "9 isn't in S, which is 10 to 255"}));
+    CHECK(StringEq(wrong("_ = w + 360; let x: W = -1; _ = x; _ = 360 #as W;"),
+        {"360 isn't in W, which is 0 to 359", "-1 isn't in W, which is 0 to 359", "360 isn't in W, which is 0 to 359"}));
+    CHECK(StringEq(wrong("let x: P = 1.255; let y: P = 123456789012345.67; let z: P = 922337203685477580; _ = x; _ = y; _ = z;"),
+    {
+        "1.255 isn't a multiple of 0.01, the smallest step in P",
+        "The number has too many digits to be stored exactly in P, at most 15 is possible",
+        "922337203685477580 doesn't fit in P"
+    }));
+    CHECK(StringEq(wrong("_ = 922337203685477580 #as P; _ = p #as S; _ = p ./ 2; _ = n / p; let x: Q = p; _ = x;"),
+    {
+        "922337203685477580 doesn't fit in P",
+        "Can't use P as S, #as needs types that are declared from the same type", "note: the functions in the convert module can change the value to another type of number",
+        "'./' can't be used with P", "note: it is only for ints, use '/' and the result is rounded",
+        "'/' needs the same type on both sides, but found i64 and P",
+        "Expected Q but found P", "note: add #as Q to convert it"
+    }));
+    CHECK(StringEq(wrong("let x: f32 = p; let y: int = p; _ = x; _ = y; _ = f\"{p:.1f}\"; switch(p) { case 1: break; default: break; }"),
+    {
+        "Expected f32 but found P", "note: divide it with 1 to get a float",
+        "Expected i64 but found P", "note: add #as i64 to convert it, but decimals that don't fit are removed",
+        "Only the width and how it is aligned can be used to format a P, since it is a #fixed",
+        "Expected a union, enum, bool, int or string but found P", "note: other types can only be used with #case, like in #case $ == value:"
+    }));
+
+    const auto declare = [](const std::string& code)
+    {
+        std::vector<std::string> ret;
+        for(const auto& x: check_errors(code + " func main() {}")) { ret.emplace_back(x.substr(x.find(' ') + 1)); }
+        return ret;
+    };
+    CHECK(StringEq(declare("type A = f64 #range -b...b * 2; const b = 0.5; const c: A = 0.25; type G<T> = T #range 0...3; type H = int #range ...n - 1; const n = 5; struct S { a: G<int> = 2; b: G<f32>; h: H = 4; }"), {}));
+    CHECK(StringEq(declare("alias A = int #range 0...3; type B = string #range 0...3; type C = int #range 3...0; type D = u8 #range 0...300;"),
+    {
+        "'#range' needs a new type, write type A instead of alias A", "'#range' can only be used with numbers, but this is string",
+        "There are no values in this range, the smallest one is first", "300 doesn't fit in u8"
+    }));
+    CHECK(StringEq(declare("type A = u8 #mod 257; type B = int #mod 0; type C = int #mod 5 #range 0...3; type D = f32 #mod 5; type E = int #mod 3000000000;"),
+    {
+        "256 doesn't fit in u8", "0 can't be used here, #mod needs a int from 1 to 2147483647",
+        "#mod can't be used together with #range or #fixed, or with a type that already has one of them", "#mod can only be used with ints, but this is f32",
+        "3000000000 can't be used here, #mod needs a int from 1 to 2147483647"
+    }));
+    CHECK(StringEq(declare("type A = int #fixed 0.3; type B = f32 #fixed 0.1; type C = int #range 0...10; type D = C #range 5...11; type E = int #range 0.5...3; type F = int #fixed 0.1 #range 0...0.05;"),
+    {
+        "0.3 can't be a step, it needs to be 1 divided by a int, like 0.01 or 0.25, with at most 9 decimals",
+        "#fixed needs a type of int to store the value in, without #range or #mod, but this is f32",
+        "11 isn't in C, which is 0 to 10", "0.5 isn't a int, and the values are i64", "0.05 isn't a multiple of 0.1"
+    }));
+    CHECK(StringEq(declare("type A = int #range 0...x; const y = z; const z = y; type B = int #range 0...y; type C = int #range main()...3;"),
+    {
+        "There is no const named 'x' outside of the functions", "'y' is declared as itself", "Only numbers and consts can be used here", "There is no variable named 'z'"
+    }));
+
+    // the value is converted and not the number of steps
+    CHECK(StringEq(declare("type P = int #fixed 0.01; type Q = int #fixed 0.5; type D = int #range 0...2; const p: P = -1.99; const x: D = 3.99 #as P #as int #as D; const y: D = p #as int #as D; const z: D = p #as D;"
+        "const w: Q = (p #as Q) + 99999999999999999999.0;"), {"3 isn't in D, which is 0 to 2", "-1 isn't in D, which is 0 to 2", "-1 isn't in D, which is 0 to 2", "1e+20 doesn't fit in Q"}));
+
+    // the limits are used, also in other modules
+    CHECK(StringEq(check_files({{"a.cz", "export const n = 3; export const x: P = -2.5; export type P = int #fixed 0.25;"},
+        {"main.cz", "from a import #all : m; from a import n : count; const own = 2; type A = m.P #range m.x...count; type B = int #range own...; func main() { let a: A = 3.25; let b: B = 1; _ = a; _ = b; }"}}).errors,
+        {"main.cz:1:151 3.25 isn't in A, which is -2.50 to 3.00", "main.cz:1:168 1 isn't in B, which is at least 2"}));
+    CHECK(StringEq(check_files({{"main.cz", "const own = 2; type B = int #range own...; func main() { let b: B = 2; _ = b; }"}}).warnings, {}));
+}

@@ -322,7 +322,7 @@ struct ActionFinder
     find_default_value(const Type& type)
     {
         if(type.is_int()) { return "0"; }
-        if(type.is_float()) { return "0.0"; }
+        if(type.is_float() || type.is_fixed()) { return "0.0"; }
         const auto underlying = type.underlying();
         if(underlying.kind == TypeKind::boolean) { return "false"; }
         if(underlying.kind == TypeKind::string) { return "\"\""; }

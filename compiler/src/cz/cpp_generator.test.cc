@@ -1149,3 +1149,27 @@ TEST_CASE("generate sections and tags", "[generator]")
     CAPTURE(random);
     CHECK(random.find("}, &cz_std__random::set_seed, argc, argv);") != std::string::npos);
 }
+
+
+TEST_CASE("generate number rules", "[generator]")
+{
+    const auto generate_body = [](const std::string& body)
+    {
+        const auto code = "type D = int #range 0...360; type S = u8 #range 0...100; type W = u8 #mod 200; type P = int #fixed 0.01;\nfunc main() { let d: D = 5; let s: S = 5; let w: W = 5; let p: P = 1.25; let n = 2; " + body + " _ = d; _ = s; _ = w; _ = p; _ = n; }";
+        auto ret = find_file(generate({{"main.cz", code}}), "main.cpp");
+        ret = ret.substr(ret.find("n = std::int64_t{2};\n") + 21);
+        return ret.substr(0, ret.find("        static_cast<void>(d);"));
+    };
+    CHECK(generate_body("let x = (d + 1) ./ 2; _ = x;").find("x = cz_main::cz_range(((d + std::int64_t{1}) / std::int64_t{2}), std::int64_t{0}, std::int64_t{360}, \"main.cz:2:") != std::string::npos);
+    // calculated with something larger, and only the result is changed back
+    CHECK(generate_body("let x = s + s * 2; _ = x;").find("x = cz_main::cz_range((static_cast<std::int64_t>(s) + static_cast<std::int64_t>((static_cast<std::int64_t>(s) * static_cast<std::int64_t>(std::uint8_t{2})))), std::uint8_t{0}, std::uint8_t{100}, ") != std::string::npos);
+    CHECK(StringEq(generate_body("_ = s + 200 > 201;"), "        static_cast<void>(((static_cast<std::int64_t>(s) + static_cast<std::int64_t>(std::uint8_t{200})) > std::uint8_t{201}));\n"));
+    CHECK(StringEq(generate_body("_ = w * 3;"), "        static_cast<void>(cz_main::cz_mod<std::uint8_t>(static_cast<std::int64_t>(w) * static_cast<std::int64_t>(std::uint8_t{3}), 200));\n"));
+    CHECK(StringEq(generate_body("_ = p + 0.05;"), "        static_cast<void>((p + std::int64_t{5}));\n"));
+    CHECK(StringEq(generate_body("_ = p * p;"), "        static_cast<void>(cz_main::cz_fixed_multiply<std::int64_t>(p, p, 100u));\n"));
+    CHECK(generate_body("_ = p #as int;").find("cz_main::cz_fixed_convert<std::int64_t>(p, 100u, 1u, \"main.cz:2:") != std::string::npos);
+    CHECK(StringEq(generate_body("type Same = P; _ = p #as Same;"), "        static_cast<void>(p);\n"));
+    CHECK(StringEq(generate_body("_ = p / n;"), "        static_cast<void>(cz_main::cz_fixed_divide<std::int64_t>(p, n, 1u));\n"));
+    CHECK(StringEq(generate_body("let x: f64 = p / n; _ = x;"), "        [[maybe_unused]] const double x = (static_cast<double>(p) / static_cast<double>(n) / 100.0);\n        static_cast<void>(x);\n"));
+    CHECK(StringEq(generate_body("_ = f\"{p:8}\";"), "        static_cast<void>(::fmt::format(\"{:>8}\", cz_main::cz_fixed_to_string(p, 100u, 2)));\n"));
+}

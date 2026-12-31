@@ -141,6 +141,10 @@ TEST_CASE("parser statements", "[parser]")
 
 TEST_CASE("parser typedefs", "[parser]")
 {
+    CHECK(StringEq(parse("type A = int #range 0...10 #fixed 0.5; type B = A #range ...n - 1; type C = int #range -1...; type D = int #mod 5;").ast,
+        "(module (type A int (#fixed 0.5) (#range 0 10)) (type B A (#range _ (- (get n) 1))) (type C int (#range (- 1) _)) (type D int (#mod 5)))"));
+    CHECK(StringEq(parse("type A = int #range 0...3 #range 1...2; type B = int #range 3; type C = int #range ...;").errors,
+        {"main.cz:1:27 There is already a #range", "main.cz:1:62 Expected '...' after the smallest value, like #range 0...10 but found ';'", "main.cz:1:87 Expected expression but found ';'"}));
     CHECK(StringEq(parse("export type A = int; [unused] alias B = U.V; func f() { type C = struct { x: A; }; alias D = C; }").ast,
         "(module (export (type A int)) (alias [(unused)] B U.V) (func f (params) (type C (struct x:A)) (alias D C) ({})))"));
     CHECK(StringEq(parse("type A int; alias = B; type C = #auto; func f() {}").errors,

@@ -20,6 +20,8 @@ const expected = [
     ['from player/utils import clamp;', 'player/utils', 'entity.name.namespace.cz'],
     ['from player/utils import clamp;', 'import', 'keyword.control.import.cz'],
     ['from "../utils" import clamp;', 'import', 'keyword.control.import.cz'],
+    ['type Price = int #fixed 0.01 #range 0...50.25;', '#range', 'keyword.other.cz'],
+    ['type Price = int #fixed 0.01 #range 0...50.25;', '50.25', 'constant.numeric.cz'],
     ['from io import #all : console;', '#all', 'keyword.control.cz'],
     ['console.@repeat(3) {}', '@repeat', 'entity.name.function.macro.cz'],
     ['let x = 1.5;', '1.5', 'constant.numeric.cz'],
