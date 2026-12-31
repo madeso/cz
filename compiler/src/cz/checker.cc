@@ -11,6 +11,7 @@
 #include <utility>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include "cz/ast.h"
 #include "cz/cpp_names.h"
@@ -84,10 +85,19 @@ struct TraitInfo
 };
 
 
+/// Several functions with other names. The types of the arguments decide which one a call uses, so nothing is generated for it.
+struct OverloadInfo
+{
+    std::string name;
+    Offset offset;
+    const OverloadDeclaration* declaration;
+    std::vector<const FunctionInfo*> functions = {}; // also the ones that are from another overload
+};
+
 /// Functions with the same name, but with different argument names
 using FunctionSymbols = std::vector<FunctionSymbol>;
 
-using Symbol = std::variant<const StructInfo*, const UnionInfo*, const EnumInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*, const MacroDeclaration*, const ImportedAll*>; // the last is for the name in `#all : name`
+using Symbol = std::variant<const StructInfo*, const UnionInfo*, const EnumInfo*, const TypedefInfo*, const ConstInfo*, FunctionSymbols, GenericInfo*, const TraitInfo*, const MacroDeclaration*, const OverloadInfo*, const ImportedAll*>; // the last is for the name in `#all : name`
 
 struct SymbolEntry
 {
@@ -999,6 +1009,8 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
     std::vector<std::unique_ptr<GenericInfo>> generics; // declared in this module
     std::unordered_map<const FunctionDeclaration*, std::size_t> usage_from_generic_function;
     std::vector<std::unique_ptr<GenericFunction>> generic_functions; // declared in this module
+    std::vector<std::unique_ptr<OverloadInfo>> overloads; // declared in this module
+    std::map<const OverloadInfo*, OverloadInfo*> unresolved_overloads; // null if it is being resolved
     std::vector<std::unique_ptr<TraitInfo>> traits; // declared in this module
     bool is_done = false; // can't make more types
     bool is_checking_consts = false; // a const can only use the ones before it
@@ -2942,6 +2954,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 empty_argument = &skip_grouping(value);
             }
             direct_function = parameter != nullptr && parameter->is_moved == false ? &skip_grouping(value) : nullptr;
+            const auto is_checked = early_arguments.contains(value.uid.value); // to find a function in a overload
             const auto type = check(value, wanted);
             has_error = has_error || type.is_error();
             if(parameter != nullptr && parameter->is_moved)
@@ -2950,9 +2963,13 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
                 check_not_copied(value);
             }
 
-            auto early = EarlyArgument{type, {}};
-            find_known_in_value(value, {}, &early.known);
-            early_arguments.insert_or_assign(value.uid.value, std::move(early));
+            if(is_checked == false)
+            {
+                auto early = EarlyArgument{type, {}};
+                find_known_in_value(value, {}, &early.known);
+                early_arguments.insert_or_assign(value.uid.value, std::move(early));
+            }
+            else { early_arguments.at(value.uid.value).is_checked = false; }
             if(is_known == false && name != nullptr)
             {
                 const auto is_converted = wanted &&
@@ -4732,6 +4749,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             reporter->failure = old_failure;
         }
         check_cpp_names();
+        declare_overloads();
     }
 
     void
@@ -9359,6 +9377,16 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             for(const auto& function: *functions) { all.emplace_back(function.function); }
             return check_function_value(x, all, x.name);
         }
+        if(const auto* overload = find_symbol<OverloadInfo>(x.name))
+        {
+            tell_symbol(x.name, x.offset);
+            if(overload->functions.empty())
+            {
+                mark_as_dependent(x);
+                return {};
+            }
+            return check_function_value(x, overload->functions, x.name, true);
+        }
 
         if(const auto* constant = find_symbol<ConstInfo>(x.name))
         {
@@ -9414,7 +9442,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         }
         const auto* entry = find_entry(symbols, name);
         return entry != nullptr
-            ? std::holds_alternative<const ConstInfo*>(entry->symbol) == false && std::holds_alternative<FunctionSymbols>(entry->symbol) == false && std::holds_alternative<const ImportedAll*>(entry->symbol) == false
+            ? std::holds_alternative<const ConstInfo*>(entry->symbol) == false && std::holds_alternative<FunctionSymbols>(entry->symbol) == false && std::holds_alternative<const OverloadInfo*>(entry->symbol) == false && std::holds_alternative<const ImportedAll*>(entry->symbol) == false
             : find_builtin_type(name).has_value();
     }
 
@@ -10352,7 +10380,9 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto is_calling_field = member != nullptr && std::exchange(called_field, nullptr) == member;
         member = is_calling_field ? nullptr : member;
         const auto called = property == nullptr || is_calling_field ? check_called_value(x) : std::nullopt;
+        const auto* const overload = property == nullptr && called.has_value() == false ? find_called_overload(*x.callee) : nullptr;
         const auto* function = called ? (called->is_error() ? nullptr : function_from_type(*called))
+            : overload != nullptr ? select_overload(x, *overload)
             : property == nullptr ? find_callee(*x.callee, x.arguments)
             : found_member.member == nullptr ? nullptr
             : found_member.member->function != nullptr ? found_member.member->function
@@ -10368,7 +10398,7 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
             {
                 const auto is_lambda = skip_grouping(*argument.value).get_type() == ExpressionType::lambda_expression;
                 direct_function = &skip_grouping(*argument.value);
-                check(*argument.value, is_lambda ? std::optional{Type{}} : std::nullopt);
+                check(*argument.value, is_lambda || overload != nullptr ? std::optional{Type{}} : std::nullopt);
             }
             return {};
         }
@@ -10756,32 +10786,25 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
 
     /// The name of a function that is used as a value
     Type
-    check_function_value(const Expression& x, const std::vector<const FunctionInfo*>& all, const std::string& name)
+    check_function_value(const Expression& x, const std::vector<const FunctionInfo*>& all, const std::string& name, bool is_overload = false)
     {
         const auto expected = expected_type;
         const auto* wanted = expected && expected->kind == TypeKind::function ? expected->function : nullptr;
-        const auto is_wanted = [wanted](const FunctionInfo* function)
-        {
-            return wanted != nullptr && std::equal
-            (
-                wanted->parameters.begin(), wanted->parameters.end(), function->parameters.begin(), function->parameters.end(),
-                [](const FunctionTypeInfo::Parameter& lhs, const ParameterInfo& rhs) { return lhs.type.is_error() || (lhs.type == rhs.type && lhs.is_mutable == rhs.is_mutable && lhs.is_moved == rhs.is_moved); }
-            );
-        };
+        const auto is_wanted = [this, wanted](const FunctionInfo* function) { return wanted != nullptr && has_parameters(*function, *wanted); };
         const auto* function = all[0];
         if(all.size() > 1)
         {
             const auto count = std::count_if(all.begin(), all.end(), is_wanted);
             if(count != 1)
             {
-                reporter->error(x.offset, fmt::format("There are {} functions named '{}' that could be used here, write a function that calls the right one", count == 0 ? static_cast<std::ptrdiff_t>(all.size()) : count, name));
+                reporter->error(x.offset, fmt::format("There are {} functions {} '{}' that could be used here, write a function that calls the right one", count == 0 ? static_cast<std::ptrdiff_t>(all.size()) : count, is_overload ? "in" : "named", name));
                 return {};
             }
             function = *std::find_if(all.begin(), all.end(), is_wanted);
         }
         if(root_function == nullptr || root_function->declaration != function->declaration) { mark_function_as_used(function); }
 
-        tell_name(x.get_type() == ExpressionType::variable_expression ? name : function->declaration->name, x.offset, function->declaration->offset, x.get_type() == ExpressionType::getproperty_expression);
+        if(is_overload == false) { tell_name(x.get_type() == ExpressionType::variable_expression ? name : function->declaration->name, x.offset, function->declaration->offset, x.get_type() == ExpressionType::getproperty_expression); }
         if(generic_state->generic_functions.contains(function))
         {
             reporter->error(x.offset, fmt::format("'{}' is generic, so it can't be used as a value. Write a function that calls it, like [](a) => {}(a)", name, name));
@@ -11428,6 +11451,663 @@ struct ModuleChecker : ExpressionTypeVisitor, StatementVoidVisitor
         const auto is_calling_itself = root_function != nullptr && function->declaration == root_function->declaration;
         if(is_calling_itself == false) { mark_function_as_used(function); }
         return function;
+    }
+
+
+    // --------------------------------------------------------------------------------------------
+    // overloads
+
+    /// All functions and imports are declared before this
+    void
+    declare_overloads()
+    {
+        for(const auto& x: module.overloads)
+        {
+            overloads.emplace_back(std::make_unique<OverloadInfo>(OverloadInfo{x.name, x.offset, &x}));
+            auto* const info = overloads.back().get();
+            unresolved_overloads.insert({info, info});
+            const OverloadInfo* symbol = info;
+            declare_symbol("overload", x.name, x.offset, symbol, x.is_exported, check_attributes(x.attributes));
+        }
+        for(const auto& x: overloads) { resolve_overload(x.get()); }
+    }
+
+    void
+    resolve_overload(const OverloadInfo* overload)
+    {
+        const auto found = unresolved_overloads.find(overload);
+        if(found == unresolved_overloads.end() || found->second == nullptr) { return; }
+        auto* const info = std::exchange(found->second, nullptr);
+        const auto& declaration = *info->declaration;
+        if(declaration.functions.empty())
+        {
+            reporter->error(declaration.offset, "A overload needs at least one function");
+        }
+
+        std::set<std::string> names;
+        for(const auto& x: declaration.functions)
+        {
+            tell_symbol(x.name, x.offset);
+            if(names.insert(x.name).second == false)
+            {
+                reporter->error(x.offset, fmt::format("'{}' is already in '{}'", x.name, info->name));
+                continue;
+            }
+            if(const auto* functions = find_function_symbols(x.name))
+            {
+                for(const auto& function: *functions)
+                {
+                    mark_function_as_used(function.function);
+                    add_to_overload(info, function.function, x);
+                }
+                continue;
+            }
+            if(const auto* other = find_symbol<OverloadInfo>(x.name))
+            {
+                if(const auto unresolved = unresolved_overloads.find(other); unresolved != unresolved_overloads.end() && unresolved->second == nullptr)
+                {
+                    reporter->error(x.offset, fmt::format("'{}' can't contain itself", other->name));
+                    continue;
+                }
+                resolve_overload(other);
+                for(const auto* function: other->functions) { add_to_overload(info, function, x); }
+                continue;
+            }
+            tell_unknown(UnknownName::Kind::value, x.name, x.offset);
+            const auto is_known = symbols.contains(x.name) || find_builtin_type(x.name);
+            reporter->error(x.offset, is_known ? fmt::format("'{}' isn't a function", x.name) : fmt::format("There is no function named '{}'", x.name));
+        }
+        unresolved_overloads.erase(overload);
+    }
+
+    void
+    add_to_overload(OverloadInfo* info, const FunctionInfo* function, const OverloadDeclaration::Function& x)
+    {
+        // it could be in more than one of the overloads in this one
+        if(std::find(info->functions.begin(), info->functions.end(), function) != info->functions.end()) { return; }
+
+        const auto& declaration = *function->declaration;
+        if(info->declaration->kind == FunctionKind::func && declaration.kind == FunctionKind::proc)
+        {
+            reporter->error(x.offset, fmt::format("'{}' is a proc, so it can't be in a func overload", declaration.name));
+            reporter->note(info->offset, "use #overload proc to have both funcs and procs");
+            return;
+        }
+        const auto same = std::find_if(info->functions.begin(), info->functions.end(), [&](const FunctionInfo* other) { return has_same_arguments(*function, *other); });
+        if(same != info->functions.end())
+        {
+            reporter->error(x.offset, fmt::format("'{}' has the same arguments as '{}', so it isn't possible to know which one to call", declaration.name, (*same)->declaration->name));
+            reporter->note((*same)->declaration->offset, fmt::format("there is '{}'", function_to_source(*(*same)->declaration)));
+            reporter->note(declaration.offset, fmt::format("there is '{}'", function_to_source(declaration)));
+            return;
+        }
+        info->functions.emplace_back(function);
+    }
+
+    /// Would all calls that fit one of them also fit the other?
+    bool
+    has_same_arguments(const FunctionInfo& lhs, const FunctionInfo& rhs) const
+    {
+        if(generic_state->generic_functions.contains(&lhs) || generic_state->generic_functions.contains(&rhs)) { return false; }
+        return std::equal
+        (
+            lhs.parameters.begin(), lhs.parameters.end(), rhs.parameters.begin(), rhs.parameters.end(), [](const ParameterInfo& x, const ParameterInfo& y)
+            {
+                return x.argument_name == y.argument_name && x.is_mutable == y.is_mutable && x.type.is_error() == false && x.type == y.type;
+            }
+        );
+    }
+
+    /// Is it a function with these parameters? A error in the wanted type could be anything.
+    bool
+    has_parameters(const FunctionInfo& function, const FunctionTypeInfo& wanted) const
+    {
+        return generic_state->generic_functions.contains(&function) == false && std::equal
+        (
+            wanted.parameters.begin(), wanted.parameters.end(), function.parameters.begin(), function.parameters.end(), [](const FunctionTypeInfo::Parameter& x, const ParameterInfo& y)
+            {
+                return x.type.is_error() || (x.type == y.type && x.is_mutable == y.is_mutable && x.is_moved == y.is_moved);
+            }
+        );
+    }
+
+    /// Returns null if it is something else
+    const OverloadInfo*
+    find_called_overload(const Expression& callee)
+    {
+        if(callee.get_type() != ExpressionType::variable_expression) { return nullptr; }
+        const auto& name = static_cast<const VariableExpression&>(callee).name;
+        return find_local_or_hidden(name) == nullptr ? find_symbol<OverloadInfo>(name) : nullptr;
+    }
+
+    /// How well a argument fits a parameter, less is better
+    struct ArgumentMatch
+    {
+        int conversion; // 0 if it is the exact type
+        int generic; // 0 if there are no type parameters in it, and most if it could be any type
+        int name; // 1 if the parameter has a name that isn't written, since the value is from a pipeline
+
+        auto operator<=>(const ArgumentMatch&) const = default;
+    };
+
+    /// A function in a overload that might be the one to call
+    struct Candidate
+    {
+        const FunctionInfo* function;
+        GenericFunction* generic; // null if it isn't generic
+        TypeArguments known; // the types that are found so far
+        std::map<std::size_t, ArgumentMatch> matches; // from the index of the argument
+    };
+
+    /// `f"{a}"` can be any type of string, but what is in it has to be checked in order
+    static bool
+    is_formatted_string(const Expression& value, const Type& type)
+    {
+        return skip_grouping(value).get_type() == ExpressionType::format_expression && type == type_from_kind(TypeKind::string);
+    }
+
+    /// Can the value be used as the type? A value that isn't checked has no type, and then it depends on what it is used as.
+    std::optional<int>
+    find_conversion(const Expression& value, const std::optional<Type>& type, const Type& wanted)
+    {
+        if(wanted.is_error() || (type && type->is_error())) { return 0; }
+        if(type.has_value() == false) { return find_conversion_from_context(skip_grouping(value), wanted); }
+        if(*type == wanted) { return 0; }
+        if(is_formatted_string(value, *type) && wanted.kind == TypeKind::string) { return 1; }
+        if(type->kind == TypeKind::structure && type->strong == nullptr && wanted.kind == TypeKind::onion)
+        {
+            return wanted.onion->find_variant(type->structure) ? std::optional{2} : std::nullopt;
+        }
+        if(type->is_same_pointer(wanted) || type->can_decay_to(wanted))
+        {
+            // the last could be a error, but it is easier to understand if the function is found
+            return type->is_nullable() == false || wanted.is_nullable() || is_not_null(value) ? 1 : 3;
+        }
+        if(type->kind == TypeKind::pointer && wanted.kind == TypeKind::pointer && type->strong == nullptr && wanted.strong == nullptr)
+        {
+            const auto& from = type->pointer->type;
+            const auto& to = wanted.pointer->type;
+            const auto is_possible = to.is_interface() && from.kind == TypeKind::structure && from.is_interface() == false && (type->pointer->is_owning || wanted.pointer->is_owning == false);
+            if(is_possible && find_trait_problems(from, find_trait_of_interface(*to.structure), value.offset).empty()) { return 2; }
+        }
+        return std::nullopt;
+    }
+
+    /// Does the type of the value depend on what it is used as? Then it can't be checked before the function is known.
+    bool
+    depends_on_context(const Expression& expression) const
+    {
+        const auto& x = skip_grouping(expression);
+        if(find_literal_number(x) != LiteralNumber::none || needs_enum(x)) { return true; }
+        switch(x.get_type())
+        {
+        case ExpressionType::literal_expression:
+        case ExpressionType::null_expression:
+        case ExpressionType::undefined_expression:
+        case ExpressionType::lambda_expression:
+            return true;
+        case ExpressionType::structliteral_expression:
+            {
+                const auto& literal = static_cast<const StructLiteralExpression&>(x);
+                if(literal.type && literal.type->kind == TypeNameKind::tuple)
+                {
+                    return std::all_of(literal.fields.begin(), literal.fields.end(), [this](const auto& field) { return depends_on_context(*field.value); });
+                }
+                return literal.type.has_value() == false || literal.type->kind == TypeNameKind::variant;
+            }
+        case ExpressionType::variable_expression:
+            return find_named_functions(x).size() > 1;
+        default:
+            return false;
+        }
+    }
+
+    /// The functions that a name could be, empty if it is something else
+    std::vector<const FunctionInfo*>
+    find_named_functions(const Expression& x) const
+    {
+        const auto& name = static_cast<const VariableExpression&>(x).name;
+        const auto* entry = find_local_or_hidden(name) == nullptr && local_types.contains(name) == false ? find_entry(symbols, name) : nullptr;
+        if(entry == nullptr) { return {}; }
+        if(const auto* const* overload = std::get_if<const OverloadInfo*>(&entry->symbol)) { return (*overload)->functions; }
+        std::vector<const FunctionInfo*> ret;
+        if(const auto* functions = std::get_if<FunctionSymbols>(&entry->symbol))
+        {
+            for(const auto& function: *functions) { ret.emplace_back(function.function); }
+        }
+        return ret;
+    }
+
+    std::optional<int>
+    find_conversion_from_context(const Expression& x, const Type& wanted)
+    {
+        const auto if_ok = [](bool is_ok) { return is_ok ? std::optional{0} : std::nullopt; };
+        if(const auto number = find_literal_number(x); number != LiteralNumber::none)
+        {
+            const auto is_regular = wanted.strong == nullptr;
+            if(number == LiteralNumber::only_ints && wanted.is_int()) { return is_regular && wanted.kind == TypeKind::i64 ? 0 : 1; }
+            const auto float_conversion = number == LiteralNumber::only_ints ? 2 : 0;
+            if(wanted.is_float()) { return float_conversion + (is_regular && wanted.kind == TypeKind::f32 ? 0 : 1); }
+            if(wanted.is_fixed()) { return float_conversion + 1; }
+            const auto is_zero = x.get_type() == ExpressionType::literal_expression && static_cast<const LiteralExpression&>(x).value == Literal{u64{0}};
+            return wanted.is_bitset() && is_zero ? std::optional{3} : std::nullopt;
+        }
+        if(needs_enum(x)) { return if_ok(wanted.kind == TypeKind::enumeration && has_enum_values(x, *wanted.enumeration)); }
+
+        switch(x.get_type())
+        {
+        case ExpressionType::literal_expression:
+            {
+                const auto kind = std::holds_alternative<bool>(static_cast<const LiteralExpression&>(x).value) ? TypeKind::boolean : TypeKind::string;
+                return wanted.kind != kind ? std::nullopt : std::optional{wanted.strong == nullptr ? 0 : 1};
+            }
+        case ExpressionType::null_expression: return if_ok(wanted.is_nullable());
+        case ExpressionType::undefined_expression: return if_ok(wanted.can_be_undefined());
+        case ExpressionType::lambda_expression:
+            {
+                const auto& parameters = static_cast<const LambdaExpression&>(x).function->parameters;
+                return if_ok(wanted.kind == TypeKind::function && std::equal
+                (
+                    parameters.begin(), parameters.end(), wanted.function->parameters.begin(), wanted.function->parameters.end(),
+                    [this](const ParameterDeclaration& parameter, const FunctionTypeInfo::Parameter& other)
+                    {
+                        const auto is_written = parameter.type.kind == TypeNameKind::named;
+                        return parameter.is_mutable == other.is_mutable && parameter.is_moved == other.is_moved && (is_written == false || resolve_type(parameter.type) == other.type);
+                    }
+                ));
+            }
+        case ExpressionType::variable_expression:
+            {
+                const auto functions = find_named_functions(x);
+                return if_ok(wanted.kind == TypeKind::function && std::any_of(functions.begin(), functions.end(), [&](const FunctionInfo* function) { return has_parameters(*function, *wanted.function); }));
+            }
+        case ExpressionType::structliteral_expression: return find_conversion_of_literal(static_cast<const StructLiteralExpression&>(x), wanted);
+        default: return std::nullopt;
+        }
+    }
+
+    std::optional<int>
+    find_conversion_of_literal(const StructLiteralExpression& x, const Type& wanted)
+    {
+        if(x.type && x.type->kind == TypeNameKind::variant)
+        {
+            return wanted.kind == TypeKind::onion && wanted.onion->find_variant(x.type->name) ? std::optional{0} : std::nullopt;
+        }
+        const auto* structure = wanted.kind == TypeKind::structure && wanted.structure->kind == StructKind::regular ? wanted.structure : nullptr;
+        if(structure == nullptr || structure->is_tuple != x.type.has_value()) { return std::nullopt; }
+        if(structure->is_tuple)
+        {
+            if(structure->fields.size() != x.fields.size()) { return std::nullopt; }
+            auto ret = 0;
+            for(std::size_t index = 0; index < x.fields.size(); index += 1)
+            {
+                const auto conversion = find_conversion(*x.fields[index].value, std::nullopt, structure->fields[index].type);
+                if(conversion.has_value() == false) { return std::nullopt; }
+                ret = std::max(ret, *conversion);
+            }
+            return ret;
+        }
+
+        std::set<std::string> names;
+        for(const auto& field: x.fields)
+        {
+            if(structure->find_path(field.name).empty()) { return std::nullopt; }
+            names.insert(field.name);
+        }
+        const auto is_complete = x.spread != nullptr || std::all_of(structure->fields.begin(), structure->fields.end(), [&names](const FieldInfo& field)
+        {
+            return field.is_embedded || field.has_default() || names.contains(field.name);
+        });
+        return is_complete ? std::optional{0} : std::nullopt;
+    }
+
+    /// All names in something where needs_enum is true
+    static bool
+    has_enum_values(const Expression& expression, const EnumInfo& enumeration)
+    {
+        const auto& x = skip_grouping(expression);
+        switch(x.get_type())
+        {
+        case ExpressionType::variantname_expression: return enumeration.find_value(static_cast<const VariantNameExpression&>(x).name) != nullptr;
+        case ExpressionType::unary_expression: return enumeration.is_bitset && has_enum_values(*static_cast<const UnaryExpression&>(x).right, enumeration);
+        case ExpressionType::binary_expression:
+            return enumeration.is_bitset && has_enum_values(*static_cast<const BinaryExpression&>(x).left, enumeration) && has_enum_values(*static_cast<const BinaryExpression&>(x).right, enumeration);
+        default: return false;
+        }
+    }
+
+    /// The type of a literal if nothing else decides it
+    static std::optional<Type>
+    find_type_of_literal(const Expression& expression)
+    {
+        const auto& x = skip_grouping(expression);
+        const auto number = find_literal_number(x);
+        if(number != LiteralNumber::none) { return type_from_kind(number == LiteralNumber::only_ints ? TypeKind::i64 : TypeKind::f32); }
+        if(x.get_type() != ExpressionType::literal_expression) { return std::nullopt; }
+        return type_from_kind(std::holds_alternative<bool>(static_cast<const LiteralExpression&>(x).value) ? TypeKind::boolean : TypeKind::string);
+    }
+
+    /// Returns nullopt if it can't be used as the argument. The literals only decide a type if it is the last time, since nothing else did.
+    std::optional<ArgumentMatch>
+    match_argument(Candidate* candidate, std::size_t index, const Argument& argument, const std::optional<Type>& type, const Offset& offset, bool is_last)
+    {
+        const auto& value = *argument.value;
+        const auto& declaration = *candidate->function->declaration;
+        const auto& parameter = declaration.parameters[index];
+        auto ret = ArgumentMatch{0, 0, argument.is_implicit && parameter.argument_name.empty() == false ? 1 : 0};
+        const auto use = [&](const Type& wanted) -> std::optional<ArgumentMatch>
+        {
+            const auto conversion = find_conversion(value, type, wanted);
+            if(conversion.has_value() == false) { return std::nullopt; }
+            ret.conversion = *conversion;
+            return ret;
+        };
+        if(candidate->generic == nullptr) { return use(candidate->function->parameters[index].type); }
+
+        auto& owner = *candidate->generic->checker;
+        const auto& parameters = declaration.type_parameters;
+        const auto& name = parameter.type;
+        if(is_using_unknown(parameters, name, {}))
+        {
+            const auto type_parameter = std::find_if(parameters.begin(), parameters.end(), [&name](const TypeParameter& x) { return x.name == name.name; });
+            const auto is_any = name.kind == TypeNameKind::named && name.scope.empty() && name.arguments.empty() && name.pointers.empty() && type_parameter != parameters.end();
+            ret.generic = is_any == false ? 1 : type_parameter->traits.empty() ? 3 : 2;
+            if(type)
+            {
+                if(type->is_error()) { return ret; }
+                TypeArguments found;
+                owner.find_type_arguments(parameters, name, *type, &found);
+                if(is_using_unknown(parameters, name, found)) { return std::nullopt; }
+                const auto is_same = std::all_of(found.begin(), found.end(), [candidate](const auto& x)
+                {
+                    const auto known = candidate->known.find(x.first);
+                    return known == candidate->known.end() || known->second == x.second;
+                });
+                // for `T` it could still be converted
+                if(is_any == false && is_same == false) { return std::nullopt; }
+                candidate->known.insert(found.begin(), found.end());
+            }
+            else if(is_using_unknown(parameters, name, candidate->known))
+            {
+                const auto& x = skip_grouping(value);
+                const auto literal = find_type_of_literal(x);
+                const auto has_type = literal.has_value() || (x.get_type() == ExpressionType::lambda_expression && ret.generic == 3);
+                if(is_any && is_last && literal) { candidate->known.insert({name.name, *literal}); }
+                const auto is_lambda = x.get_type() == ExpressionType::lambda_expression && name.kind == TypeNameKind::function
+                    && name.function->parameters.size() == static_cast<const LambdaExpression&>(x).function->parameters.size();
+                const auto is_null = x.get_type() == ExpressionType::null_expression && name.pointers.empty() == false;
+                return (is_any && has_type) || is_lambda || is_null ? std::optional{ret} : std::nullopt;
+            }
+        }
+        return use(owner.resolve_parameter_type(declaration.name, name, candidate->known, offset));
+    }
+
+    /// Do the types that are found so far have the traits that they need?
+    bool
+    has_needed_traits(const Candidate& candidate, const Offset& offset)
+    {
+        if(candidate.generic == nullptr) { return true; }
+        const auto& parameters = candidate.function->declaration->type_parameters;
+        return std::all_of(parameters.begin(), parameters.end(), [&](const TypeParameter& parameter)
+        {
+            const auto type = candidate.known.find(parameter.name);
+            return type == candidate.known.end() || std::all_of(parameter.traits.begin(), parameter.traits.end(), [&](const TypeName& name)
+            {
+                const auto trait = candidate.generic->checker->resolve_trait(name, parameters, candidate.known, offset);
+                return trait.has_value() == false || find_trait_problems(type->second, *trait, offset).empty();
+            });
+        });
+    }
+
+    /// Is it better for at least one argument, and never worse?
+    static bool
+    is_better(const Candidate& lhs, const Candidate& rhs)
+    {
+        auto ret = false;
+        for(const auto& [index, match]: lhs.matches)
+        {
+            const auto& other = rhs.matches.at(index);
+            if(other < match) { return false; }
+            ret = ret || match < other;
+        }
+        return ret;
+    }
+
+    /// The type of the parameter if it is the same in all of the functions, then it can be used when the argument is checked
+    std::optional<Type>
+    find_common_type(const std::vector<Candidate>& candidates, std::size_t index)
+    {
+        std::optional<Type> ret;
+        for(const auto& x: candidates)
+        {
+            if(x.generic != nullptr || x.function->parameters[index].is_moved != candidates[0].function->declaration->parameters[index].is_moved) { return std::nullopt; }
+            const auto& type = x.function->parameters[index].type;
+            if(ret && *ret != type) { return std::nullopt; }
+            ret = type;
+        }
+        return ret;
+    }
+
+    /// A struct or function that isn't checked in order can't change what the arguments after it use
+    bool
+    is_changing_others(const Expression& expression) const
+    {
+        const auto& x = skip_grouping(expression);
+        if(x.get_type() == ExpressionType::lambda_expression)
+        {
+            const auto& captures = static_cast<const LambdaExpression&>(x).captures;
+            return std::any_of(captures.begin(), captures.end(), [this](const Capture& capture) { return capture.value != nullptr && is_changing_others(*capture.value); });
+        }
+        if(x.get_type() != ExpressionType::structliteral_expression) { return has_word(source_of(x), "move") || has_word(source_of(x), "mut"); }
+        const auto& literal = static_cast<const StructLiteralExpression&>(x);
+        return (literal.spread != nullptr && is_changing_others(*literal.spread)) || std::any_of(literal.fields.begin(), literal.fields.end(), [this](const auto& field) { return is_changing_others(*field.value); });
+    }
+
+    static bool
+    has_word(const std::string& text, std::string_view word)
+    {
+        const auto is_in_name = [&text](std::size_t index) { return index < text.size() && (std::isalnum(static_cast<unsigned char>(text[index])) != 0 || text[index] == '_'); };
+        for(auto index = text.find(word); index != std::string::npos; index = text.find(word, index + 1))
+        {
+            const auto is_start = index == 0 || is_in_name(index - 1) == false;
+            if(is_start && is_in_name(index + word.size()) == false) { return true; }
+        }
+        return false;
+    }
+
+    /// Find the function to call from the types of the arguments. Everything that has a type of its own is checked here, so check only returns
+    /// what was found. Returns null and reports a error if it isn't known.
+    const FunctionInfo*
+    select_overload(const CallExpression& x, const OverloadInfo& overload)
+    {
+        const auto& name = static_cast<const VariableExpression&>(*x.callee).name;
+        tell_symbol(name, x.callee->offset);
+        if(auto* listener = find_listener())
+        {
+            std::vector<const FunctionDeclaration*> declarations;
+            for(const auto* function: overload.functions) { declarations.emplace_back(function->declaration); }
+            listener->on_call(x.callee->offset, declarations);
+        }
+        if(overload.functions.empty())
+        {
+            // that is already reported
+            mark_as_dependent(x);
+            return nullptr;
+        }
+
+        const auto explain = [&](const std::vector<Candidate>& candidates)
+        {
+            constexpr std::size_t max_notes = 6;
+            for(std::size_t index = 0; index < std::min(candidates.size(), max_notes); index += 1)
+            {
+                const auto& declaration = *candidates[index].function->declaration;
+                reporter->note(declaration.offset, fmt::format("there is '{}'", function_to_source(declaration)));
+            }
+            if(candidates.size() > max_notes) { reporter->note(overload.offset, fmt::format("and {} more", candidates.size() - max_notes)); }
+        };
+        std::vector<Candidate> all;
+        std::vector<Candidate> candidates; // with the right names
+        for(const auto* function: overload.functions)
+        {
+            const auto generic = generic_state->generic_functions.find(function);
+            all.emplace_back(Candidate{function, generic != generic_state->generic_functions.end() ? generic->second : nullptr, {}, {}});
+            const auto& parameters = function->declaration->parameters;
+            const auto is_match = std::equal(x.arguments.begin(), x.arguments.end(), parameters.begin(), parameters.end(), [](const Argument& argument, const ParameterDeclaration& parameter)
+            {
+                return argument.is_implicit || (argument.name ? argument.name->name : "") == parameter.argument_name;
+            });
+            if(is_match) { candidates.emplace_back(all.back()); }
+        }
+        if(candidates.empty())
+        {
+            // with only one the errors for the arguments are easier to understand
+            if(all.size() == 1) { return all[0].function; }
+            reporter->error(x.callee->offset, fmt::format("There is no function '{}' in the overload", call_to_string(name, x.arguments)));
+            explain(all);
+            return nullptr;
+        }
+        const auto has_same_mut = [&x](const Candidate& candidate)
+        {
+            const auto& parameters = candidate.function->declaration->parameters;
+            return std::equal(x.arguments.begin(), x.arguments.end(), parameters.begin(), parameters.end(), [](const Argument& argument, const ParameterDeclaration& parameter) { return argument.mut.has_value() == parameter.is_mutable; });
+        };
+        if(std::any_of(candidates.begin(), candidates.end(), has_same_mut))
+        {
+            std::erase_if(candidates, [&](const Candidate& candidate) { return has_same_mut(candidate) == false; });
+        }
+
+        const auto with_names = candidates;
+        std::vector<std::optional<Type>> types(x.arguments.size());
+        auto has_error = false;
+        const auto keep_matching = [&](std::size_t index, bool is_last = false)
+        {
+            std::erase_if(candidates, [&](Candidate& candidate)
+            {
+                const auto match = match_argument(&candidate, index, x.arguments[index], types[index], x.offset, is_last);
+                if(match) { candidate.matches.insert_or_assign(index, *match); }
+                return match.has_value() == false;
+            });
+        };
+        const auto report_no_match = [&]()
+        {
+            std::vector<std::string> arguments;
+            for(std::size_t index = 0; index < x.arguments.size(); index += 1)
+            {
+                const auto& argument = x.arguments[index];
+                auto text = types[index] ? types[index]->to_string() : source_of(*argument.value);
+                if(text.find('\n') != std::string::npos) { text = "..."; }
+                arguments.emplace_back(fmt::format("{}{}{}", argument.name ? argument.name->name + ": " : "", argument.mut ? "mut " : "", text));
+            }
+            reporter->error(x.callee->offset, fmt::format("No function in '{}' can be called with ({})", name, fmt::join(arguments, ", ")));
+            explain(with_names);
+        };
+
+        for(std::size_t index = 0; index < x.arguments.size() && candidates.size() > 1; index += 1)
+        {
+            const auto& value = *x.arguments[index].value;
+            const auto is_from_context = depends_on_context(value);
+            if(is_from_context)
+            {
+                keep_matching(index);
+                if(candidates.empty())
+                {
+                    report_no_match();
+                    return nullptr;
+                }
+                if(candidates.size() == 1) { break; }
+            }
+            const auto common = find_common_type(candidates, index);
+            if(is_from_context && common.has_value() == false)
+            {
+                // checked when the function is known
+                if(index + 1 < x.arguments.size() && is_changing_others(value))
+                {
+                    reporter->error(value.offset, "This changes a variable, so its type has to be known before the arguments after it. Write the type, or store it in a variable first");
+                    return nullptr;
+                }
+                continue;
+            }
+
+            const auto has_parameter = [&](const auto& predicate) { return std::any_of(candidates.begin(), candidates.end(), [&](const Candidate& candidate) { return predicate(candidate.function->declaration->parameters[index]); }); };
+            if(has_parameter([](const ParameterDeclaration& parameter) { return needs_empty(parameter.attributes); })) { empty_argument = &skip_grouping(value); }
+            direct_function = has_parameter([](const ParameterDeclaration& parameter) { return parameter.is_moved; }) ? nullptr : &skip_grouping(value);
+            auto type = check(value, common);
+            if(type.kind == TypeKind::nothing)
+            {
+                reporter->error(value.offset, "This doesn't return a value");
+                type = {};
+            }
+            has_error = has_error || type.is_error();
+            types[index] = type;
+            auto early = EarlyArgument{type, {}};
+            find_known_in_value(value, {}, &early.known);
+            early_arguments.insert_or_assign(value.uid.value, std::move(early));
+
+            const auto* const any = candidates[0].function;
+            keep_matching(index);
+            if(candidates.empty())
+            {
+                // if they want the same type, then the error for the argument says what it is
+                if(common) { return any; }
+                report_no_match();
+                return nullptr;
+            }
+        }
+
+        if(candidates.size() > 1)
+        {
+            // more types could be known now
+            for(std::size_t index = 0; index < x.arguments.size(); index += 1)
+            {
+                if(types[index].has_value() == false) { keep_matching(index, true); }
+            }
+            std::erase_if(candidates, [&](const Candidate& candidate) { return has_needed_traits(candidate, x.offset) == false; });
+        }
+        if(candidates.empty())
+        {
+            report_no_match();
+            return nullptr;
+        }
+        const auto best = std::find_if(candidates.begin(), candidates.end(), [&candidates](const Candidate& candidate)
+        {
+            return std::all_of(candidates.begin(), candidates.end(), [&candidate](const Candidate& other) { return &candidate == &other || is_better(candidate, other); });
+        });
+        if(best == candidates.end())
+        {
+            const auto has_wrong_function = std::any_of(candidates.begin(), candidates.end(), [](const Candidate& candidate)
+            {
+                const auto& parameters = candidate.function->parameters;
+                return std::any_of(parameters.begin(), parameters.end(), [](const ParameterInfo& parameter) { return parameter.type.is_error(); });
+            });
+            if(has_error || has_wrong_function)
+            {
+                mark_as_dependent(x);
+                return nullptr;
+            }
+            std::erase_if(candidates, [all_candidates = candidates](const Candidate& candidate)
+            {
+                return std::any_of(all_candidates.begin(), all_candidates.end(), [&candidate](const Candidate& other) { return is_better(other, candidate); });
+            });
+            reporter->error(x.callee->offset, fmt::format("It isn't clear which function in '{}' to call, {} of them fit equally well", name, candidates.size()));
+            explain(candidates);
+            reporter->note(x.offset, "write the type of a argument, like 1 #as i32, or call one of the functions directly");
+            return nullptr;
+        }
+
+        for(std::size_t index = 0; index < x.arguments.size(); index += 1)
+        {
+            // a generic function does this when the types are found
+            if(types[index].has_value() == false || best->generic != nullptr) { continue; }
+            const auto& value = *x.arguments[index].value;
+            const auto& parameter = best->function->parameters[index];
+            if(parameter.is_moved) { check_not_copied(value); }
+            if(is_formatted_string(value, *types[index]) && parameter.type.kind == TypeKind::string)
+            {
+                early_arguments.at(value.uid.value).type = parameter.type;
+                code->expression_types[value.uid.value] = parameter.type;
+            }
+        }
+        return best->function;
     }
 
 

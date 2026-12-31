@@ -139,6 +139,16 @@ TEST_CASE("parser statements", "[parser]")
 }
 
 
+TEST_CASE("parser overloads", "[parser]")
+{
+    CHECK(StringEq(parse("#overload func a { b, c }; #doc { text } [unused] export #overload proc d { m.e, }; #overload func f {}; from m import #all : m;").ast,
+        "(module (import m #all:m) (overload func a b c) (doc \"text\" (export (overload proc [(unused)] d m.e))) (overload func f))"));
+    CHECK(StringEq(parse("#overload a { b };").errors, {"main.cz:1:11 Expected 'func' or 'proc' after #overload but found 'a'"}));
+    CHECK(StringEq(parse("#overload func a { b c }; #overload proc { }; #overload func d { e } func f() {}").errors,
+        {"main.cz:1:22 Expected ',' or '}' after the function but found 'c'", "main.cz:1:42 Expected a name for the overload but found '{'", "main.cz:1:69 Missing ';' after overload"}));
+}
+
+
 TEST_CASE("parser typedefs", "[parser]")
 {
     CHECK(StringEq(parse("type A = int #range 0...10 #fixed 0.5; type B = A #range ...n - 1; type C = int #range -1...; type D = int #mod 5;").ast,

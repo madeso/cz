@@ -42,6 +42,10 @@ union_to_source(const UnionDeclaration& x);
 std::string
 enum_to_source(const EnumDeclaration& x);
 
+/// The functions that are in the same module are also described, since they could be private
+std::string
+overload_to_source(const OverloadDeclaration& x, const std::vector<FunctionDeclaration>& functions);
+
 std::string
 typedef_to_source(const TypedefDeclaration& x);
 

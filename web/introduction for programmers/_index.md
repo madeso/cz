@@ -43,7 +43,7 @@ If you only read one page, then these are the things that probably are different
 - The compiler remembers what you have checked. After `if(a != null)` you can use `a`, before it you can't.
 - Macros work on the syntax tree and not on text, and their names start with `@`.
 - A `case` with code needs a `break` or a `return` at the end, and the `break` leaves the `switch`. `x switch { case 1 => 2, default => 3 }` is a value. `a & b == c` is `(a & b) == c`.
-- There are no exceptions, classes with inheritance or overloading on types. There are also no `++`.
+- There are no exceptions, or classes with inheritance. Types only decide which function is called if you ask for it with `#overload`. There are also no `++`.
 
 ## What is missing
 

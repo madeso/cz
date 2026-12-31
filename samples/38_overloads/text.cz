@@ -1,0 +1,13 @@
+from std/convert import string_from_int, string_from_f32;
+from std/array import Array;
+
+func text_from_string(text: string): string { return text; }
+func text_from_bool(value: bool): string { if(value) return "yes"; return "no"; }
+
+func text_from_array<T>(values: Array<T>): string
+{
+    return f"{values.size()} values";
+}
+
+#doc { Describes a value. The functions in it are private, but the overload isn't. }
+export #overload func to_text { string_from_int, string_from_f32, text_from_string, text_from_bool, text_from_array };

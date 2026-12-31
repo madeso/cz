@@ -47,9 +47,30 @@ proc named()
 }
 ```
 
-This looks like overloading, but these are two different functions: `distance(from:to:)` and `distance(from:steps:)`. The types never decide what function is called. The order has to be the same as in the declaration, and arguments are always evaluated from left to right.
+This looks like overloading, but these are two different functions: `distance(from:to:)` and `distance(from:steps:)`. The types never decide what function is called, unless it is a overload. The order has to be the same as in the declaration, and arguments are always evaluated from left to right.
 
 See {{<link "required argument names.md">}}.
+
+## Overloads
+
+`#overload` gives several functions a common name, and then the types of the arguments decide which one is called:
+
+```c
+func text_from_bool(value: bool): string { if(value) return "yes"; return "no"; }
+func text_from_range(first: int, to last: int): string { return f"{first}-{last}"; }
+
+#overload func to_text { string_from_int, text_from_bool, text_from_range };
+
+proc overloads()
+{
+    print(to_text(3) + to_text(true) + to_text(1, to: 2)); // 3yes1-2
+    print(to_text(1.5)); // error: there is no function for a f32
+}
+```
+
+A `#overload func` can only have funcs, and a `#overload proc` can have both. They can be exported and imported like functions, also if the functions in them are private.
+
+See {{<link "Function overloads.md">}}.
 
 ## Pipelines
 

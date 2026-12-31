@@ -86,6 +86,7 @@ keyword_or_identifier(std::string_view str)
         {"#base", TokenType::HASH_BASE},
         {"#fixed", TokenType::HASH_FIXED},
         {"#mod", TokenType::HASH_MOD},
+        {"#overload", TokenType::HASH_OVERLOAD},
         {"#range", TokenType::HASH_RANGE},
         {"#all", TokenType::HASH_ALL},
         {"#array", TokenType::HASH_ARRAY},

@@ -22,6 +22,8 @@ const expected = [
     ['from "../utils" import clamp;', 'import', 'keyword.control.import.cz'],
     ['type Price = int #fixed 0.01 #range 0...50.25;', '#range', 'keyword.other.cz'],
     ['type Price = int #fixed 0.01 #range 0...50.25;', '50.25', 'constant.numeric.cz'],
+    ['export #overload func area { area_of_box };', '#overload', 'keyword.other.cz'],
+    ['export #overload func area { area_of_box };', 'area', 'entity.name.function.cz'],
     ['from io import #all : console;', '#all', 'keyword.control.cz'],
     ['console.@repeat(3) {}', '@repeat', 'entity.name.function.macro.cz'],
     ['let x = 1.5;', '1.5', 'constant.numeric.cz'],

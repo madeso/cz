@@ -1,0 +1,57 @@
+from io import print;
+from array import Array;
+from text import to_text : text_from_basic;
+
+struct Box { width: int; height: int; }
+struct Circle { radius: int; }
+enum union Shape { Box, Circle }
+
+func area_of_box(box: Box): int { return box.width * box.height; }
+func area_of_circle(circle: Circle): int { return circle.radius * circle.radius * 3; }
+func area_of_shape(shape: Shape): int
+{
+    switch(shape)
+    {
+    case Box(box): return area(box);
+    case Circle(circle): return area(circle);
+    }
+}
+#overload func area { area_of_box, area_of_circle, area_of_shape };
+
+func text_from_box(box: Box): string { return f"{box.width}x{box.height}"; }
+#overload func to_text { text_from_basic, text_from_box }; // add more to the imported one
+
+func double(x: int): int { return x * 2; }
+proc double_in_place(mut x: int) { x *= 2; }
+proc print_line(text: string) { print(text + "\n"); }
+proc print_int(value: int, before: string) { print(f"{before}{value}\n"); }
+
+// a proc can have both
+#overload proc twice { double, double_in_place };
+#overload proc show { print_line, print_int };
+
+func call(f: (box: Box) => int): int { return f(Box{width: 5, height: 5}); }
+
+#test "the types decide"
+{
+    let shape: Shape = Circle{radius: 2};
+    #check area(shape) == 12;
+    #check area({radius: 1}) == 3;
+    #check area({width: 2, height: 3}) == 6;
+}
+
+proc main()
+{
+    let box = Box{width: 3, height: 4};
+    show(to_text(area(box)));
+    show(area(Circle{radius: 1}), before: "circle: ");
+    show(box |> to_text);
+    show(to_text(1.5) + " " + to_text(true) + " " + to_text("text") + " " + to_text(Array [1, 2]));
+
+    var x = 4;
+    twice(mut x);
+    show(twice(x), before: "");
+
+    // the one that needs a Box
+    show(call(area), before: "as a value: ");
+}

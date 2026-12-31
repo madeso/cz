@@ -77,7 +77,7 @@ find_symbol_kind(NameKind kind)
     case NameKind::interface: return 11;
     case NameKind::trait: return 11;
     case NameKind::constant: return 14;
-    case NameKind::function: return 12;
+    case NameKind::function: case NameKind::overload: return 12;
     case NameKind::method: return 6;
     case NameKind::macro: return 12;
     case NameKind::field: return 8;
@@ -112,7 +112,7 @@ find_completion_kind(const Completion& x)
     case NameKind::interface: return 8;
     case NameKind::trait: return 8;
     case NameKind::constant: return 21;
-    case NameKind::function: return 3;
+    case NameKind::function: case NameKind::overload: return 3;
     case NameKind::method: return 2;
     case NameKind::macro: return 3;
     case NameKind::field: return 5;
@@ -145,7 +145,7 @@ find_token_type(NameKind kind)
     case NameKind::interface: return 3;
     case NameKind::trait: return 3;
     case NameKind::constant: return 4;
-    case NameKind::function: return 5;
+    case NameKind::function: case NameKind::overload: return 5;
     case NameKind::method: return 6;
     case NameKind::macro: return 7;
     case NameKind::field: return 8;
@@ -669,7 +669,7 @@ LanguageServer::complete(const std::string& file, std::size_t offset)
     for(const auto& x: list.items)
     {
         // what is closest first
-        const auto is_near = x.kind == CompletionKind::name && x.name_kind != NameKind::function && x.name_kind != NameKind::macro && x.from_module.empty();
+        const auto is_near = x.kind == CompletionKind::name && x.name_kind != NameKind::function && x.name_kind != NameKind::overload && x.name_kind != NameKind::macro && x.from_module.empty();
         const auto order = x.kind == CompletionKind::argument ? "0" : is_near ? "1" : x.from_module.empty() == false ? "4" : x.kind == CompletionKind::keyword ? "3" : "2";
         auto item = Json::object
         ({

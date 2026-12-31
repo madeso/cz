@@ -213,6 +213,23 @@ struct FunctionDeclaration
     std::vector<std::string> test_tags = {}; // `#test "name" [slow, math] {}`
 };
 
+/// `#overload func name { a, b };`, a name for several functions where the types of the arguments decide which one is called
+struct OverloadDeclaration
+{
+    struct Function
+    {
+        std::string name; // could be more than one function, or another overload
+        Offset offset;
+    };
+    std::vector<Attribute> attributes;
+    bool is_exported;
+    FunctionKind kind;
+    std::string name;
+    Offset offset;
+    std::vector<Function> functions;
+    std::shared_ptr<const Documentation> documentation = nullptr;
+};
+
 /// `trait Name<T> { func size(): int; }`, all structs with the functions have the trait
 struct TraitDeclaration
 {
@@ -301,6 +318,7 @@ struct Module
     std::vector<TraitDeclaration> traits;
     std::vector<ConstDeclaration> consts;
     std::vector<FunctionDeclaration> functions;
+    std::vector<OverloadDeclaration> overloads;
     std::vector<std::shared_ptr<MacroDeclaration>> macros;
 
     // the first ids that aren't used

@@ -48,6 +48,7 @@ Can we use something like [c# extension methods](https://learn.microsoft.com/en-
 How do we handle name collisions? And c function compability?
 
 ### See also
+* {{<link "Function overloads.md">}}
 * {{<link "Pipeline-placeholder operator.md">}}
 * {{<link "../references/non-member-functions.md">}}
 

@@ -299,6 +299,10 @@ struct Parser
             parse_attributes_after(&function.attributes, &function.syntax_error);
             module->functions.emplace_back(std::move(function));
         }
+        else if(match({TokenType::HASH_OVERLOAD}))
+        {
+            add_if_ok(&module->overloads, parse_overload(std::move(attributes), is_exported));
+        }
         else if(match({TokenType::HASH_TEST}))
         {
             const auto start = previous_offset();
@@ -1233,6 +1237,29 @@ struct Parser
         return ret;
     }
 
+
+    OverloadDeclaration
+    parse_overload(std::vector<Attribute> attributes, bool is_exported)
+    {
+        auto documentation = take_documentation();
+        if(match({TokenType::FUNC, TokenType::PROC}) == false)
+        {
+            throw error(peek().offset, fmt::format("Expected 'func' or 'proc' after #overload but found {}", token_to_string(peek())));
+        }
+        const auto kind = previous().type == TokenType::FUNC ? FunctionKind::func : FunctionKind::proc;
+        const auto& name = consume(TokenType::IDENTIFIER, "Expected a name for the overload");
+        auto ret = OverloadDeclaration{std::move(attributes), is_exported, kind, std::string{name.lexeme}, name.offset, {}, std::move(documentation)};
+        consume(TokenType::LEFT_BRACE, "Expected '{' before the functions in the overload");
+        while(check(TokenType::RIGHT_BRACE) == false)
+        {
+            const auto& function = consume(TokenType::IDENTIFIER, "Expected the name of a function");
+            ret.functions.emplace_back(OverloadDeclaration::Function{std::string{function.lexeme}, function.offset});
+            if(match({TokenType::COMMA}) == false) { break; }
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected ',' or '}' after the function");
+        consume_semicolon("overload");
+        return ret;
+    }
 
     // --------------------------------------------------------------------------------------------
     // types
@@ -4170,6 +4197,7 @@ struct Parser
         case TokenType::FUNC:
         case TokenType::PROC:
         case TokenType::HASH_DEFINE:
+        case TokenType::HASH_OVERLOAD:
         case TokenType::HASH_TEST:
         case TokenType::EXPORT:
         case TokenType::EOF:

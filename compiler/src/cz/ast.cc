@@ -93,6 +93,13 @@ struct AstPrinter : ExpressionStringVisitor, StatementStringVisitor
             ret.emplace_back(print_function(x));
         }
 
+        for(const auto& x: module.overloads)
+        {
+            std::vector<std::string> children = {x.name};
+            for(const auto& function: x.functions) { children.emplace_back(function.name); }
+            ret.emplace_back(with_documentation(x.documentation, print_declaration(x.kind == FunctionKind::func ? "overload func" : "overload proc", x.attributes, x.is_exported, children)));
+        }
+
         for(const auto& x: module.macros)
         {
             ret.emplace_back(with_documentation(x->documentation, print_declaration("macro", x->attributes, x->is_exported, {x->name, parenthesize("params", print_macro_parameters(x->parameters)), parenthesize("{}", print_statements(x->body))})));

@@ -704,3 +704,19 @@ TEST_CASE("language server number rules", "[language_server]")
         {"const count = 3; type A = int #range 0...count; type B<T> = T #range 0...count - 1; func f(a: A, b: B<int>) {}"}));
     CHECK(has_completion("type A = int #r|;", "#range"));
 }
+
+
+TEST_CASE("language server overloads", "[language_server]")
+{
+    const std::string start = "func one(x: int): int { return x; } func two(x: string, to y: int): int { return y; } #doc { Text } #overload func f { one, two }; ";
+    CHECK(StringEq(hover(start + "func main() { _ = f|(1); }"), {"```cz\n#overload func f\n{\n    one, // func one(x: int): int\n    two, // func two(x: string, to y: int): int\n};\n```\n\nText"}));
+    CHECK(StringEq(signature(start + "func main() { let x = f(|"), {"> one(x: int): int [x: int]", "two(x: string, to y: int): int [x: string]"}));
+    CHECK(StringEq(rename({{"main.cz", "func one|(x: int): int { return x; } #overload func f { one }; func main() { _ = f(one(1)); }"}}, "uno"),
+        {"func uno(x: int): int { return x; } #overload func f { uno }; func main() { _ = f(uno(1)); }"}));
+    CHECK(StringEq(rename({{"main.cz", "from a import f; func main() { _ = f|(1); }"}, {"a.cz", "func one(x: int): int { return x; } export #overload func f { one };"}}, "g"),
+        {"a.cz: func one(x: int): int { return x; } export #overload func g { one };", "main.cz: from a import g; func main() { _ = g(1); }"}));
+    CHECK(has_completion(start + "func main() { _ = |; }", "f"));
+    const std::string functions = "func one(x: int): int { return x; } proc two() {} struct A { func three() {} } #overload func old { one }; ";
+    CHECK(StringEq(complete(functions + "#overload func f { | };"), {"old", "one"}));
+    CHECK(StringEq(complete(functions + "#overload proc f { one, | };"), {"old", "two"}));
+}

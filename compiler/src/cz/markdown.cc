@@ -138,6 +138,7 @@ struct PageMaker
             return ret;
         });
         add("Functions", module.functions, [&](const FunctionDeclaration& f) { return make_function("", f, module.functions); });
+        add("Functions", module.overloads, [&](const OverloadDeclaration& o) { return make_item("", o.name, overload_to_source(o, module.functions), o.documentation, {}); });
         std::vector<ConstDeclaration> consts;
         std::copy_if(module.consts.begin(), module.consts.end(), std::back_inserter(consts), [](const ConstDeclaration& c) { return c.is_exported; });
         add("Consts", consts, [this](const ConstDeclaration& c) { return make_item("", c.variable->name, const_to_source(c), c.documentation, {}); });

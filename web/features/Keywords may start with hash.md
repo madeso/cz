@@ -29,6 +29,7 @@ These exist so far:
 - `#case` and `#values`, see {{<link "Support both open and closed enum structures.md">}}
 - `#define`, `#emit`, `#body` and `#many`, see {{<link "Macros changes.md">}}
 - `#range`, `#mod` and `#fixed`, see {{<link "Types with a range.md">}}
+- `#overload`, see {{<link "Function overloads.md">}}
 - `#extend`, see {{<link "extend keyword.md">}}
 - `#undefined`, see {{<link "Default values in structs.md">}}
 - `#imply_var`, `#imply_require`, `#imply_after` and `#imply_result`, see {{<link "state-hints.md">}}

@@ -1,5 +1,5 @@
 module         -> declaration* EOF ;
-declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | interface | union | enum | typedef | constDecl | function | macro ) attributesAfter* | test ;
+declaration    -> import | doc | doc? attributes* "export"? ( struct | trait | interface | union | enum | typedef | constDecl | function | overload | macro ) attributesAfter* | test ;
 test           -> "#test" STRING? ( "[" IDENTIFIER ( "," IDENTIFIER )* "]" )? block ; # without export, attributes and documentation
 
 import         -> "from" ( IDENTIFIER ( "/" IDENTIFIER )* | STRING ) ( "import" | "export" ) ( importedName ( "," importedName )* | attributes* "#all" ( ":" IDENTIFIER )? ) ";" ;
@@ -32,6 +32,7 @@ typedef        -> ( "type" | "alias" ) IDENTIFIER typeParameters? "=" ( type | a
 numberRule     -> "#range" ( term "..." term? | "..." term ) | "#mod" term | "#fixed" term ; # only for a type, and only with numbers and consts. At most one of each
 
 function       -> ( "func" | "proc" ) IDENTIFIER typeParameters? functionRest ;
+overload       -> "#overload" ( "func" | "proc" ) IDENTIFIER "{" ( IDENTIFIER ( "," IDENTIFIER )* ","? )? "}" ";" ; # the names of functions and other overloads, at least one. A func can only have funcs
 functionRest   -> "(" parameters? ")" ( ":" ( "void" | newType ) )? functionHint* ( block | ";" ) ;
 anonymous      -> "struct" "{" ( field ";" )* "}" | "enum" "union" variants ;
 hintVariables  -> "#imply_var" "{" ( IDENTIFIER ":" "bool" "=>" hintCondition ";" )* "}" ;

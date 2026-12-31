@@ -1173,3 +1173,12 @@ TEST_CASE("generate number rules", "[generator]")
     CHECK(StringEq(generate_body("let x: f64 = p / n; _ = x;"), "        [[maybe_unused]] const double x = (static_cast<double>(p) / static_cast<double>(n) / 100.0);\n        static_cast<void>(x);\n"));
     CHECK(StringEq(generate_body("_ = f\"{p:8}\";"), "        static_cast<void>(::fmt::format(\"{:>8}\", cz_main::cz_fixed_to_string(p, 100u, 2)));\n"));
 }
+
+
+TEST_CASE("generate overloads", "[generator]")
+{
+    const auto files = generate({{"main.cz", "func one(x: i32): i32 { return x; } func two(x: string): string { return x; } #overload func f { one, two }; func main() { _ = f(1); _ = f(\"a\"); }"}});
+    const auto code = find_file(files, "main.cpp");
+    CHECK(code.find("cz_main::one(1)") != std::string::npos);
+    CHECK(code.find("cz_main::two(std::string(\"a\"))") != std::string::npos);
+}

@@ -3420,3 +3420,80 @@ TEST_CASE("checker number rules", "[checker]")
         {"main.cz:1:151 3.25 isn't in A, which is -2.50 to 3.00", "main.cz:1:168 1 isn't in B, which is at least 2"}));
     CHECK(StringEq(check_files({{"main.cz", "const own = 2; type B = int #range own...; func main() { let b: B = 2; _ = b; }"}}).warnings, {}));
 }
+
+
+TEST_CASE("checker overloads", "[checker]")
+{
+    const std::string functions =
+        "struct P { x: int; } struct Q { x: int; y: int; } enum E { A, B } enum G { B, C } enum union U { P, R {} } trait HasSize { func size(): int; } struct Sized { func size(): int { return 1; } }"
+        "func f_i32(x: i32): i32 { return x; } func f_u8(x: u8): u8 { return x; } func f_string(x: string): string { return x; } func f_f64(x: f64): f64 { return x; }"
+        "func f_p(x: P): P { return x; } func f_q(x: Q): Q { return x; } func f_u(x: U): U { return x; } func f_e(x: E): E { return x; } func f_g(x: G): G { return x; }"
+        "func f_any<T>(x: T): bool { return true; } func f_sized<T: HasSize>(x: T): int { return x.size(); } func f_one(x: (a: int) => int): bool { return true; } func f_two(x: (a: int, b: int) => int): string { return \"\"; }"
+        "func f_to(x: int, to y: int): int { return x; } func f_by(x: int, by y: int): string { return \"\"; } proc f_mut(mut x: i32) { x = 1; }"
+        "func f_view(x: P*): int { return x.x; } func f_maybe(x: Q*?): string { return \"\"; }\n";
+    const auto check = [&](const std::string& code)
+    {
+        std::vector<std::string> ret;
+        for(const auto& x: check_errors(functions + code))
+        {
+            const auto text = x.substr(x.find(' ') + 1);
+            if(text.starts_with("note: there is") == false) { ret.emplace_back(text); }
+        }
+        return ret;
+    };
+
+    // the return type says which one it is
+    const std::string ok[] =
+    {
+        "#overload func f { f_i32, f_string, f_p, f_q, f_e, f_g }; func main() { let a: i32 = f(1); let b: string = f(\"\"); let c: P = f({x: 1}); let d: Q = f({x: 1, y: 2}); let e: E = f(.A); let g: G = f(.C); let h: Q = f(d); }",
+        "#overload func f { f_p, f_u, f_string }; func main() { let a: P = f(P{x: 1}); let b: U = f(a); let c: U = f(b); let d: U = f(.R{}); }",
+        "#overload func f { f_u, f_string }; func main() { let a: U = f(P{x: 1}); }",
+        "#overload func f { f_any, f_i32, f_sized, f_u }; func main() { let a: bool = f(1.5); let b: i32 = f(1 #as i32); let c: int = f(Sized{}); let d: bool = f(1); let e: bool = f(P{x: 1}); }",
+        "#overload func f { f_one, f_two }; func main() { let a: bool = f([](x) => x); let b: string = f([](x, y) => x + y); }",
+        "#overload func f { f_to, f_by }; func main() { let a: int = f(1, to: 2); let b: string = f(1, by: 2); }",
+        "#overload proc f { f_i32, f_mut }; proc main() { var x: i32 = 1; f(mut x); let a: i32 = f(x); }",
+        "#overload func f { f_view, f_maybe }; func main() { let a: string = f(null); } func g(x: P*?, y: Q*): int { let a: string = f(y); if(x == null) { return 0; } return f(x); }",
+        "#overload func f { f_i32, f_string }; #overload func g { f, f_p, f_i32 }; func main() { let a: P = g({x: 1}); let b: i32 = 1 #as i32 |> g; let c: (x: string) => string = g; }",
+        "#overload func f { f_i32 }; #overload func h { f_any, f }; func main() { let a: i32 = f(1); } func g<T>(x: T): T { return f(x); } func k(): i32 { return g(1 #as i32); }",
+        "type Name = string; type Id = i32; func f_name(x: Name): int { return 1; } func f_id(x: Id): bool { return true; } #overload func f { f_name, f_id }; func main() { let a: int = f(f\"{1}\"); let b: int = f(\"\"); let c: bool = f(1); }",
+        // a func can use a proc overload if the function is pure
+        "#overload proc f { f_i32, f_mut }; func main() { var x: i32 = 1; f(mut x); let a: i32 = f(1); }",
+    };
+    for(const auto& code: ok)
+    {
+        CAPTURE(code);
+        CHECK(StringEq(check(code), std::vector<std::string>{}));
+    }
+
+    CHECK(StringEq(check("#overload func f { f_i32, f_u8 }; func main() { let a = f(1); let b = f(\"\", 1); let c = f(true); let d = f(x: 1); let e = f; }"),
+    {
+        "It isn't clear which function in 'f' to call, 2 of them fit equally well", "note: write the type of a argument, like 1 #as i32, or call one of the functions directly",
+        "There is no function 'f(_:_:)' in the overload", "No function in 'f' can be called with (true)", "There is no function 'f(x:)' in the overload",
+        "There are 2 functions in 'f' that could be used here, write a function that calls the right one"
+    }));
+    CHECK(StringEq(check("func same(y: i32): int { return 1; } #overload func f { f_i32, f_mut, same, f_i32, zz, P, f }; #overload proc g { h }; #overload proc h { g }; #overload func i {}; func main() {}"),
+    {
+        "'f_mut' is a proc, so it can't be in a func overload", "note: use #overload proc to have both funcs and procs",
+        "'same' has the same arguments as 'f_i32', so it isn't possible to know which one to call", "'f_i32' is already in 'f'", "There is no function named 'zz'", "'P' isn't a function",
+        "'f' can't contain itself", "'g' can't contain itself", "A overload needs at least one function"
+    }));
+    CHECK(StringEq(check("#overload func f { f_i32, f_string }; const f = 1; func main() { let a: f = 1; let b = f(zz); }"),
+        {"'f' is already declared", "note: declared here", "There is no type named 'f'", "'f' isn't a function", "There is no variable named 'zz'"}));
+    CHECK(StringEq(check("func a(x: P, _ y: int): int { return y; } func b(x: Q, _ y: int): int { return y; } func c(x: E, _ y: int): int { return y; } proc set(mut x: int): int { x = 2; return x; }"
+        "#overload func f { a, b, c, d }; func d(x: P*, _ y: int): int { return y; } struct P2 { x: int; y: int; } func e(x: P2, _ y: int): int { return y; } #overload func g { b, e };"
+        "func main() { var x = 1; let a1 = f({x: set(mut x)}, x); let a2 = g({x: 1, y: set(mut x)}, x); }"),
+        {"This changes a variable, so its type has to be known before the arguments after it. Write the type, or store it in a variable first"}));
+
+    CHECK(StringEq(check("func a(x: Zz): int { return 1; } #overload func f { a, f_i32 }; func main() { let b = f(1); }"), {"There is no type named 'Zz'"}));
+
+    // private functions can be used through a overload in another file
+    const auto files = [](const std::string& main)
+    {
+        return check_files({{"a.cz", "func one(x: int): int { return x; } func two(x: string): int { _ = x; return 1; } export #overload func f { one, two }; #overload func g { one };"}, {"b.cz", "from a export f;"}, {"main.cz", main}});
+    };
+    CHECK(StringEq(files("from a import f : h; from b import #all : m; func main() { _ = h(1) + m.f(\"\"); }").errors, {}));
+    CHECK(StringEq(files("from a import f : h; from b import #all : m; func main() { _ = h(1) + m.f(\"\"); }").warnings, {"a.cz:1:136 The overload 'g' is never used"}));
+    CHECK(StringEq(files("from a import f; [unused] #overload func g { f }; func main() {}").warnings, {"a.cz:1:136 The overload 'g' is never used"}));
+    CHECK(StringEq(files("from a import g, one; func main() { _ = g(1); }").errors,
+        {"main.cz:1:15 'g' isn't exported from module 'a'", "a.cz:1:136 note: add export here", "main.cz:1:18 'one' isn't exported from module 'a'", "a.cz:1:6 note: add export here"}));
+}

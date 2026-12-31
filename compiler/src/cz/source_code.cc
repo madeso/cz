@@ -199,6 +199,27 @@ number_rules_to_source(const NumberRulesDeclaration& x)
 
 
 std::string
+overload_to_source(const OverloadDeclaration& x, const std::vector<FunctionDeclaration>& functions)
+{
+    std::vector<std::string> lines;
+    for(const auto& name: x.functions)
+    {
+        auto is_known = false;
+        for(const auto& function: functions)
+        {
+            if(function.name != name.name) { continue; }
+            auto described = function_head_to_source(function);
+            for(std::size_t index = described.find('\n'); index != std::string::npos; index = described.find('\n', index + 1)) { described.insert(index + 1, "    // "); }
+            lines.emplace_back(is_known ? "// " + described : fmt::format("{}, // {}", name.name, described));
+            is_known = true;
+        }
+        if(is_known == false) { lines.emplace_back(name.name + ","); }
+    }
+    return block_to_source(fmt::format("#overload {} {}", x.kind == FunctionKind::func ? "func" : "proc", x.name), lines) + ";";
+}
+
+
+std::string
 typedef_to_source(const TypedefDeclaration& x)
 {
     return fmt::format("{} {}{} = {}{};", x.is_strong ? "type" : "alias", x.name, type_parameters_to_source(x.type_parameters), type_to_source(x.type), number_rules_to_source(x.rules));

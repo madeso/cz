@@ -87,7 +87,7 @@ distance(from: 3, to: 10);
 distance(from: 3, steps: 10);
 ```
 
-- The types are never used to find the function, so it's always clear from only the call what function it is. This also means that `func f(a: int)` and `func f(a: string)` can't both exist, since both are `f(_:)`.
+- The types are never used to find the function, so it's always clear from only the call what function it is. The exception is a `#overload`, see {{<link "Function overloads.md">}}. This also means that `func f(a: int)` and `func f(a: string)` can't both exist, since both are `f(_:)`.
 - This works for functions in structs too. A struct can have a function with the same name as one in the struct it extends, if the argument names are different.
 - `from a import distance;` imports all functions with the name, and they can be used together with functions from other modules that have other argument names.
 - `value |> function` uses the function without a name for the argument. If there is none, then there can only be one function with one argument.

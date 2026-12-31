@@ -57,7 +57,7 @@ constexpr Keyword keywords_in_values[] = {{"true", ""}, {"false", ""}, {"null", 
 constexpr std::string_view hash_keywords[] =
 {
     "#all", "#array", "#as", "#assert", "#attribute", "#auto", "#base", "#bitset", "#body", "#case", "#check", "#check_false", "#define", "#dictionary", "#doc", "#emit", "#extend", "#fixed", "#generate",
-    "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#mod", "#range", "#section", "#test", "#undefined", "#values"
+    "#imply_after", "#imply_require", "#imply_result", "#imply_var", "#many", "#mod", "#overload", "#range", "#section", "#test", "#undefined", "#values"
 };
 
 constexpr std::string_view documentation_tags[] = {"#param", "#return", "#see", "#example", "#module"};
@@ -122,6 +122,7 @@ struct Completer
     std::vector<Token> tokens = {}; // of what is before the word
     CompletionList result = {};
     std::set<std::string> added = {};
+    bool is_calling = true; // otherwise only the names of functions are added
 
     TokenType
     find_before(std::size_t count = 1) const
@@ -175,7 +176,7 @@ struct Completer
             // functions with the same name have different argument names
             item.label = signature_label(x.name, *x.function);
             const auto has_no_arguments = is_piped && x.function->parameters.size() <= 1;
-            if(has_arguments == false && has_no_arguments == false)
+            if(is_calling && has_arguments == false && has_no_arguments == false)
             {
                 item.text = make_call(x.name, *x.function, is_piped ? 1 : 0);
                 item.is_snippet = item.text.find('$') != std::string::npos;
@@ -605,6 +606,25 @@ struct Completer
         return false;
     }
 
+    /// `#overload func name { a, | }`
+    bool
+    add_overload(const Analysis& analysis, std::size_t block)
+    {
+        if(block < 3 || tokens[block - 3].type != TokenType::HASH_OVERLOAD || find_before() == TokenType::DOT) { return false; }
+        const auto is_func = tokens[block - 2].type == TokenType::FUNC;
+        // the overload can't have itself in it
+        std::set<std::string> written = {std::string{tokens[block - 1].lexeme}};
+        for(auto index = block + 1; index < tokens.size(); index += 1) { written.insert(std::string{tokens[index].lexeme}); }
+        is_calling = false;
+        add_symbols(analysis, [&](const DeclaredName& x)
+        {
+            const auto is_function = x.function != nullptr && (is_func == false || x.function->kind == FunctionKind::func);
+            const auto is_overload = x.kind == NameKind::overload && (is_func == false || x.code.starts_with("#overload func"));
+            return (is_function || is_overload) && written.contains(x.name) == false;
+        });
+        return true;
+    }
+
     void
     run()
     {
@@ -648,6 +668,8 @@ struct Completer
             add_keywords(keywords_in_structs);
             return;
         }
+
+        if(block && add_overload(*analysis, *block)) { return; }
 
         const auto found = find_with_marker();
         if(found == nullptr)

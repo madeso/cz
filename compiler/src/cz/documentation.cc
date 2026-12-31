@@ -50,6 +50,7 @@ is_declared(const Module& module, const std::string& name)
         || find_declaration(module.enums, name) != nullptr
         || find_declaration(module.traits, name) != nullptr
         || find_declaration(module.functions, name) != nullptr
+        || find_declaration(module.overloads, name) != nullptr
         || std::any_of(module.consts.begin(), module.consts.end(), [&name](const ConstDeclaration& x) { return x.variable->name == name; })
         || std::any_of(module.macros.begin(), module.macros.end(), [&name](const auto& x) { return x->name == name; });
 }
@@ -278,6 +279,7 @@ struct DocumentationChecker
         }
         for(const auto& x: module.consts) { check_declaration(x.documentation, x.variable->name, {}); }
         for(const auto& x: module.functions) { check_function(x); }
+        for(const auto& x: module.overloads) { check_declaration(x.documentation, x.name, {}); }
         for(const auto& x: module.macros)
         {
             std::vector<Parameter> parameters;
@@ -316,6 +318,7 @@ find_exported_names(const Module& module)
     add_all(module.enums);
     add_all(module.traits);
     add_all(module.functions);
+    add_all(module.overloads);
     for(const auto& x: module.consts)
     {
         if(x.is_exported) { ret.insert(x.variable->name); }
@@ -403,6 +406,7 @@ for_each_documentation(const Module& module, const std::function<void(const std:
         add_functions(x);
     }
     for(const auto& x: module.functions) { add("", x.documentation); }
+    for(const auto& x: module.overloads) { add("", x.documentation); }
     for(const auto& x: module.macros) { add("", x->documentation); }
 }
 

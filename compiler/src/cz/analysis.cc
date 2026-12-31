@@ -327,6 +327,7 @@ struct DeclarationFinder
             if(x.test_name) { add_types(x.structs, x.unions, x.typedefs, x.enums, ""); }
             else { add_function(x, NameKind::function, ""); }
         }
+        for(const auto& x: module.overloads) { add(NameKind::overload, x.name, x.offset, RangeKind::statement, "", overload_to_source(x, module.functions), x.documentation, x.is_exported); }
         for(const auto& x: module.traits)
         {
             const auto* declared = add(NameKind::trait, x.name, x.offset, RangeKind::block, "", fmt::format("trait {}{}", x.name, type_parameters_to_source(x.type_parameters)), x.documentation, x.is_exported);
